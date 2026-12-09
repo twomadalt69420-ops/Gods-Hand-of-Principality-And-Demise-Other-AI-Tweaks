@@ -14,7 +14,7 @@ on:
           - '1000000'
           - '10000000'
           - '100000000'
-        default: '1000000'
+        default: '10000000'
       profile:
         type: choice
         options:
@@ -34,9 +34,9 @@ jobs:
       - run: cmake --build build/ghx --target ghx-edit ghx-pages --parallel 2
       - name: Explicit note scale benchmark
         env:
-          NOTES: ${{ inputs.notes || '1000000' }}
+          NOTES: ${{ inputs.notes || '10000000' }}
           PROFILE: ${{ inputs.profile || 'fast' }}
-        run: python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes "$NOTES" --profile "$PROFILE"
+        run: python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes "$NOTES" --profile "$PROFILE" --page-rows 32
       - uses: actions/upload-artifact@v4
         if: always()
         with:

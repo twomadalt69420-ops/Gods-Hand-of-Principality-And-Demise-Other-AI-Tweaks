@@ -235,3 +235,9 @@ for a full per-block index. Admission still verifies every record. The
 remaining chart skeleton is resident (configurable GHX_MAX_MANIFEST_BYTES
 for reader/writer/import), not a paged section store. New upstream codec
 extensions are not included in this port.
+
+The graphical editor preserves the source's revision-3 directory width on
+save (flat source files still produce flat indexed outputs). The benchmark
+accepts `--page-rows 32` for a paged archive and verifies the header revision.
+The scale workflow now runs 10M explicit records by default with 32 block
+entries per directory page. Existing flat benchmarks use --page-rows 0.

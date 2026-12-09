@@ -286,6 +286,7 @@ class GhxEditorState final:public State {
             std::string msg;
             try {
                 ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+                options.page_rows=e->sourcePageRows();
                 if(absolute)options.profile=ghx::CompressionProfile::absolute;
                 auto r=dest.extension()==".json"?e->exportJson(dest):e->save(dest,options,!absolute);
                 msg="Saved "+std::to_string(r.written)+" records: "+display(dest)+" (reused "+std::to_string(r.reusedBlocks)+" blocks)";

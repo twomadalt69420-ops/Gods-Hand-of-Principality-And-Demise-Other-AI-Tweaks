@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import struct
 import subprocess
 import time
 
@@ -61,12 +62,12 @@ def run(stage, args, folder, stages):
         raise RuntimeError(f"{stage} failed: {p.stderr}")
     return record
 
-def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib):
+def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib, page_rows):
     folder.mkdir()
     stages = {}
     report = {"notes": count, "profile": profile, "block_size": block_size,
               "platform": platform.platform(), "cpu_count": os.cpu_count(),
-              "index_mib": index_mib, "cache_mib": cache_mib,
+              "index_mib": index_mib, "cache_mib": cache_mib, "page_rows": page_rows,
               "stages": stages, "status": "incomplete"}
     try:
         # Conservative free-space guard, including the native temporary outputs.
@@ -85,7 +86,12 @@ def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib):
         page = binary / "ghx-pages"
         admission = [editor, "--max-notes", count, "--index-mib", index_mib, "--cache-mib", cache_mib]
         run("import", [*admission, source, "import-json", archive,
-                       "--profile", profile, "--block-size", block_size], folder, stages)
+                       "--profile", profile, "--block-size", block_size, "--page-rows", page_rows], folder, stages)
+        with archive.open("rb") as src:
+            magic, revision = struct.unpack("<4sI", src.read(8))
+        if magic != b"GHX1" or revision != (3 if page_rows else 2):
+            raise RuntimeError("archive revision mismatch")
+        report["revision"] = revision
         report["ghx_bytes"] = archive.stat().st_size
         report["compression_ratio"] = report["source_bytes"] / report["ghx_bytes"]
         # Dense page and full-chart traversal distinguish query from admission.
@@ -112,7 +118,7 @@ def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib):
             raise RuntimeError("edited export differs from independent expected chart")
         changed = folder / "edited.ghx"
         r = run("incremental_save", [*admission, archive, "apply", ops, changed, "--reuse-blocks",
-                                      "--profile", profile, "--block-size", block_size], folder, stages)
+                                      "--profile", profile, "--block-size", block_size, "--page-rows", page_rows], folder, stages)
         stats = json.loads(r["stdout"])
         if stats["written"] != count or stats["replaced"] != 1:
             raise RuntimeError("incremental count mismatch")
@@ -133,17 +139,18 @@ def main():
     p.add_argument("--notes", nargs="+", type=int, default=[100000, 1000000])
     p.add_argument("--profile", choices=["fast", "balanced", "max", "absolute"], default="fast")
     p.add_argument("--block-size", type=int, default=1 << 20)
+    p.add_argument("--page-rows", type=int, default=0)
     p.add_argument("--index-mib", type=int, default=64)
     p.add_argument("--cache-mib", type=int, default=32)
     a = p.parse_args()
     if not Path("/usr/bin/time").is_file():
         p.error("GNU time is required")
-    if any(n <= 0 or n > 2**64-1 for n in a.notes) or min(a.block_size, a.index_mib, a.cache_mib) <= 0:
+    if any(n <= 0 or n > 2**64-1 for n in a.notes) or min(a.block_size, a.index_mib, a.cache_mib) <= 0 or not 0 <= a.page_rows <= 4096:
         p.error("positive note counts and block size required")
     a.out.mkdir(parents=True, exist_ok=True)
     reports = []
     for n in a.notes:
-        reports.append(benchmark(a.bin.resolve(), a.out.resolve() / f"n{n}", n, a.profile, a.block_size, a.index_mib, a.cache_mib))
+        reports.append(benchmark(a.bin.resolve(), a.out.resolve() / f"n{n}", n, a.profile, a.block_size, a.index_mib, a.cache_mib, a.page_rows))
     (a.out / "summary.json").write_text(json.dumps(reports, indent=2) + "\n", encoding="utf-8")
 
 if __name__ == "__main__":
