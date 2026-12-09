@@ -1,9 +1,5 @@
 name: GHX native extreme scale
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ghx-native-scale.yml'
   workflow_dispatch:
     inputs:
       notes:
@@ -13,13 +9,15 @@ on:
           - '10000000'
           - '100000000'
           - '1000000000'
+          - '4294967297'
+          - '10000000000'
         default: '1000000000'
 permissions:
   contents: read
 jobs:
   native-scale:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
@@ -27,7 +25,7 @@ jobs:
       - run: cmake --build build/ghx --target ghx-scale-generate ghx-paged-play --parallel 2
       - name: Write and fully verify native explicit archive
         env:
-          NOTES: ${{ inputs.notes || '1000000000' }}
+          NOTES: ${{ inputs.notes }}
         run: |
           set -o pipefail
           mkdir -p build/native-scale
@@ -35,7 +33,7 @@ jobs:
           python3 -c 'import json,sys; assert json.load(open("build/native-scale/write.json"))["verified_notes"] == int(sys.argv[1])' "$NOTES"
       - name: Full gameplay admission with disk-backed index
         env:
-          NOTES: ${{ inputs.notes || '1000000000' }}
+          NOTES: ${{ inputs.notes }}
         run: |
           set -o pipefail
           /usr/bin/time -v -o build/native-scale/admission-time.txt build/ghx/ghx-paged-play build/native-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 | tee build/native-scale/admission.json

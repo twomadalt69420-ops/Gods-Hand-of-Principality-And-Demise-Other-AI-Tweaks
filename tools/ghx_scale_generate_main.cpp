@@ -3,6 +3,7 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
 #include "sha256.hpp"
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -14,11 +15,13 @@
 namespace fs=std::filesystem;
 using U=uint64_t;
 static void check(bool b,const char* why){if(!b)throw std::runtime_error(why);}
-static constexpr U sectionSize=65536,group=128;
+static constexpr U sectionSize=65536,group=128,maxScale=10000000000ULL;
+static_assert((maxScale+sectionSize-1)/sectionSize<=UINT32_MAX);
+static_assert(group%8==0);
 static U count(const char* arg){
     std::string_view s(arg);U n=0;
     auto r=std::from_chars(s.data(),s.data()+s.size(),n);
-    check(r.ec==std::errc{}&&r.ptr==s.data()+s.size()&&n&&n<=1000000000ULL,"expected 1..1000000000 records");
+    check(r.ec==std::errc{}&&r.ptr==s.data()+s.size()&&n&&n<=maxScale,"expected 1..10000000000 records");
     return n;
 }
 struct Temp {
@@ -58,13 +61,21 @@ int main(int argc,char** argv){
             ghx::WriterOptions options;options.max_notes=n;options.indexed=true;options.page_rows=32;
             options.profile=ghx::CompressionProfile::fast;options.workers=2;
             ghx::Writer writer(out,options);
+            std::array<std::string,8> noteTokens;
             for(U i=0;i<n;++i){
                 if(i%1000000==0){
                     check(fs::space(parent).available>512ULL*1024*1024,"scale archive disk reserve exhausted");
                     if(i&&i%100000000==0)std::cerr<<"generated "<<i<<" explicit records\n";
                 }
+                // Cache only the eight JSON spellings for this timestamp.
+                // Still append/hash every physical record separately.
+                if(i%group==0){
+                    const auto time=std::to_string((i/group)*10);
+                    for(size_t lane=0;lane<noteTokens.size();++lane)
+                        noteTokens[lane]="["+time+","+std::to_string(lane)+",0]";
+                }
                 auto section=uint32_t(i/sectionSize);
-                auto note="["+std::to_string((i/group)*10)+","+std::to_string(i%8)+",0]";
+                const auto& note=noteTokens[size_t(i%8)];
                 writer.append(section,note);hashRecord(expected,section,note);
             }
             check(writer.finish(skeleton)==n,"writer count mismatch");

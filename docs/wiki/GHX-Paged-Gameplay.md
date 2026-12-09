@@ -273,3 +273,12 @@ Psych route deliberately retains individual calls. Offline regression
 compares sample-identical PCM in all three audio modes for 100,000 requests,
 including out-of-order timestamps, duplicate samples and both sides.
 Real-time device scheduling can differ and is not certified by this test.
+
+The synthetic native generator accepts up to 10B records (a diagnostic
+cap, not the format limit). It caches eight JSON spellings per timestamp
+but still invokes append and hashes every physical record individually.
+The manual native-scale workflow adds 2^32+1 and 10B selections to exercise
+real large ordinals and raises its timeout to 350 minutes. Automatic push
+trigger is removed after launching the original 1B run, avoiding repeated
+expensive jobs. These larger selections are untested; no guarantee of CI
+runner disk capacity, execution time, or graphical admission is implied.
