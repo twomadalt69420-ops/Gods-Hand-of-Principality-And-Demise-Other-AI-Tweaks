@@ -402,6 +402,46 @@ int main(int argc,char** argv){
          auto bad=dir/"reframe-corrupt.ghx";fs::remove(bad);
          rejects([&]{ghx::reframe_groups(dir/"rev8-many-corrupt.ghx",bad);});
          check(!fs::exists(bad),"corrupt reframe published");}
+        // Exhaustive finite layout search versus independently enumerated files.
+        {
+            auto json=dir/"global-search.json",dest=dir/"global-search.ghx";
+            {std::ofstream out(json);out<<R"({"song":{"song":"search","bpm":120,"notes":[{"sectionNotes":[[0,0,0],[0,0,0],[25,1,0]],"mustHitSection":true},{"sectionNotes":[]}]}})";}
+            fs::remove(dest);
+            ghx::WriterOptions o;o.indexed=true;o.compact_blocks=true;o.profile=ghx::CompressionProfile::fast;
+            ghx::OptimizationSearch s;s.block_sizes={32,64,32};s.page_targets={0,1};s.section_targets={0,1};s.group_targets={0,16};
+            s.profiles={ghx::CompressionProfile::fast};s.compare_headers=true;s.train=true;
+            auto best=ghx::optimize_json(json,dest,o,s);
+            check(best.notes==3&&best.candidates==20&&best.bytes==fs::file_size(dest),"global enumeration count");
+            std::uintmax_t minimum=UINT64_MAX;unsigned enumerated=0;
+            auto tmp=dir/"global-independent.ghx";fs::remove(tmp);
+            for(size_t block:{32u,64u})for(size_t page:{0u,1u})for(bool compact:{false,true}){
+                if(!page&&compact)continue;
+                for(size_t sec:{0u,1u})for(size_t group:{0u,16u})for(bool train:{false,true}){
+                    if(!compact&&(sec||group||train))continue;
+                    auto opt=o;opt.block_size=block;opt.page_rows=page;opt.compact_blocks=compact;opt.section_rows=sec;opt.directory_groups=group;
+                    check(ghx::pack_json(json,tmp,opt,64u<<20,32u<<20,train,train)==3,"independent global candidate");
+                    // Independent direct grouped writing may use a different manifest key order from reframing.
+                    // Compare reframed layouts with the same representation as the search.
+                    if(group){
+                        fs::remove(tmp);opt.directory_groups=0;
+                        ghx::pack_json(json,tmp,opt,64u<<20,32u<<20,train,train);
+                        auto g=dir/"global-independent-group.ghx";fs::remove(g);
+                        ghx::reframe_groups(tmp,g,{group},100,true);
+                        minimum=std::min(minimum,fs::file_size(g));fs::remove(g);
+                    }else minimum=std::min(minimum,fs::file_size(tmp));
+                    fs::remove(tmp);++enumerated;
+                }
+            }
+            check(enumerated==20&&best.bytes==minimum,"global winner differs from exact enumeration");
+            ghx::Reader rd(dest);check(rd.visit_all()==3&&rd.revision()==best.revision,"global winner count/revision");
+            rejects([&]{ghx::optimize_json(json,dest,o,s);});
+            auto second=dir/"global-profiles.ghx";fs::remove(second);
+            ghx::OptimizationSearch p;p.block_sizes={64};p.page_targets={0};p.section_targets={0};p.group_targets={0};
+            p.profiles={ghx::CompressionProfile::fast,ghx::CompressionProfile::balanced};p.compare_segments=true;p.compare_manifests=true;
+            check(ghx::optimize_json(json,second,o,p).candidates==8,"profile/segment/manifest enumeration");
+            auto invalid=dir/"global-invalid.ghx";fs::remove(invalid);p.group_targets={16};
+            rejects([&]{ghx::optimize_json(json,invalid,o,p);});check(!fs::exists(invalid),"invalid grid published");
+        }
         // Native grouped import, training and transactional edit/export.
         {
             auto json=dir/"grouped-import.json";

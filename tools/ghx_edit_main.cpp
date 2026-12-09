@@ -11,6 +11,29 @@ uint64_t number(const std::string& s) {
     if(r.ec!=std::errc{}||r.ptr!=s.data()+s.size())throw std::runtime_error("invalid integer");
     return n;
 }
+std::vector<std::string> tokens(const std::string& value){
+    std::vector<std::string> result;size_t start=0;
+    for(;;){auto end=value.find(',',start);auto item=value.substr(start,end==std::string::npos?end:end-start);
+        if(item.empty())throw std::runtime_error("empty target");result.push_back(item);
+        if(end==std::string::npos)break;start=end+1;}
+    return result;
+}
+std::vector<size_t> sizes(const std::string& value){
+    std::vector<size_t> result;
+    for(const auto& item:tokens(value)){auto n=number(item);if(n>SIZE_MAX)throw std::runtime_error("target exceeds native size");result.push_back(size_t(n));}
+    return result;
+}
+ghx::CompressionProfile profile(const std::string& value){
+    if(value=="fast")return ghx::CompressionProfile::fast;
+    if(value=="balanced")return ghx::CompressionProfile::balanced;
+    if(value=="max")return ghx::CompressionProfile::maximum;
+    if(value=="absolute")return ghx::CompressionProfile::absolute;
+    throw std::runtime_error("unknown compression profile");
+}
+const char* profileName(ghx::CompressionProfile p){
+    switch(p){case ghx::CompressionProfile::fast:return "fast";case ghx::CompressionProfile::balanced:return "balanced";
+        case ghx::CompressionProfile::maximum:return "max";case ghx::CompressionProfile::absolute:return "absolute";default:return "legacy";}
+}
 GhxEditAddress address(std::istringstream& in){
     std::string b,r;if(!(in>>b>>r))throw std::runtime_error("expected block row");
     if(b=="new")return {SIZE_MAX,number(r)};
@@ -36,6 +59,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--workers N]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
@@ -69,6 +93,33 @@ int main(int argc,char** argv){
             }
             if((train||o.section_rows||o.directory_groups)&&!o.page_rows)o.page_rows=32;
             std::cout<<ghx::pack_json(argv[1],argv[3],o,admission.reader.indexBytes,admission.reader.cacheBytes,train,force)<<" records imported\n";return 0;
+        }
+        if(command=="optimize-json"&&argc>=4){
+            ghx::WriterOptions o;o.indexed=true;o.compact_blocks=true;o.page_rows=32;o.profile=ghx::CompressionProfile::absolute;
+            o.max_notes=admission.reader.maxNotes;o.workers=2;o.compressed_manifest=true;
+            ghx::OptimizationSearch s;s.verify_index_bytes=admission.reader.indexBytes;s.verify_cache_bytes=admission.reader.cacheBytes;
+            for(int i=4;i<argc;++i){
+                std::string opt=argv[i];
+                if(opt=="--compare-adaptive"){s.compare_segments=true;continue;}
+                if(opt=="--compare-headers"){s.compare_headers=true;continue;}
+                if(opt=="--compare-manifests"){s.compare_manifests=true;continue;}
+                if(opt=="--train-models"){s.train=true;continue;}
+                if(++i>=argc)throw std::runtime_error("missing optimization value");
+                std::string value=argv[i];
+                if(opt=="--block-sizes")s.block_sizes=sizes(value);
+                else if(opt=="--page-targets")s.page_targets=sizes(value);
+                else if(opt=="--section-targets")s.section_targets=sizes(value);
+                else if(opt=="--group-targets")s.group_targets=sizes(value);
+                else if(opt=="--profiles"){for(const auto& item:tokens(value))s.profiles.push_back(profile(item));}
+                else if(opt=="--workers"){auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);}
+                else throw std::runtime_error("unknown optimization option");
+            }
+            auto r=ghx::optimize_json(argv[1],argv[3],o,s);
+            std::cout<<"{\"notes\":"<<r.notes<<",\"bytes\":"<<r.bytes<<",\"candidates\":"<<r.candidates
+                     <<",\"block_size\":"<<r.block_size<<",\"page_rows\":"<<r.page_rows<<",\"section_rows\":"<<r.section_rows
+                     <<",\"directory_groups\":"<<r.directory_groups<<",\"revision\":"<<r.revision<<",\"base_revision\":"<<r.base_revision
+                     <<",\"profile\":\""<<profileName(r.profile)<<"\",\"adaptive\":"<<(r.adaptive?"true":"false")
+                     <<",\"compressed_manifest\":"<<(r.compressed_manifest?"true":"false")<<"}\n";return 0;
         }
         if(command=="reframe-groups"&&argc>=4){
             std::vector<std::size_t> widths{0,16,64,256};bool force=false;
