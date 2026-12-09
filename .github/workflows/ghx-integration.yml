@@ -28,7 +28,7 @@ jobs:
       - run: build/ghx/ghx_editor_test build/ghx/fixtures
       - run: build/ghx/ghx-edit build/ghx/fixtures/edited.ghx list 0 1000
       - run: |
-          printf 'delete 0 0\nappend 1 [300,2,0]\n' > build/ghx/ops.txt
+          printf 'delete 0 0\nappend 1 [300,2,0]\nappend 1 [300,2,0]\nreplace new 0 [301,2,0]\ndelete new 1\n' > build/ghx/ops.txt
           build/ghx/ghx-edit build/ghx/fixtures/indexed.ghx apply build/ghx/ops.txt build/ghx/cli-edited.ghx --profile absolute --workers 2 --block-size 64
           build/ghx/ghx-edit build/ghx/cli-edited.ghx list 0 1000 > build/ghx/cli-edited.txt
           test "$(wc -l < build/ghx/cli-edited.txt)" -eq 5

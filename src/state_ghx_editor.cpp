@@ -73,9 +73,8 @@ class GhxEditorState final:public State {
         previous_.pop_back();pageStart_=start;selected_=0;--pageNumber_;
     }
     GhxEditAddress selected()const{
-        if(selected_>=page_.records.size())throw std::runtime_error("select an original record");
+        if(selected_>=page_.records.size())throw std::runtime_error("select a record");
         const auto& r=page_.records[selected_];
-        if(r.appended)throw std::runtime_error("New rows are read-only until saved; use undo or clear to discard them");
         return {r.block,r.row};
     }
     void field(Mode mode,std::string initial){mode_=mode;field_=std::move(initial);}
@@ -87,7 +86,10 @@ class GhxEditorState final:public State {
                 if(used!=field_.size()||n>UINT32_MAX)throw std::runtime_error("invalid section");
                 section_=uint32_t(n);field(Mode::appendNote,"["+std::to_string(begin_)+",0,0]");return;
             }
-            case Mode::appendNote:editor_->append(section_,field_);mode_=Mode::none;refreshEdits();status_="Explicit note appended to section";break;
+            case Mode::appendNote:{
+                auto address=editor_->append(section_,field_);mode_=Mode::none;refreshEdits();
+                status_="Inserted new #"+std::to_string(address.row);break;
+            }
             case Mode::seek:{
                 size_t used=0;auto n=std::stoll(field_,&used);
                 if(used!=field_.size()||n<-1000000000000LL||n>1000000000000LL)throw std::runtime_error("invalid window start");

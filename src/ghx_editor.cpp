@@ -94,7 +94,9 @@ struct GhxEditor::Impl {
     std::string chart;
     std::vector<bool> sections;
     std::map<GhxEditAddress,std::optional<std::string>> changes;
-    std::multimap<uint32_t,std::string> additions;
+    struct Addition {uint32_t section;std::string json;};
+    std::map<uint64_t,Addition> additions;
+    uint64_t nextAddition=0;
     size_t bytes=0;
     struct OverlayRef {
         GhxEditAddress address;
@@ -115,11 +117,9 @@ struct GhxEditor::Impl {
     struct Action {
         GhxEditAddress address{};
         Entry before,after;
-        bool append=false;
-        uint32_t section=0;
-        std::string note;
+        uint32_t section=0; // used by inserted addresses
         size_t charge() const {
-            return 256+note.size()+(before&&*before?(**before).size():0)+(after&&*after?(**after).size():0);
+            return 256+(before&&*before?(**before).size():0)+(after&&*after?(**after).size():0);
         }
     };
     std::list<Action> undos,redos;
@@ -153,26 +153,34 @@ struct GhxEditor::Impl {
         auto i=changes.find(a);
         if(i!=changes.end()){bytes-=charge(i->second);changes.erase(i);}
     }
+    const Addition& addition(uint64_t id) const {
+        auto i=additions.find(id);
+        require(i!=additions.end(),"unknown inserted record");
+        return i->second;
+    }
     void apply(const Action& a,bool forward) {
-        if(!a.append){setEntry(a.address,forward?a.after:a.before);return;}
-        size_t n=128+a.note.size();
-        if(forward){
-            require(countEdits()<opts.maxEdits&&n<=opts.editBytes-bytes,"GHX edit budget exceeded");
-            additions.emplace(a.section,a.note);bytes+=n;
-        }else{
-            auto range=additions.equal_range(a.section);
-            require(range.first!=range.second,"GHX append history mismatch");
-            auto i=std::prev(range.second);
-            require(i->second==a.note,"GHX append history mismatch");
-            additions.erase(i);bytes-=n;
+        const auto& value=forward?a.after:a.before;
+        if(!a.address.appended()){setEntry(a.address,value);return;}
+        auto i=additions.find(a.address.row);
+        size_t old=i==additions.end()?0:128+i->second.json.size();
+        if(!value){
+            require(i!=additions.end(),"GHX insertion history mismatch");
+            additions.erase(i);bytes-=old;return;
         }
+        require(bool(*value),"invalid insertion history");
+        size_t n=128+(**value).size();
+        require((old||countEdits()<opts.maxEdits)&&n<=opts.editBytes-(bytes-old),"GHX edit budget exceeded");
+        // Construct the copy before touching the live journal.
+        Addition record{a.section,**value};
+        additions.insert_or_assign(a.address.row,std::move(record));
+        bytes=bytes-old+n;
     }
     void forgetRedo(){
         for(const auto& a:redos)historyUsed-=a.charge();
         redos.clear();
     }
     void record(Action a) {
-        if(!a.append&&a.before==a.after)return;
+        if(a.before==a.after)return;
         size_t n=a.charge();
         // Allocate before modifying the journal. Failed actions leave redo intact.
         undos.push_back(std::move(a));
@@ -226,11 +234,9 @@ void GhxEditor::resetEffective(std::string a,std::string b,bool overlap){
     for(const auto& [address,note]:p.changes)
         if(note&&ghx::note_matches_interval(*note,a,b,mode))
             matches.push_back({address,0,&*note,false});
-    uint64_t id=0;
-    for(const auto& [section,note]:p.additions){
-        if(ghx::note_matches_interval(note,a,b,mode))
-            matches.push_back({{SIZE_MAX,id},section,&note,true});
-        ++id;
+    for(const auto& [id,note]:p.additions){
+        if(ghx::note_matches_interval(note.json,a,b,mode))
+            matches.push_back({{SIZE_MAX,id},note.section,&note.json,true});
     }
     p.pages.reset(std::move(a),std::move(b),overlap);
     p.invalidateView();p.overlay=std::move(matches);p.effectiveReady=true;
@@ -287,24 +293,51 @@ GhxPageRecord GhxEditor::original(GhxEditAddress a) {
     require(bool(result),"invalid edit row");return std::move(*result);
 }
 std::optional<std::string> GhxEditor::effective(GhxEditAddress a) {
+    if(a.appended()){
+        auto i=impl_->additions.find(a.row);
+        return i==impl_->additions.end()?std::nullopt:std::optional<std::string>(i->second.json);
+    }
     auto i=impl_->changes.find(a);
     return i==impl_->changes.end()?std::optional<std::string>(original(a).json):i->second;
 }
 std::optional<std::string> GhxEditor::preview(const GhxPageRecord& r) const {
+    if(r.appended){
+        auto i=impl_->additions.find(r.row);
+        return i==impl_->additions.end()?std::nullopt:std::optional<std::string>(i->second.json);
+    }
     auto i=impl_->changes.find({r.block,r.row});
     return i==impl_->changes.end()?std::optional<std::string>(r.json):i->second;
 }
 void GhxEditor::replace(GhxEditAddress a,std::string note){
-    validateNote(note);original(a);impl_->recordEntry(a,Impl::Entry(std::in_place,std::move(note)));
+    validateNote(note);auto& p=*impl_;
+    if(a.appended()){
+        const auto& old=p.addition(a.row);
+        Impl::Action op;op.address=a;op.section=old.section;
+        op.before=Impl::Entry(std::in_place,old.json);
+        op.after=Impl::Entry(std::in_place,std::move(note));p.record(std::move(op));return;
+    }
+    original(a);p.recordEntry(a,Impl::Entry(std::in_place,std::move(note)));
 }
 void GhxEditor::erase(GhxEditAddress a){
-    original(a);impl_->recordEntry(a,Impl::Entry(std::in_place,std::nullopt));
+    auto& p=*impl_;
+    if(a.appended()){
+        const auto& old=p.addition(a.row);
+        Impl::Action op;op.address=a;op.section=old.section;
+        op.before=Impl::Entry(std::in_place,old.json);p.record(std::move(op));return;
+    }
+    original(a);p.recordEntry(a,Impl::Entry(std::in_place,std::nullopt));
 }
-void GhxEditor::revert(GhxEditAddress a){impl_->recordEntry(a,std::nullopt);}
-void GhxEditor::append(uint32_t section,std::string note){
+void GhxEditor::revert(GhxEditAddress a){
+    require(!a.appended(),"inserted record has no original; use undo or delete");
+    original(a);impl_->recordEntry(a,std::nullopt);
+}
+GhxEditAddress GhxEditor::append(uint32_t section,std::string note){
     validateNote(note);auto& p=*impl_;
     require(section<p.sections.size()&&p.sections[section],"section has no sectionNotes array");
-    Impl::Action op;op.append=true;op.section=section;op.note=std::move(note);p.record(std::move(op));
+    require(p.nextAddition<UINT64_MAX,"inserted record identity exhausted");
+    GhxEditAddress a{SIZE_MAX,p.nextAddition};
+    Impl::Action op;op.address=a;op.section=section;op.after=Impl::Entry(std::in_place,std::move(note));
+    p.record(std::move(op));++p.nextAddition;return a;
 }
 bool GhxEditor::undo(){return impl_->step(false);}
 bool GhxEditor::redo(){return impl_->step(true);}
@@ -330,9 +363,20 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         auto emit=[&](uint32_t section,std::string_view json) {
             writer.append(section,json);recordHash(expected,{section,json});++report.written;
         };
-        auto add=p.additions.begin();
+        // Sort bounded references by section, then monotonic insertion ID.
+        // This preserves the original section order even after undo/redo.
+        std::vector<std::pair<uint64_t,const Impl::Addition*>> ordered;
+        ordered.reserve(p.additions.size());
+        for(const auto& [id,note]:p.additions)ordered.emplace_back(id,&note);
+        std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+            return a.second->section<b.second->section ||
+                (a.second->section==b.second->section&&a.first<b.first);
+        });
+        auto add=ordered.begin();
         auto flush=[&](uint32_t before) {
-            while(add!=p.additions.end()&&add->first<before){emit(add->first,add->second);++report.added;++add;}
+            while(add!=ordered.end()&&add->second->section<before){
+                emit(add->second->section,add->second->json);++report.added;++add;
+            }
         };
         uint64_t total=0;uint32_t prior=0;size_t applied=0;
         for(size_t block=0;block<p.reader.blocks();++block){
@@ -354,7 +398,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
                 flush(original.first_section());
                 // An insertion before the final section must appear between
                 // original rows, so this block cannot be reused intact.
-                if(add==p.additions.end()||add->first>=original.last_section()){
+                if(add==ordered.end()||add->second->section>=original.last_section()){
                     writer.append_verified_block(original);
                     original.visit([&](const ghx::NoteRecord& n){
                         account(n);recordHash(expected,n);++report.written;
@@ -363,7 +407,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
                 }else original.visit(rewrite);
             }else p.reader.visit_block(block,rewrite,p.opts.reader.maxNotes);
         }
-        while(add!=p.additions.end()){emit(add->first,add->second);++report.added;++add;}
+        while(add!=ordered.end()){emit(add->second->section,add->second->json);++report.added;++add;}
         require(total==report.original&&applied==p.changes.size(),"source records changed");
         require(writer.finish(p.chart)==report.written,"writer count mismatch");
         out.close();require(bool(out),"candidate close failed");

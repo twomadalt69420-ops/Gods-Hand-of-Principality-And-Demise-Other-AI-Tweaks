@@ -14,15 +14,15 @@ Operations file (one operation per line, zero-based addresses):
     delete 0 2
     append 1 [250,3,100]
     revert 0 2
+    replace new 0 [275,3,100]
+    delete new 0
 
 Replace changes an exact note array, delete removes one record, append
 adds one explicit record at the end of an existing section (including
 an empty section), revert cancels a replacement/deletion. No automatic
 sorting or grouping: edits may make a chart unsuitable for the current
-globally ordered paged gameplay, even though GHX remains valid. The core
-API supports clearing all pending operations. Original query results are
-not an edited temporal index. Appended notes and moved notes are not
-included in that original query; reopen the saved archive for a new index.
+globally ordered paged gameplay, even though GHX remains valid. The core API supports clearing all pending operations. CLI list remains
+an original query; the integrated editor also supports an effective view.
 
 The default admission budget is one billion original notes; pending edits
 are capped at 100,000 operations and an approximate 64 MiB charge.
@@ -46,18 +46,17 @@ the GUI and direct JSON import/export remain separate work.
 
 Selecting a GHX chart in the usual chart editor menu opens a dedicated
 paged record screen instead of the resident editor. It loads and validates
-asynchronously, shows 12 original records per page, permits 1-second
+asynchronously, shows up to 12 records per page, permits 1-second
 window navigation and exact time lookup, and accepts exact JSON replacement,
 deletion, revert and append. F2 saves a new sibling archive asynchronously;
-the source is never overwritten. The view deliberately lists original records
-and original addresses even after edits. Reopen the saved chart to view the
-new temporal index. F8 discards the journal; Esc warns before discarding it.
+the source is never overwritten. Original and effective views use stable
+record identities. F8 discards the journal; Esc warns before discarding it.
 This initial tabular UI is not a full piano-roll editor, and does not play audio,
 edit events or support drag-and-drop.
 The ordinary editor remains unchanged for other formats. Interactive UI
 validation remains outstanding.
 
-Visible original rows show a replacement/deletion overlay without an extra block decode. Newly appended or moved-in records do not yet have a separate edited temporal index. The editor's command-line export testing path accepts a fresh `.ghx` output and saves a verified copy; `--editor-export` to JSON is not supported in this mode.
+Visible original rows show a replacement/deletion overlay without an extra block decode. The effective view includes newly appended or moved-in records. The editor's command-line export testing path accepts a fresh `.ghx` output and saves a verified copy; `--editor-export` to JSON is not supported in this mode.
 
 Choose the compression profile via F10 in the GUI (balanced/absolute), or use `ghx-edit chart.ghx apply edits.txt new-chart.ghx --profile absolute --workers 4 --block-size 1048576`. Absolute searches the native candidate family and may take substantially longer; no global compression optimality is implied.
 
@@ -96,5 +95,11 @@ endpoint comparisons. Unchanged originals are paged first, then matching
 journal rows; this is not a chronological sort. The original index stays
 immutable; only the bounded journal is scanned on each reset. Changes and
 undo/redo reset effective pagination to the first page. Appended rows are
-visible but read-only until saved and reopened; undo/clear can discard them.
-Original row identities remain stable. Appended row IDs are query-local.
+individually editable with F4/F5, even before saving. F6 revert applies only
+to originals; use undo to reverse inserted-record edits.
+Inserted records have monotonic session-local IDs, starting at zero, which
+are not recycled after delete, undo, divergent edits or clear. Redo restores
+the same ID. CLI operations refer to inserted notes as `new ID`, as above;
+IDs are assigned in order of successful appends within an apply invocation.
+Saving orders inserted notes by section and creation ID, preserves identical
+notes independently, and does not serialize editor IDs into the GHX format.

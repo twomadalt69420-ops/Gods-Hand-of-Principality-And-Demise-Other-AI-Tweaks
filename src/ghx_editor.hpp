@@ -7,6 +7,8 @@
 namespace gh {
 struct GhxEditAddress {
     size_t block=0;uint64_t row=0;
+    // SIZE_MAX is reserved for session-local inserted record identities.
+    bool appended() const noexcept {return block==SIZE_MAX;}
     bool operator<(const GhxEditAddress& o) const {
         return block<o.block||(block==o.block&&row<o.row);
     }
@@ -30,7 +32,9 @@ struct GhxEditReport {
     uint64_t reusedBlocks=0,reusedRecords=0;
 };
 // Thread-confined transactional editor. Source must stay immutable.
-// Addresses refer to ORIGINAL records, including after edits.
+// Original addresses remain stable; inserted addresses use {SIZE_MAX,id}.
+// IDs are monotonic within the editor session, never reused after deletion,
+// undo, divergent edits or clear. Saving does not serialize these IDs.
 class GhxEditor {
 public:
     explicit GhxEditor(const std::filesystem::path&,GhxEditOptions={});
@@ -46,7 +50,7 @@ public:
     GhxPageCursor cursor() const;
     void resume(GhxPageCursor);
     // Unchanged matching originals, then matching replacements and appends.
-    // Not sorted by time or saved-file order. Appends have query-local IDs.
+    // Not sorted by time or saved-file order. Appends have session-stable IDs.
     // Successful journal mutations invalidate the effective query.
     void resetEffective(std::string begin,std::string end,bool overlaps=true);
     GhxPage nextEffective(size_t rows=512);
@@ -59,9 +63,9 @@ public:
     std::optional<std::string> preview(const GhxPageRecord&) const;
     void replace(GhxEditAddress,std::string json);
     void erase(GhxEditAddress);
-    void revert(GhxEditAddress);
-    // Append an explicit record to a section, including empty sections.
-    void append(uint32_t section,std::string json);
+    void revert(GhxEditAddress); // original addresses only; use erase/undo for inserts
+    // Append one explicit record; returns its session-stable address.
+    GhxEditAddress append(uint32_t section,std::string json);
     // History is bounded independently of the active edit journal. Clear is a barrier.
     bool undo();
     bool redo();

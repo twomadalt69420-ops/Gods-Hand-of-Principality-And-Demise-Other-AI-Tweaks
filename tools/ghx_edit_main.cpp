@@ -13,7 +13,8 @@ uint64_t number(const std::string& s) {
 }
 GhxEditAddress address(std::istringstream& in){
     std::string b,r;if(!(in>>b>>r))throw std::runtime_error("expected block row");
-    auto block=number(b);if(block>SIZE_MAX)throw std::runtime_error("block too large");
+    if(b=="new")return {SIZE_MAX,number(r)};
+    auto block=number(b);if(block>=SIZE_MAX)throw std::runtime_error("block too large or reserved");
     return {size_t(block),number(r)};
 }
 std::string tail(std::istringstream& in){std::string s;std::getline(in>>std::ws,s);return s;}
