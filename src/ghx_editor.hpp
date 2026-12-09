@@ -18,7 +18,10 @@ struct GhxEditOptions {
     size_t historySteps=512;
     size_t historyBytes=16u<<20;
 };
-struct GhxEditReport {uint64_t original=0,removed=0,added=0,replaced=0,written=0;};
+struct GhxEditReport {
+    uint64_t original=0,removed=0,added=0,replaced=0,written=0;
+    uint64_t reusedBlocks=0,reusedRecords=0;
+};
 // Thread-confined transactional editor. Source must stay immutable.
 // Addresses refer to ORIGINAL records, including after edits.
 class GhxEditor {
@@ -52,7 +55,9 @@ public:
     size_t redoSteps() const;
     void clear();
     // Fresh destination only. Stream, verify, then publish by no-overwrite link.
-    GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={});
+    // Optional reuse preserves compressed bytes of unmodified source blocks,
+    // rather than applying the requested compression profile to those blocks.
+    GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={},bool reuseUnchanged=false);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

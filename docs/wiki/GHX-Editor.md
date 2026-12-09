@@ -34,7 +34,7 @@ A temporary directory on the destination filesystem is used; publication
 is by hard link without overwrite. Filesystems without hard links fail
 safely. Source must remain immutable; this is not protection against
 adversarial concurrent modifications. Power-loss durability is not
-guaranteed. The entire chart is recompressed, but never materialized in RAM.
+guaranteed. Full recompression remains available; incremental mode preserves verified unchanged blocks. Neither mode materializes the entire chart in RAM.
 No claim of a fixed whole-process RAM limit: decoder, compressor workers,
 index and metadata have separate budgets.
 
@@ -75,3 +75,16 @@ of note arrays. Changing the time window clears this navigation history.
 Backspace removes a UTF-8 character while editing; Escape cancels text entry.
 Exit and clear confirmations persist until confirmed or explicitly cancelled
 (Enter cancels exit; Escape cancels clear).
+
+Incremental save: the balanced GUI mode reuses original verified compressed
+blocks when no original row is edited and no insertion belongs inside the
+block's section span. Absolute GUI mode recompresses every record. CLI full
+recompression is unchanged by default; add `--reuse-blocks` to opt in.
+Reused blocks keep their original codec and size, regardless of the requested
+profile or block size. The index, offsets, metadata and footer are rebuilt.
+Every source block is still decoded and validated, and every output record
+is independently checked against the intended sequence and digest. This
+reduces compression work, not the full-file I/O and verification cost.
+The save report includes `reused_blocks` and `reused_records`.
+The fork's vendored GHX reader/writer has a local verified-block extension;
+this does not change the on-disk GHX specification.

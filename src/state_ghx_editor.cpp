@@ -101,8 +101,8 @@ class GhxEditorState final:public State {
             try {
                 ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
                 if(absolute)options.profile=ghx::CompressionProfile::absolute;
-                auto r=e->save(dest,options);
-                msg="Saved "+std::to_string(r.written)+" records: "+display(dest);
+                auto r=e->save(dest,options,!absolute);
+                msg="Saved "+std::to_string(r.written)+" records: "+display(dest)+" (reused "+std::to_string(r.reusedBlocks)+" blocks)";
             }catch(const std::exception& ex){msg=std::string("Save failed: ")+ex.what();}
             return Saved{std::move(e),std::move(msg)};
         });

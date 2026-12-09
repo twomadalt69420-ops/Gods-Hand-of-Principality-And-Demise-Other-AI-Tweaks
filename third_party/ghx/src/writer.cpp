@@ -99,6 +99,21 @@ void Writer::append(std::uint32_t section,V note) {
         ++p.rows;++p.total;p.previous=section;
     } catch(...) {p.failed=true;throw;}
 }
+void Writer::append_verified_block(const VerifiedBlock& block) {
+    auto& p=*impl_;
+    check(!p.finished&&!p.failed,"writer is closed");
+    try{
+        check(block.count_>0&&!block.raw_.empty()&&!block.encoded_.empty(),"invalid verified block");
+        check(block.count_<=p.options.max_notes-p.total,"note budget exceeded");
+        check(!p.total||block.first_>=p.previous,"section order mismatch");
+        p.flush();while(!p.pending.empty())p.drain();
+        Result result;
+        result.bytes=block.encoded_;
+        if(p.options.indexed)result.bounds=temporal_bounds(block.raw_);
+        p.publish(std::move(result));
+        p.total+=block.count_;p.previous=block.last_;
+    }catch(...){p.failed=true;throw;}
+}
 U Writer::finish(V skeleton) {
     auto& p=*impl_;
     check(!p.finished && !p.failed,"writer is closed");

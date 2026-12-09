@@ -22,6 +22,9 @@ public:
     Writer(const Writer&)=delete;
     Writer& operator=(const Writer&)=delete;
     void append(std::uint32_t section, std::string_view note);
+    // Preserve a Reader-verified block byte for byte; rebuild index and offsets.
+    // The destination skeleton must support its original section IDs.
+    void append_verified_block(const VerifiedBlock&);
     std::uint64_t finish(std::string_view skeleton);
 private:
     struct Impl;

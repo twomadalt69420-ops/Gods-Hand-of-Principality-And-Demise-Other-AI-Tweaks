@@ -10,6 +10,20 @@ using namespace gh;
 namespace fs=std::filesystem;
 static void check(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 template<class F> void rejects(F f){bool rejected=false;try{f();}catch(const std::exception&){rejected=true;}check(rejected,"expected rejection");}
+// Independent raw block framing comparison (tiny test fixtures only).
+static std::vector<std::string> blocks(const fs::path& p){
+    std::ifstream f(p,std::ios::binary);f.seekg(8);
+    std::vector<std::string> result;
+    for(;;){
+        std::string h(52,'\0');f.read(h.data(),52);
+        if(f.gcount()!=52||h.substr(0,4)!="BLK1")break;
+        uint32_t stored=0;for(unsigned i=0;i<4;++i)stored|=uint32_t(static_cast<unsigned char>(h[16+i]))<<(8*i);
+        check(stored>0&&stored<=(1u<<20),"test block size");
+        std::string data(stored,'\0');f.read(data.data(),stored);check(bool(f),"read test block");
+        result.push_back(h+data);
+    }
+    return result;
+}
 int main(int argc,char** argv){
     try{
         check(argc==2,"expected fixture directory");fs::path dir=argv[1],src=dir/"indexed.ghx",dest=dir/"edited.ghx";
@@ -64,6 +78,27 @@ int main(int argc,char** argv){
             {0,"[200,1,25,\"Alt Animation\"]"},{0,"[250,1,0]"},
             {1,"[300,2,0]"},{1,"[300,2,0]"},{2,"[350,2,0]"},{2,"[500,4,0]"}};
         check(notes==expected&&reader.revision()==2,"exact edited records");
+        check(r.reusedBlocks==0,"full profile must not reuse");
+        auto reuseOut=dir/"edit-reuse.ghx";fs::remove(reuseOut);
+        auto reuseReport=e.save(reuseOut,w,true);
+        check(reuseReport.reusedBlocks==1&&reuseReport.reusedRecords==2&&reuseReport.written==7,"partial block reuse");
+        check(blocks(reuseOut).back()==blocks(src).back(),"unchanged compressed block bytes");
+        ghx::Reader reused(reuseOut);notes.clear();
+        reused.visit_all([&](auto n){notes.emplace_back(n.section,n.json);});
+        check(notes==expected,"incremental exact records");
+        GhxEditor unchanged(src);auto allOut=dir/"edit-reuse-all.ghx";fs::remove(allOut);
+        auto allReport=unchanged.save(allOut,w,true);
+        check(allReport.reusedBlocks==2&&allReport.reusedRecords==5&&blocks(allOut)==blocks(src),"all blocks reused exactly");
+        GhxEditor spanning(dir/"spanning.ghx");spanning.append(1,"[300,1,0]");
+        auto spanOut=dir/"edit-span.ghx";fs::remove(spanOut);
+        auto spanReport=spanning.save(spanOut,w,true);
+        check(spanReport.reusedBlocks==0&&spanReport.written==6,"insertion across sections forces rewrite");
+        ghx::Reader spanReader(spanOut);std::vector<uint32_t> sections;
+        spanReader.visit_all([&](auto n){sections.push_back(n.section);});
+        check(sections==std::vector<uint32_t>({0,0,0,1,2,2}),"section insertion order");
+        GhxEditor legacy(dir/"plain.ghx");auto upgrade=dir/"edit-legacy-reuse.ghx";fs::remove(upgrade);
+        check(legacy.save(upgrade,w,true).reusedBlocks==2&&blocks(upgrade)==blocks(dir/"plain.ghx"),"revision 1 block reuse");
+        check(ghx::Reader(upgrade).revision()==2,"revision 1 indexed upgrade");
         rejects([&]{e.save(dest,w);});rejects([&]{e.save(src,w);});
         check(sha256File(src.string(),after)&&before==after,"source mutated");
         auto failed=dir/"edit-failed.ghx";fs::remove(failed);w.max_notes=2;

@@ -22,7 +22,7 @@ int main(int argc,char** argv){
     try{
         if(argc<5){
             std::cerr<<"usage: ghx-edit SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES]\n";return 2;
+                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks]\n";return 2;
         }
         GhxEditor editor(argv[1]);
         std::string command=argv[2];
@@ -49,8 +49,9 @@ int main(int argc,char** argv){
             }
             if(!ops.eof())throw std::runtime_error("operation read failed");
             ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+            bool reuse=false;
             for(int i=5;i<argc;++i){
-                std::string option=argv[i];if(++i>=argc)throw std::runtime_error("missing option value");
+                std::string option=argv[i];if(option=="--reuse-blocks"){reuse=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")options.profile=ghx::CompressionProfile::fast;
@@ -66,9 +67,10 @@ int main(int argc,char** argv){
                     options.block_size=size_t(n);
                 }else throw std::runtime_error("unknown option: "+option);
             }
-            auto r=editor.save(argv[4],options);
+            auto r=editor.save(argv[4],options,reuse);
             std::cout<<"{\"original\":"<<r.original<<",\"removed\":"<<r.removed<<",\"added\":"<<r.added
-                     <<",\"replaced\":"<<r.replaced<<",\"written\":"<<r.written<<"}\n";
+                     <<",\"replaced\":"<<r.replaced<<",\"written\":"<<r.written
+                     <<",\"reused_blocks\":"<<r.reusedBlocks<<",\"reused_records\":"<<r.reusedRecords<<"}\n";
         }else throw std::runtime_error("invalid command");
         return 0;
     }catch(const std::exception& e){std::cerr<<"GHX edit: "<<e.what()<<'\n';return 1;}

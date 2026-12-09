@@ -194,6 +194,23 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     }
 }
 U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
+    return read_block(index,visitor,budget,nullptr);
+}
+VerifiedBlock Reader::read_verified_block(std::size_t index,U budget) {
+    VerifiedBlock result;
+    read_block(index,{},budget,&result);
+    return result;
+}
+void VerifiedBlock::visit(const NoteVisitor& visitor) const {
+    if(!visitor)return;
+    V data(raw_);std::size_t pos=0;
+    while(pos<data.size()){
+        auto section=le(data,pos,4),n=le(data,pos+4,4);pos+=8;
+        visitor(NoteRecord{static_cast<std::uint32_t>(section),data.substr(pos,static_cast<std::size_t>(n))});
+        pos+=static_cast<std::size_t>(n);
+    }
+}
+U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,VerifiedBlock* result) {
     check(index<offsets_.size(),"block index out of range");
     U start=offsets_[index], end=index+1<offsets_.size()?offsets_[index+1]:manifest_offset_;
     check(end>=start && end-start>=52,"truncated block");
@@ -215,10 +232,16 @@ U Reader::visit_block(std::size_t index,const NoteVisitor& visitor,U budget) {
         check(++found<=count && found<=budget,"actual note count exceeds declaration");
         auto note=data.substr(pos,static_cast<std::size_t>(n)); pos+=static_cast<std::size_t>(n);
         note_shape(note);
+        if(result&&found==1)result->first_=static_cast<std::uint32_t>(section);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;
     }
     check(found==count,"actual block count differs from declaration");
+    if(result){
+        result->encoded_=std::move(header);result->encoded_+=packed;
+        result->raw_=std::move(bytes);result->count_=found;
+        result->last_=static_cast<std::uint32_t>(previous);
+    }
     return found;
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {

@@ -81,6 +81,7 @@ def main():
            (2,[350,2,0]),(2,[500,4,0])]
     archive(root/"plain.ghx",notes)
     archive(root/"indexed.ghx",notes,True,True)
+    archive(root/"spanning.ghx",notes,True,True,chunk=5)
     archive(root/"corrupt.ghx",notes,corrupt=True)
     archive(root/"unsupported.ghx",[(0,[100,0,0,"x",10])])
     archive(root/"wrong-index.ghx",notes,True,True,wrong_index=True)

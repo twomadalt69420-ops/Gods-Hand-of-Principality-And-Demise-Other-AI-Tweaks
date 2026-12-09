@@ -230,7 +230,7 @@ void GhxEditor::clear(){
     auto& p=*impl_;p.changes.clear();p.additions.clear();p.bytes=0;
     p.undos.clear();p.redos.clear();p.historyUsed=0;
 }
-GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options) {
+GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bool reuseUnchanged) {
     auto& p=*impl_;
     require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
     require(fileHash(p.path)==p.sourceHash,"source changed before save");
@@ -253,13 +253,31 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options) {
         uint64_t total=0;uint32_t prior=0;size_t applied=0;
         for(size_t block=0;block<p.reader.blocks();++block){
             uint64_t row=0;
-            p.reader.visit_block(block,[&](const ghx::NoteRecord& n){
+            auto changed=p.changes.lower_bound({block,0});
+            const bool clean=changed==p.changes.end()||changed->first.block!=block;
+            auto account=[&](const ghx::NoteRecord& n){
                 require(total<report.original&&(!total||n.section>=prior),"source section or count changed");
-                prior=n.section;++total;flush(n.section);
+                prior=n.section;++total;
+            };
+            auto rewrite=[&](const ghx::NoteRecord& n){
+                account(n);flush(n.section);
                 auto i=p.changes.find({block,row++});
                 if(i==p.changes.end())emit(n.section,n.json);
                 else {++applied;if(i->second){emit(n.section,*i->second);++report.replaced;}else ++report.removed;}
-            },p.opts.reader.maxNotes);
+            };
+            if(reuseUnchanged&&clean){
+                auto original=p.reader.read_verified_block(block,p.opts.reader.maxNotes);
+                flush(original.first_section());
+                // An insertion before the final section must appear between
+                // original rows, so this block cannot be reused intact.
+                if(add==p.additions.end()||add->first>=original.last_section()){
+                    writer.append_verified_block(original);
+                    original.visit([&](const ghx::NoteRecord& n){
+                        account(n);recordHash(expected,n);++report.written;
+                    });
+                    ++report.reusedBlocks;report.reusedRecords+=original.notes();
+                }else original.visit(rewrite);
+            }else p.reader.visit_block(block,rewrite,p.opts.reader.maxNotes);
         }
         while(add!=p.additions.end()){emit(add->first,add->second);++report.added;++add;}
         require(total==report.original&&applied==p.changes.size(),"source records changed");
