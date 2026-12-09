@@ -4,6 +4,7 @@
 // The duel: game flow, input, judgement events, classic visuals and the HUD.
 // Psych-mode scene and scripting live in play_psych.cpp.
 #include "state_play.hpp"
+#include "ghx_psych_policy.hpp"
 
 #include "autochart.hpp"
 #include "chart_tools.hpp"
@@ -510,6 +511,7 @@ void PlayState::draw() {
 // ------------------------------------------------------------------- setup --
 
 bool PlayState::noMultipliers() const {
+    if(pagedMode())return true;
     // A replay plays as it was recorded: the chart's totals, its Change Note
     // Multiplier events and so its score follow the run's own mode.
     if (replaying_ && playback_.noMultipliers >= 0) return playback_.noMultipliers != 0;
@@ -609,14 +611,14 @@ void PlayState::setup() {
         cfg_.practice=true; // experimental; never submit a record
         cfg_.ezSpam=false;  // one press per note (except ordinary botplay)
         const double pxPerMs=0.45*scrollSpeed()/rate_;
-        const double reach=(gfx::H*1.5+noteSize())/pxPerMs;
+        const double reach=(gfx::H*1.5+noteSize())/(pxPerMs*ghxMinScrollMultiplier(chart_));
         if(!std::isfinite(reach)||reach<=0||reach>30000)
             throw std::runtime_error("Paged GHX: unsupported scroll speed (viewport exceeds 30 seconds)");
         GhxPagingConfig paging;
         paging.lookAheadMs=std::max(2000.0,reach+100);
         paging.retentionMs=std::max(500.0,reach*0.5+100);
         paged_=std::make_unique<GhxPagedSession>(std::move(prep_.paged),session_,cfg_,paging);
-        notices_.push_back({"GHX experimental","Paged practice; classic stage, no scripts or saved scores.",a.now,1});
+        notices_.push_back({"GHX experimental","Paged practice; no saved scores. Adapted scripts only.",a.now,1});
     } else
 #endif
     session_.init(chart_, cfg_);
@@ -644,7 +646,8 @@ void PlayState::setup() {
             if (*t) audioLenMs_ = std::max(audioLenMs_, double((*t)->frames()) * 1000.0 / Mixer::kRate);
     openBackgroundVideo();
     creating_ = true;  // onCreate / onCreatePost: no note has come yet
-    psych_ = !pagedMode() && !entry_->builtin && setupPsych();
+    psych_ = !entry_->builtin && (!pagedMode() || ghxNeedsPsych(chart_)) && setupPsych();
+    if(pagedMode() && ghxNeedsPsych(chart_) && !psych_)throw std::runtime_error("Paged GHX: Psych scene unavailable");
     creating_ = false;
     if (!splashReady_) setupSplashes();  // the built-in songs: Psych's splashes from the Psych copy
     updateDrain();  // Freeplay's Opponent Health Drain, or the opponent's health_drain
@@ -789,7 +792,7 @@ void PlayState::restart() {
     }
     songMs_ = countdownToMs() - leadMs_;
 #ifdef GH_ENABLE_GHX
-    pagedClock_=songMs_;
+    pagedClock_=songMs_;pagedScriptDirty_=true;pagedScriptRefs_.clear();
 #endif
     healthShown_ = 1.0f;
     camFocus_ = {640, 370};
@@ -990,6 +993,7 @@ float PlayState::confirmGlow(int side, int lane, double* since) const {
 bool PlayState::pagingCall(double eventMs,int lane,int input) {
     try {
         pagedClock_=std::max(pagedClock_,songMs_);
+        pagedScriptDirty_=true;pagedScriptRefs_.clear();
         if(input==1)paged_->pressAt(lane,std::min(eventMs,pagedClock_),pagedClock_);
         else if(input==2)paged_->releaseAt(lane,std::min(eventMs,pagedClock_),pagedClock_);
         else paged_->update(pagedClock_);
@@ -1540,6 +1544,7 @@ void PlayState::openOptions() {
 
 void PlayState::finish() {
     if (req_.preview) return;  // the editor's preview never leaves or stops
+    if(pagedMode()&&!session_.allResolved())return;
     if (finished_) return;
     App& a = app();
     if (scripts_ && !endRequested_) {

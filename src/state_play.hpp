@@ -18,6 +18,7 @@
 #include "note_renderer.hpp"
 #ifdef GH_ENABLE_GHX
 #include "ghx_paged_session.hpp"
+#include "ghx_script_window.hpp"
 #endif
 #include "note_splash.hpp"
 #include "app.hpp"
@@ -322,6 +323,9 @@ private:
 #ifdef GH_ENABLE_GHX
     std::unique_ptr<GhxPagedSession> paged_;
     double pagedClock_=0;
+    bool pagedScriptDirty_=true, pagedScriptWarned_=false;
+    std::vector<GhxScriptNoteRef> pagedScriptRefs_;
+    void refreshPagedScriptWindow();
     bool pagingCall(double eventMs,int lane=-1,int input=0);
 #endif
     bool pagedMode() const {

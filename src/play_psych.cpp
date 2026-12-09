@@ -18,6 +18,7 @@
 #include "platform.hpp"
 #include "psych_ui.hpp"
 #include "state_play.hpp"
+#include "ghx_psych_policy.hpp"
 #include "sysinfo.hpp"
 #include "rlgl.h"
 
@@ -265,6 +266,8 @@ void PlayState::setScriptGlobals() {
     set("luaDebugMode", false);
     set("luaDeprecatedWarnings", true);
     set("inChartEditor", false);
+    set("ghxPaged",pagedMode());
+    if(pagedMode())set("ghxTotalRecords",chart_.rawNoteCount.str());
     set("version", std::string("0.7.3"));
     // JS Engine's own version: its mods check it before using what it added
     // (extra keys charts ask for 1.45 or later).
@@ -421,6 +424,7 @@ static bool extraKeysScript(const std::string& path) {
 }
 
 void PlayState::loadScripts(bool afterHud) {
+    if(pagedMode()&&!ghxScriptOptIn(chart_))return;
     scene::Scene& sc = *scene_;
     ScriptHost& h = *scripts_;
     struct Loader {
@@ -600,7 +604,7 @@ bool PlayState::setupPsych() {
                 any = true;
         }
     }
-    if (!any) return false;
+    if (!any && !pagedMode()) return false;
 
     if (!stageJson.empty()) {
         std::string text, err;
@@ -1118,6 +1122,7 @@ void PlayState::findGfSections() {
 }
 
 void PlayState::handleBuiltinEvent(const psych::ChartEvent& e) {
+    if(pagedMode()&&!ghxEventAllowed(e.name)){debugNotice("GHX: unsupported dynamic event "+e.name,true,false);return;}
     App& a = app();
     const std::string& n = e.name;
     if (n == "Add Camera Zoom") {
@@ -1846,7 +1851,7 @@ void PlayState::changeCharacter(int who, const std::string& name) {
     }
     if (scripts_) {
         scripts_->setGlobal(who == 0 ? "boyfriendName" : who == 1 ? "dadName" : "gfName", name);
-        if (std::string f = sc.files.find("characters/" + name + ".lua"); !f.empty() && !scripts_->isLoaded(f)) scripts_->load(f);
+        if (std::string f = sc.files.find("characters/" + name + ".lua"); (!pagedMode()||ghxScriptOptIn(chart_)) && !f.empty() && !scripts_->isLoaded(f)) scripts_->load(f);
     }
 }
 
@@ -2477,6 +2482,7 @@ bool PlayState::getGameProp(std::string_view path, Value& out) {
 
 bool PlayState::setGameProp(std::string_view path, const Value& v) {
     const double d = scene::toNum(v);
+    if(pagedMode() && (path=="songScore"||path=="songMisses"||path=="combo"||path=="songSpeed"||path=="class:PlayState.SONG.speed"||path=="practiceMode"||path=="cpuControlled"||path=="botPlay"))return true;
     if (path == "health") { session_.setHealth(clampv(d, 0.0, session_.maxHealth)); return true; }
     if (path == "maxHealth") {  // JS Engine's changeMaxHealth: the bar's top, health kept under it
         if (d > 0 && std::isfinite(d)) {
@@ -2554,6 +2560,7 @@ void PlayState::triggerEvent(const std::string& name, const std::string& v1, con
     e.name = name;
     e.v1 = v1;
     e.v2 = v2;
+    if(pagedMode()){debugNotice("GHX: dynamic script events are not supported",true,false);return;}
     handleBuiltinEvent(e);
     if (scripts_) scripts_->call("onEvent", {Value(name), Value(v1), Value(v2), Value(songMs_)});
 }
@@ -2660,6 +2667,16 @@ float PlayState::mouseY() { return gfx::toCanvas(GetMousePosition()).y; }
 
 LaneNote* PlayState::noteRef(std::string_view group, int index, int* sideOut, int* laneOut) {
     if (index < 0) return nullptr;
+#ifdef GH_ENABLE_GHX
+    if(pagedMode()) {
+        if(group!="notes")return nullptr;
+        refreshPagedScriptWindow();
+        if(size_t(index)>=pagedScriptRefs_.size())return nullptr;
+        const auto& r=pagedScriptRefs_[size_t(index)];auto& v=session_.laneMut(r.side,r.lane);
+        if(r.index>=v.size()||v[r.index].id!=r.id)return nullptr;
+        if(sideOut)*sideOut=r.side;if(laneOut)*laneOut=r.lane;return &v[r.index];
+    }
+#endif
     const double spawn = 2000.0 * rate_ / std::max(0.1, std::min(1.0, scrollSpeed()));
     const auto& notes = chart_.notes;
     // While the scripts are created no note has come yet (Psych: all in unspawnNotes).
@@ -2684,11 +2701,31 @@ LaneNote* PlayState::noteRef(std::string_view group, int index, int* sideOut, in
     return &lane[r.idx];
 }
 
+#ifdef GH_ENABLE_GHX
+void PlayState::refreshPagedScriptWindow() {
+    if(!pagedScriptDirty_)return;
+    pagedScriptDirty_=false;pagedScriptRefs_.clear();
+    if(creating_)return;
+    const double reach=(gfx::H*1.5+noteSize())/(0.45*scrollSpeed()/rate_);
+    if(!std::isfinite(reach)||reach<=0||reach>30000)return;
+    pagedScriptRefs_=ghxScriptWindow(session_,songMs_-350,songMs_+reach);
+}
+#endif
+
 // Psych's eventNotes: the chart events that have not fired yet.
 static bool isEventGroup(std::string_view g) { return equalsI(g, "eventNotes"); }
 
 int PlayState::noteCount(std::string_view group) {
     if (isEventGroup(group)) return int(chart_.events.size() - std::min(eventIdx_, chart_.events.size()));
+#ifdef GH_ENABLE_GHX
+    if(pagedMode()) {
+        if(group!="notes") {
+            if(!pagedScriptWarned_){pagedScriptWarned_=true;debugNotice("GHX: unspawnNotes unavailable; use resident notes window",true,false);}
+            return 0;
+        }
+        refreshPagedScriptWindow();return int(pagedScriptRefs_.size());
+    }
+#endif
     const double spawn = 2000.0 * rate_ / std::max(0.1, std::min(1.0, scrollSpeed()));
     const auto& notes = chart_.notes;
     const size_t k = creating_ ? 0
@@ -2717,6 +2754,7 @@ bool PlayState::noteGet(std::string_view group, int index, std::string_view f, V
     if (!n) return false;
     const NoteVis* vis = nullptr;
     if (auto it = noteVis_.find(n->id); it != noteVis_.end()) vis = &it->second;
+    if (f == "ghxRecordId" && pagedMode()) { out = std::to_string(n->id); return true; }
     if (f == "strumTime") { out = n->t; return true; }
     if (f == "noteData") { out = double(lane); return true; }
     if (f == "mustPress") { out = side == 1; return true; }
@@ -2748,6 +2786,7 @@ bool PlayState::noteGet(std::string_view group, int index, std::string_view f, V
 }
 
 bool PlayState::noteSet(std::string_view group, int index, std::string_view f, const Value& v) {
+    if(pagedMode())return false; // read-only window; never change judgment or future records
     if (isEventGroup(group)) {
         const size_t i = eventIdx_ + size_t(std::max(0, index));
         if (index < 0 || i >= chart_.events.size()) return false;
@@ -2851,6 +2890,7 @@ std::string PlayState::modsDir() { return app().base + "mods/"; }
 
 // JS Engine loopTheSong: back to `ms`, the notes from there on can be played again.
 void PlayState::loopSong(double ms) {
+    if(pagedMode()){debugNotice("GHX: rewind is not supported",true,false);return;}
     ms = clampv(ms, 0.0, std::max(0.0, chart_.lengthMs));
     mixer().play((ms - chart_.songOffsetMs) / 1000.0);  // the audio's time
     songMs_ = ms;

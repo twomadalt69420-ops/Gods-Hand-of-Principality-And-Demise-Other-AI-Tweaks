@@ -12,6 +12,7 @@
 #include "autochart.hpp"
 #include "chart_stream.hpp"
 #include "ghx_chart.hpp"
+#include "ghx_psych_policy.hpp"
 #include "common.hpp"
 #include "json.hpp"
 #include "mod_install.hpp"
@@ -208,7 +209,7 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
                 p.paged=std::make_unique<GhxGameplaySource>(p.chartPath,diff,extraKeys);
                 if (!p.paged->chronological()) throw std::runtime_error("Paged GHX requires globally time-ordered records");
                 p.chart=p.paged->metadata();
-                if (!p.chart.events.empty()) throw std::runtime_error("Paged GHX does not yet support chart events");
+                ghxMinScrollMultiplier(p.chart);
             } catch(const std::exception& ex) {p.error=ex.what();p.paged.reset();return p;}
         } else
 #endif
@@ -221,9 +222,6 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
         // Psych keeps events in a separate events.json next to the charts.
         for (const fs::path& f : chartFile.empty() ? listDir(toPath(e.dataDir), false) : std::vector<fs::path>{}) {
             if (!equalsI(pathStr(f.filename()), "events.json")) continue;
-#ifdef GH_ENABLE_GHX
-            if (p.paged) {p.error="Paged GHX does not yet support external events.json";p.paged.reset();return p;}
-#endif
             std::string evText;
             if (readTextFile(pathStr(f), evText)) {
                 psych::parseEvents(evText, p.chart.events);
@@ -256,6 +254,8 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
     }
 #ifdef GH_ENABLE_GHX
     if (p.paged) {
+        try {ghxMinScrollMultiplier(p.chart);}
+        catch(const std::exception& ex){p.error=ex.what();p.paged.reset();return p;}
         if (!p.paged->count()) {p.error="chart has no notes";return p;}
         if (!p.inst && !p.voiceP && !p.voiceO) {p.error="Paged GHX requires playable audio";return p;}
     } else
