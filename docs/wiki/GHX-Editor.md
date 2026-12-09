@@ -274,3 +274,15 @@ columns and a valid nonuniform model bank. A different but structurally
 valid bank must fail entropy decoding or block integrity verification.
 The editor must decode and rewrite all trained blocks to revision 4.
 This is a focused wire-format test, not an archive-training implementation.
+
+Native trained JSON import: `ghx-edit SOURCE.json import-json DEST.ghx
+--train-models` first produces a verified revision 4 baseline (default
+32 page rows), collects five fixed-size histograms over bounded decoded
+blocks, normalizes positive frequencies to 4096 and tests trained rANS
+columns against standalone compressed payloads. Revision 5 is selected
+only when the complete verified archive is smaller, including model-bank
+and directory overhead. `--force-models` is an explicit revision 5
+conformance option, not a size guarantee. Both candidates are independently
+checked against the original ordered source digest and skeleton; temporary
+files are removed on exit. This is native JSON import training, not yet
+training directly from edited archive overlays or an existing GHX source.

@@ -713,6 +713,77 @@ S cross_encode(V raw,unsigned mode,bool extended=false) {
     return header+body;
 }
 }
+void collect_models(V raw,ModelHistogram& hist){
+    check(!raw.empty()&&raw.size()<=max_block,"invalid model training block");
+    auto filtered=filter(raw);
+    if(filtered.empty()||filtered.size()>max_block)return;
+    std::size_t pos=24;
+    for(unsigned i=0;i<5;++i){
+        auto n=read32(filtered,4+4*i);
+        for(unsigned char b:V(filtered).substr(pos,std::size_t(n))){
+            check(hist[i][b]<std::numeric_limits<U>::max(),"model histogram overflow");
+            ++hist[i][b];
+        }
+        pos+=std::size_t(n);
+    }
+}
+ModelBank normalize_models(const ModelHistogram& hist){
+    ModelBank bank{};
+    constexpr U free=4096-256;
+    for(unsigned i=0;i<5;++i){
+        U total=0;
+        for(auto n:hist[i]){check(n<=std::numeric_limits<U>::max()/free-total,"model histogram normalization overflow");total+=n;}
+        auto& f=bank[i];
+        if(!total){f.fill(16);continue;}
+        std::array<unsigned,256> rank{};std::array<U,256> rem{};
+        unsigned sum=0;
+        for(unsigned b=0;b<256;++b){
+            rank[b]=b;auto n=hist[i][b]*free;
+            f[b]=1+unsigned(n/total);rem[b]=n%total;sum+=f[b];
+        }
+        std::sort(rank.begin(),rank.end(),[&](unsigned a,unsigned b){return rem[a]==rem[b]?a<b:rem[a]>rem[b];});
+        check(sum<=4096&&4096-sum<=256,"model normalization remainder");
+        for(unsigned j=0;j<4096-sum;++j)++f[rank[j]];
+    }
+    return bank;
+}
+std::string encode_trained(V raw,const ModelBank& bank){
+    check(!raw.empty()&&raw.size()<=max_block,"invalid trained block");
+    auto filtered=filter(raw);
+    if(filtered.empty()||filtered.size()>max_block)return {};
+    S head,body;var(head,read32(filtered,0));std::size_t pos=24;
+    for(unsigned i=0;i<5;++i){
+        const auto n=read32(filtered,4+4*i);
+        auto col=V(filtered).substr(pos,std::size_t(n));pos+=std::size_t(n);
+        std::array<unsigned,256> starts{};unsigned sum=0;
+        for(unsigned b=0;b<256;++b){
+            auto f=bank[i][b];check(f&&f<=4096-sum,"invalid trained frequency");
+            starts[b]=sum;sum+=f;
+        }
+        check(sum==4096,"invalid trained model sum");
+        constexpr U low=1u<<23;U state=low;S stream;
+        for(auto it=col.rbegin();it!=col.rend();++it){
+            auto b=static_cast<unsigned char>(*it);U f=bank[i][b];
+            while(state>=((low>>12)<<8)*f){stream.push_back(char(state&255));state>>=8;}
+            state=(state/f<<12)+state%f+starts[b];
+        }
+        S trained;le(trained,state);trained.append(stream.rbegin(),stream.rend());
+        auto entry=[&](unsigned codec,V bytes){
+            S desc(1,char(codec));var(desc,n);if(codec)var(desc,bytes.size());desc+=bytes;return desc;
+        };
+        // Choose by descriptor plus payload size, with deterministic ties.
+        unsigned best=0;S payload(col);auto cost=entry(0,payload).size();
+        auto offer=[&](unsigned codec,S candidate){
+            if(candidate.empty()||candidate.size()>n)return;
+            auto size=entry(codec,candidate).size();
+            if(size<cost){best=codec;payload=std::move(candidate);cost=size;}
+        };
+        offer(1,deflate_bytes(col,9));offer(27,std::move(trained));
+        head.push_back(char(best));var(head,n);if(best)var(head,payload.size());body+=payload;
+    }
+    if(head.size()+body.size()>max_block)return {};
+    return head+body;
+}
 EncodedBlock encode_block(V raw,CompressionProfile profile) {
     check(!raw.empty() && raw.size()<=max_block,"invalid raw block size");
     auto best=choose(raw,profile,true);

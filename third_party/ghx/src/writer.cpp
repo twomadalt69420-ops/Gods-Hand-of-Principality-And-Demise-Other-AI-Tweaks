@@ -31,6 +31,8 @@ struct Result {
 };
 Result encode(S raw,U rows,WriterOptions options) {
     auto encoded=encode_block(raw,options.profile);
+    if(options.models){auto trained=encode_trained(raw,*options.models);
+        if(!trained.empty()&&trained.size()<encoded.payload.size())encoded={27,std::move(trained)};}
     Result result;
     result.bytes="BLK1";result.bytes.push_back(char(encoded.codec));result.bytes.append(3,'\0');
     le(result.bytes,rows);le(result.bytes,raw.size());le(result.bytes,encoded.payload.size());
@@ -204,9 +206,10 @@ struct Writer::Impl {
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
-        check(opts.page_rows<=4096&&(!opts.compact_blocks||opts.page_rows),"invalid page rows or compact layout");
+        check(opts.page_rows<=4096&&(!opts.compact_blocks||opts.page_rows)&&(!opts.models||opts.compact_blocks),"invalid page rows or compact/model layout");
+        if(opts.models)for(const auto& model:*opts.models){unsigned sum=0;for(auto n:model){check(n&&n<=4096-sum,"invalid model frequency");sum+=n;}check(sum==4096,"invalid model sum");}
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
-        S header="GHX1";le(header,spool?(opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
+        S header="GHX1";le(header,spool?(opts.models?5:opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
     }
     void write(V v) {
         check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
@@ -279,6 +282,12 @@ void Writer::append_verified_block(const VerifiedBlock& block) {
         p.flush();while(!p.pending.empty())p.drain();
         Result result;
         result.bytes=block.encoded_;
+        if(p.options.models){auto trained=encode_trained(block.raw_,*p.options.models);
+            if(!trained.empty()&&trained.size()<result.bytes.size()-52){
+                result.bytes.resize(52);result.bytes[4]=char(27);
+                S size;le(size,trained.size());result.bytes.replace(16,4,size);result.bytes+=trained;
+            }
+        }
         if(p.options.indexed)result.bounds=temporal_bounds(block.raw_);
         p.publish(std::move(result));
         p.total+=block.count_;p.previous=block.last_;
@@ -305,12 +314,26 @@ U Writer::finish(V skeleton) {
                 ",\"block_end\":"+std::to_string(end)+
                 ",\"directory\":"+std::to_string(directory)+
                 ",\"directory_sha256\":\""+digest+"\",\"indexed\":"+
-                (p.options.indexed?"true":"false")+"}");
+                (p.options.indexed?"true":"false"));
+            if(p.options.models){
+                append_bounded(meta,",\"models\":[");
+                for(unsigned i=0;i<5;++i){
+                    if(i)append_bounded(meta,",");
+                    append_bounded(meta,"[");
+                    for(unsigned b=0;b<256;++b){
+                        if(b)append_bounded(meta,",");
+                        append_bounded(meta,std::to_string((*p.options.models)[i][b]));
+                    }
+                    append_bounded(meta,"]");
+                }
+                append_bounded(meta,"]");
+            }
+            append_bounded(meta,"}");
             S root(1,char(0));le(root,meta.size(),8);
             auto compressed=compress_manifest(meta,0);
             if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
             auto offset=p.position;p.write(root);
-            S footer=p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
+            S footer=p.options.models?"GHP5":p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
             p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
             p.finished=true;return p.total;
         }

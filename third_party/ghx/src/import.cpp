@@ -168,7 +168,9 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
     validate_json_value(skeleton);return {parser.count(),std::move(skeleton)};
 }
 U pack_json(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,
-            std::size_t verify_index_bytes,std::size_t verify_cache_bytes) {
+            std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models) {
+    check(!force_models||train_models,"force models requires training");
+    check(!train_models||(options.compact_blocks&&options.page_rows&&!options.models),"training requires compact paged baseline");
     check(!std::filesystem::exists(destination),"destination already exists");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
     U total;RecordDigest source_records;S expectedSkeleton;
@@ -180,21 +182,51 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
         total=writer.finish(expectedSkeleton);check(total==scan.notes,"writer count mismatch");
         out.close();check(bool(out),"could not close GHX");
     }
-    // Compare the exact ordered record stream, not merely its count.
-    RecordDigest decoded;
+    // Each candidate is independently admitted against the source digest.
+    const auto expected=source_records.finish();
     const auto prefix="{\"chart\":"+expectedSkeleton+(options.page_rows?",\"notes\":":",\"blocks\":[");
-    auto verify_record=[&](const NoteRecord& n){decoded.add(n.section,n.json);};
-    if(options.indexed) {
-        StreamingOptions o;o.max_notes=options.max_notes;o.index_bytes=verify_index_bytes;o.cache_bytes=verify_cache_bytes;o.workers=options.workers;
-        TemporalReader reader(candidate,o,verify_record);
-        check(reader.fully_verified() && reader.notes()==total,"index verification failed");
-        check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
-    }else{
-        Reader reader(candidate);
-        check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
-        check(reader.visit_all(verify_record,options.max_notes)==total,"verification failed");
+    auto verify=[&](const std::filesystem::path& file){
+        RecordDigest decoded;
+        auto visit=[&](const NoteRecord& n){decoded.add(n.section,n.json);};
+        if(options.indexed){
+            StreamingOptions o;o.max_notes=options.max_notes;o.index_bytes=verify_index_bytes;o.cache_bytes=verify_cache_bytes;o.workers=options.workers;
+            TemporalReader reader(file,o,visit);
+            check(reader.fully_verified()&&reader.notes()==total,"index verification failed");
+            check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
+        }else{
+            Reader reader(file);
+            check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
+            check(reader.visit_all(visit,options.max_notes)==total,"verification failed");
+        }
+        check(decoded.finish()==expected,"ordered source record digest mismatch");
+    };
+    verify(candidate);
+    if(train_models){
+        auto trained=temp.dir/"trained.ghx";
+        {
+            Reader baseline(candidate);
+            ModelHistogram histogram{};
+            U count=0;
+            for(std::size_t b=0;b<baseline.blocks();++b){
+                auto block=baseline.read_verified_block(b,options.max_notes-count);
+                collect_models(block.raw_records(),histogram);count+=block.notes();
+            }
+            check(count==total,"training record count mismatch");
+            auto trained_options=options;
+            trained_options.models=std::make_shared<const ModelBank>(normalize_models(histogram));
+            std::ofstream out(trained,std::ios::binary);check(bool(out),"cannot create trained candidate");
+            Writer writer(out,trained_options);count=0;
+            for(std::size_t b=0;b<baseline.blocks();++b){
+                auto block=baseline.read_verified_block(b,options.max_notes-count);
+                writer.append_verified_block(block);count+=block.notes();
+            }
+            check(count==total&&writer.finish(expectedSkeleton)==total,"trained writer count mismatch");
+            out.close();check(bool(out),"could not close trained candidate");
+        }
+        verify(trained);
+        if(force_models||std::filesystem::file_size(trained)<std::filesystem::file_size(candidate))
+            candidate=std::move(trained);
     }
-    check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
     // Atomic no-overwrite publication on the same filesystem. Hard links must
     // be supported by the destination filesystem; no unsafe overwrite fallback.
     std::filesystem::create_hard_link(candidate,destination);

@@ -34,6 +34,7 @@ public:
     std::uint32_t last_section() const noexcept {return last_;}
     void visit(const NoteVisitor&) const;
     bool reusable() const noexcept {return !encoded_.empty();}
+    std::string_view raw_records() const noexcept {return raw_;}
 private:
     VerifiedBlock()=default;
     friend class Reader;

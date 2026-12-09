@@ -38,14 +38,15 @@ int main(int argc,char** argv){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
-                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx\n"
+                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--train-models|--force-models]\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--page-rows N] [--compact-blocks]\n";return 2;
         }
         std::string command=argv[2];
         if(command=="import-json"&&argc>=4){
             ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.workers=2;
+            bool train=false,force=false;
             for(int i=4;i<argc;++i){
-                std::string option=argv[i];if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
+                std::string option=argv[i];if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")o.profile=ghx::CompressionProfile::fast;
@@ -61,7 +62,8 @@ int main(int argc,char** argv){
                     auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");o.block_size=size_t(n);
                 }else throw std::runtime_error("unknown import option");
             }
-            std::cout<<ghx::pack_json(argv[1],argv[3],o,admission.reader.indexBytes,admission.reader.cacheBytes)<<" records imported\n";return 0;
+            if(train&&!o.page_rows)o.page_rows=32;
+            std::cout<<ghx::pack_json(argv[1],argv[3],o,admission.reader.indexBytes,admission.reader.cacheBytes,train,force)<<" records imported\n";return 0;
         }
         GhxEditor editor(argv[1],admission);
         if(command=="export-json"&&argc==4){std::cout<<editor.exportJson(argv[3]).written<<" records exported\n";return 0;}

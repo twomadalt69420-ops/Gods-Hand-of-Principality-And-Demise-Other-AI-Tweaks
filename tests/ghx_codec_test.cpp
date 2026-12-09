@@ -24,6 +24,13 @@ int main(){
             check(rejected,"empty compressed input accepted");
             std::cout<<"codec "<<codec<<" passed, "<<packed.size()<<" bytes\n";
         }
+        ModelHistogram hist{};collect_models(raw,hist);
+        auto bank=normalize_models(hist);
+        for(const auto& model:bank){unsigned sum=0;for(auto n:model){check(n>0,"zero model frequency");sum+=n;}check(sum==4096,"model sum");}
+        auto trained=encode_trained(raw,bank);
+        check(!trained.empty()&&decode_trained(trained,raw.size(),bank)==raw,"trained exact roundtrip");
+        auto emptyBank=normalize_models(ModelHistogram{});
+        check(emptyBank[0][0]==16&&emptyBank[4][255]==16,"empty histogram uniform model");
         auto old=encode_block(raw,CompressionProfile::v23_absolute);
         auto now=encode_block(raw,CompressionProfile::absolute);
         check(now.payload.size()<=old.payload.size(),"absolute regressed against codec 22 profile");

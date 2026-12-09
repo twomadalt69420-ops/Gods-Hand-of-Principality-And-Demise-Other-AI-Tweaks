@@ -15,6 +15,7 @@ struct WriterOptions {
     std::size_t page_rows=0; // 0: flat revision 1/2, 1..4096: revision 3
     bool adaptive_blocks=false;
     bool compact_blocks=false; // revision 4, requires page_rows>0
+    std::shared_ptr<const ModelBank> models; // revision 5, compact paged only
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -43,7 +44,8 @@ struct JsonScanResult {std::uint64_t notes;std::string skeleton;};
 JsonScanResult scan_json(const std::filesystem::path&,const NoteVisitor&,
                          std::uint64_t budget=default_note_budget);
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={},
-                        std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20);
+                        std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,
+                        bool train_models=false,bool force_models=false);
 struct OptimizationResult {
     std::uint64_t notes;
     std::size_t block_size;

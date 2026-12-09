@@ -275,6 +275,20 @@ int main(int argc,char** argv){
          auto report=editor.save(dest,options,true);
          check(report.written==384&&report.reusedBlocks==0,"trained entropy conversion");
          ghx::Reader copy(dest);check(copy.revision()==4&&copy.visit_all()==384,"trained entropy destination");}
+        // Two-pass native trained import, forced revision 5 and whole
+        // archive size selection (including model-bank overhead).
+        {GhxEditor source(dir/"rev5-entropy.ghx");
+         auto json=dir/"training-input.json";fs::remove(json);source.exportJson(json);
+         auto base=dir/"training-base.ghx",best=dir/"training-best.ghx",forced=dir/"training-forced.ghx";
+         fs::remove(base);fs::remove(best);fs::remove(forced);
+         ghx::WriterOptions o;o.indexed=true;o.page_rows=2;o.compact_blocks=true;o.block_size=1920;
+         check(ghx::pack_json(json,base,o)==384,"training baseline");
+         check(ghx::pack_json(json,best,o,64u<<20,32u<<20,true)==384,"training selected");
+         check(ghx::pack_json(json,forced,o,64u<<20,32u<<20,true,true)==384,"training forced");
+         check(fs::file_size(best)<=fs::file_size(base),"trained whole-file regression");
+         ghx::Reader rd(forced);check(rd.revision()==5&&rd.visit_all()==384,"native trained archive");
+         GhxEditor reopened(forced);reopened.reset("0","1000");
+         check(reopened.next().records.size()==384,"trained import temporal query");}
         // Native revision 4 write, exact payload reuse and conversion of
         // trained records into standalone compressed blocks.
         for(const auto* name:{"rev3.ghx","rev4.ghx","rev5-trained.ghx"}){
