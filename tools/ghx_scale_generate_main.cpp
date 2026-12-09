@@ -4,6 +4,7 @@
 #include "ghx/temporal.hpp"
 #include "sha256.hpp"
 #include <array>
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -43,23 +44,41 @@ static void hashRecord(gh::Sha256& h,uint32_t section,std::string_view note){
 }
 int main(int argc,char** argv){
     try{
-        check(argc==3,"usage: ghx-scale-generate NEW.ghx NOTE_COUNT");
+        check(argc>=3,"usage: ghx-scale-generate NEW.ghx NOTE_COUNT [--grouped] [--profile fast|balanced|absolute] [--block-size BYTES]");
         fs::path destination(argv[1]);auto n=count(argv[2]);
+        bool grouped=false;
+        ghx::WriterOptions options;options.max_notes=n;options.indexed=true;options.page_rows=32;
+        options.profile=ghx::CompressionProfile::fast;options.workers=2;
+        for(int i=3;i<argc;++i){
+            std::string_view flag(argv[i]);
+            if(flag=="--grouped"){grouped=true;continue;}
+            check(++i<argc,"missing scale option value");
+            std::string_view value(argv[i]);
+            if(flag=="--profile"){
+                if(value=="fast")options.profile=ghx::CompressionProfile::fast;
+                else if(value=="balanced")options.profile=ghx::CompressionProfile::balanced;
+                else if(value=="absolute")options.profile=ghx::CompressionProfile::absolute;
+                else throw std::runtime_error("invalid scale profile");
+            }else if(flag=="--block-size"){
+                auto bytes=count(argv[i]);check(bytes<=ghx::max_block,"invalid scale block size");options.block_size=size_t(bytes);
+            }else throw std::runtime_error("unknown scale option");
+        }
+        if(grouped){options.compact_blocks=true;options.directory_groups=64;options.section_rows=128;}
         check(!fs::exists(fs::symlink_status(destination)),"destination already exists");
         auto parent=destination.parent_path();if(parent.empty())parent=".";
         Temp temp(parent);auto candidate=temp.dir/"chart.ghx";
         auto started=std::chrono::steady_clock::now();
         std::string skeleton="{\"song\":{\"song\":\"GHX native scale\",\"bpm\":120,\"keyCount\":4,\"notes\":[";
-        for(U i=0;i<(n+sectionSize-1)/sectionSize;++i){
+        const U sectionCount=(n-1)/sectionSize+1;
+        const std::string sectionSkeleton="{\"mustHitSection\":false,\"sectionNotes\":[]}";
+        if(!grouped)for(U i=0;i<sectionCount;++i){
             if(i)skeleton+=',';
-            skeleton+="{\"mustHitSection\":false,\"sectionNotes\":[]}";
+            skeleton+=sectionSkeleton;
         }
         skeleton+="]}}";
         gh::Sha256 expected;
         {
             std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot open temporary archive");
-            ghx::WriterOptions options;options.max_notes=n;options.indexed=true;options.page_rows=32;
-            options.profile=ghx::CompressionProfile::fast;options.workers=2;
             ghx::Writer writer(out,options);
             std::array<std::string,8> noteTokens;
             for(U i=0;i<n;++i){
@@ -75,6 +94,7 @@ int main(int argc,char** argv){
                         noteTokens[lane]="["+time+","+std::to_string(lane)+",0]";
                 }
                 auto section=uint32_t(i/sectionSize);
+                if(grouped&&i%sectionSize==0)writer.append_section(section,sectionSkeleton);
                 const auto& note=noteTokens[size_t(i%8)];
                 writer.append(section,note);hashRecord(expected,section,note);
             }
@@ -84,10 +104,28 @@ int main(int argc,char** argv){
         auto written=std::chrono::steady_clock::now();
         gh::Sha256 actual;U seen=0;
         ghx::StreamingOptions opts;opts.max_notes=n;
+        U seenSections=0,seenPages=0;
+        ghx::SectionPageVisitor verifySections;
+        if(grouped)verifySections=[&](U page,std::string_view data){
+            check(page==seenPages++&&seenSections<sectionCount,"section page order mismatch");
+            const auto rows=std::min<U>(options.section_rows,sectionCount-seenSections);
+            std::string expectedPage="[";
+            for(U i=0;i<rows;++i){if(i)expectedPage+=',';expectedPage+=sectionSkeleton;}
+            expectedPage+=']';
+            check(data==expectedPage,"scale section bytes mismatch");
+            seenSections+=rows;
+        };
         ghx::TemporalReader reader(candidate,opts,[&](const ghx::NoteRecord& r){
             check(seen<n&&r.section==seen/sectionSize,"scale record order/section mismatch");
             hashRecord(actual,r.section,r.json);++seen;
-        });
+        },{}, {},verifySections);
+        check(reader.sections()==sectionCount&&(!grouped||seenSections==sectionCount),"scale section count mismatch");
+        {
+            ghx::Reader layout(candidate);
+            check(layout.revision()==(grouped?8u:3u)&&layout.base_revision()==(grouped?6u:3u)&&
+                  layout.directory_group_width()==options.directory_groups&&layout.section_page_rows()==options.section_rows,
+                  "scale archive layout mismatch");
+        }
         auto digest=actual.finishHex();
         check(reader.fully_verified()&&reader.notes()==n&&seen==n&&digest==expected.finishHex(),"scale record digest mismatch");
         check(reader.manifest_json().starts_with("{\"chart\":"+skeleton+",\"notes\":"),"scale metadata mismatch");
@@ -95,6 +133,9 @@ int main(int argc,char** argv){
         auto bytes=fs::file_size(candidate);auto blocks=reader.blocks();
         fs::create_hard_link(candidate,destination);
         std::cout<<"{\"verified_notes\":"<<n<<",\"blocks\":"<<blocks<<",\"archive_bytes\":"<<bytes
+                 <<",\"revision\":"<<reader.revision()<<",\"base_revision\":"<<(grouped?6:3)
+                 <<",\"directory_groups\":"<<options.directory_groups<<",\"sections\":"<<sectionCount
+                 <<",\"section_pages_verified\":"<<seenPages<<",\"block_size\":"<<options.block_size
                  <<",\"ordered_sha256\":\""<<digest<<"\",\"write_seconds\":"<<std::chrono::duration<double>(written-started).count()
                  <<",\"verify_seconds\":"<<std::chrono::duration<double>(verified-written).count()<<"}\n";
         return 0;

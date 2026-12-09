@@ -1,0 +1,49 @@
+name: GHX revision 8 progressive scale
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/ghx_scale_generate_main.cpp'
+      - '.github/workflows/ghx-grouped-scale.yml'
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Explicit record count for grouped base 6
+        type: choice
+        options: ['10000000', '100000000', '1000000000', '4294967297', '10000000000']
+        default: '100000000'
+permissions:
+  contents: read
+jobs:
+  grouped:
+    strategy:
+      fail-fast: false
+      matrix:
+        notes: ${{ fromJSON(inputs.notes && format('[{0}]', inputs.notes) || '[10000000,100000000]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      NOTES: ${{ matrix.notes }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx-scale-generate ghx-paged-play --parallel 2
+      - name: Explicit grouped archive and full ordered-record verification
+        run: |
+          set -o pipefail
+          mkdir -p build/grouped-scale
+          /usr/bin/time -v -o build/grouped-scale/write-time.txt build/ghx/ghx-scale-generate build/grouped-scale/chart.ghx "$NOTES" --grouped --profile balanced --block-size 8388608 | tee build/grouped-scale/write.json
+          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/write.json")); n=int(sys.argv[1]); s=(n-1)//65536+1; assert (x["verified_notes"],x["revision"],x["base_revision"],x["directory_groups"],x["sections"],x["section_pages_verified"])==(n,8,6,64,s,(s-1)//128+1)' "$NOTES"
+      - name: Full gameplay admission with disk-backed sections and ordinal index
+        run: |
+          set -o pipefail
+          /usr/bin/time -v -o build/grouped-scale/admission-time.txt build/ghx/ghx-paged-play build/grouped-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 --disk-sections --verify-ordinals --verify-timeline | tee build/grouped-scale/admission.json
+          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/admission.json")); n=int(sys.argv[1]); assert x["verified_notes"]==n and x["disk_backed"] and x["disk_sections"]; assert x["sections"]==(n-1)//65536+1 and x["timeline_samples"]>0 and len(x["timeline_sha256"])==64; assert x["verified_ordinals"]==sorted({0,n-1}|{i for i in (2**32-2,2**32-1,2**32) if i<n})' "$NOTES"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-grouped-scale-${{ matrix.notes }}
+          path: |
+            build/grouped-scale/*.json
+            build/grouped-scale/*-time.txt
