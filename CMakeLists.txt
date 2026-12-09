@@ -115,7 +115,16 @@ add_library(gh_zstd STATIC
   ${zstd_SOURCE_DIR}/lib/decompress/huf_decompress.c ${zstd_SOURCE_DIR}/lib/decompress/zstd_ddict.c
   ${zstd_SOURCE_DIR}/lib/decompress/zstd_decompress.c ${zstd_SOURCE_DIR}/lib/decompress/zstd_decompress_block.c)
 target_include_directories(gh_zstd PUBLIC ${zstd_SOURCE_DIR}/lib)
-target_compile_definitions(gh_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0 ZSTD_MULTITHREAD=0)
+target_compile_definitions(gh_zstd PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
+if(GH_ENABLE_GHX)
+  # The upstream target is decoder-only. GHX editing requires the complete
+  # pinned single-threaded compressor; Writer parallelizes across blocks.
+  file(GLOB GH_ZSTD_COMPRESS CONFIGURE_DEPENDS "${zstd_SOURCE_DIR}/lib/compress/*.c")
+  target_sources(gh_zstd PRIVATE ${GH_ZSTD_COMPRESS}
+    ${zstd_SOURCE_DIR}/lib/common/pool.c ${zstd_SOURCE_DIR}/lib/common/threading.c)
+else()
+  target_compile_definitions(gh_zstd PRIVATE ZSTD_MULTITHREAD=0)
+endif()
 if(MSVC)
   target_compile_options(gh_zstd PRIVATE /W0)
 else()
