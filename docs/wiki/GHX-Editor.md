@@ -297,3 +297,13 @@ is checked before publication. GUI F10 cycles balanced, absolute, and
 absolute + trained selection. Reuse counters describe the baseline pass,
 not the number of unchanged payloads in the final trained archive. The
 CLI reports the published revision. JSON export rejects training options.
+
+Native JSON import supports `--section-rows N` (1..4096), compact indexed
+revision 6, with a small root containing empty song.notes. Each section
+skeleton is emitted to a disk-backed page spool independently of note
+blocks. Original exact note arrays and compact metadata tokens are
+verified separately by ordered SHA-256 digests before publication.
+`--train-models` compares whole verified revision 6/7 files; `--force-models`
+forces revision 7 for conformance. Section pages are reparsed one at a time
+for training, retaining their exact compact tokens. The editor still
+refuses rev6/7 sources; this change adds native import/write support only.

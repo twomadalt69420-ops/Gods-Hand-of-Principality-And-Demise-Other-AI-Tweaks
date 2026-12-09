@@ -188,6 +188,71 @@ struct PageSpool {
         for(auto b:digest){hex+=alphabet[b>>4];hex+=alphabet[b&15];}return hex;
     }
 };
+struct SectionSpool {
+    Spool pages,entries;
+    S pending="[";
+    U count=0,bytes=0,entry_count=0;
+    std::size_t rows=0,width;
+    explicit SectionSpool(std::size_t w):width(w){}
+    void append(U ordinal,V skeleton){
+        check(ordinal==count && ordinal<(U(1)<<32),"section ordinal mismatch");
+        check(!skeleton.empty() && pending.size()<max_block &&
+              skeleton.size()<=max_block-pending.size()-1 &&
+              (!rows || skeleton.size()<max_block-pending.size()-1),
+              "section page exceeds limit; choose fewer section rows");
+        if(rows)pending.push_back(',');
+        pending.append(skeleton);++count;++rows;
+        if(rows==width)flush();
+    }
+    void append_stored(V stored,std::size_t raw,U n){
+        check(!rows && n>0 && n<=width && count<= (U(1)<<32)-n &&
+              !stored.empty() && stored.size()<=raw && raw<=max_block,
+              "invalid copied section page");
+        check(stored.size()<=std::numeric_limits<U>::max()-bytes,"section spool overflow");
+        S entry;le(entry,bytes,8);le(entry,stored.size());le(entry,raw);entry+=hash(stored);
+        entries.write(entry);pages.write(stored);bytes+=stored.size();++entry_count;count+=n;
+    }
+    void flush(){
+        if(!rows)return;
+        pending.push_back(']');
+        auto packed=compress_manifest(pending,0);
+        const auto& stored=packed.empty()?pending:packed;
+        check(stored.size()<=std::numeric_limits<U>::max()-bytes,"section spool overflow");
+        S entry;le(entry,bytes,8);le(entry,stored.size());le(entry,pending.size());entry+=hash(stored);
+        entries.write(entry);pages.write(stored);bytes+=stored.size();++entry_count;
+        pending="[";rows=0;
+    }
+    template<class Write>
+    S finish(U start,Write write){
+        flush();
+        check(bytes<=std::numeric_limits<U>::max()-start,"section directory overflow");
+        auto directory=start+bytes;
+        std::array<char,65536> buf{};
+        pages.rewind();U copied=0;
+        while(auto n=pages.read(buf.data(),buf.size())){write(V(buf.data(),n));copied+=n;}
+        check(copied==bytes,"section spool size mismatch");
+        entries.rewind();
+        std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+        check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"section directory hash init failed");
+        for(U i=0;i<entry_count;++i){
+            check(entries.read(buf.data(),48)==48,"truncated section entry spool");
+            U offset=0;for(unsigned j=0;j<8;++j)offset|=U(static_cast<unsigned char>(buf[j]))<<(8*j);
+            check(offset<=bytes,"section offset overflow");
+            S entry;le(entry,start+offset,8);entry.append(buf.data()+8,40);
+            check(EVP_DigestUpdate(ctx.get(),entry.data(),entry.size())==1,"section directory hash failed");write(entry);
+        }
+        check(entries.read(buf.data(),1)==0,"trailing section entry spool data");
+        std::array<unsigned char,32> digest{};unsigned len=0;
+        check(EVP_DigestFinal_ex(ctx.get(),digest.data(),&len)==1 && len==32,"section directory hash failed");
+        S hex;constexpr char alphabet[]="0123456789abcdef";
+        for(auto b:digest){hex+=alphabet[b>>4];hex+=alphabet[b&15];}
+        return ",\"section_count\":"+std::to_string(count)+
+               ",\"section_rows\":"+std::to_string(width)+
+               ",\"section_start\":"+std::to_string(start)+
+               ",\"section_directory\":"+std::to_string(directory)+
+               ",\"section_directory_sha256\":\""+hex+"\"";
+    }
+};
 void append_bounded(S& dst,V value) {
     auto max_meta=limits::manifest_bytes();
     check(dst.size()<=max_meta && value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
@@ -203,13 +268,17 @@ struct Writer::Impl {
     std::deque<std::future<std::vector<Result>>> pending;
     S offsets,index;
     std::unique_ptr<PageSpool> spool;
+    std::unique_ptr<SectionSpool> section_spool;
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
         check(opts.page_rows<=4096&&(!opts.compact_blocks||opts.page_rows)&&(!opts.models||opts.compact_blocks),"invalid page rows or compact/model layout");
         if(opts.models)for(const auto& model:*opts.models){unsigned sum=0;for(auto n:model){check(n&&n<=4096-sum,"invalid model frequency");sum+=n;}check(sum==4096,"invalid model sum");}
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
-        S header="GHX1";le(header,spool?(opts.models?5:opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
+        check(opts.section_rows<=4096&&(!opts.section_rows||(opts.compact_blocks&&opts.page_rows)),"section pages require compact paged blocks");
+        if(opts.section_rows)section_spool=std::make_unique<SectionSpool>(opts.section_rows);
+        if(opts.models)options.models=std::make_shared<const ModelBank>(*opts.models);
+        S header="GHX1";le(header,section_spool?(opts.models?7:6):spool?(opts.models?5:opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
     }
     void write(V v) {
         check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
@@ -293,11 +362,18 @@ void Writer::append_verified_block(const VerifiedBlock& block) {
         p.total+=block.count_;p.previous=block.last_;
     }catch(...){p.failed=true;throw;}
 }
+void Writer::append_section(std::uint32_t section,V skeleton){
+    auto& p=*impl_;check(!p.finished&&!p.failed,"writer is closed");
+    try{check(bool(p.section_spool),"section paging is not enabled");
+        validate_json_value(skeleton);p.section_spool->append(section,skeleton);
+    }catch(...){p.failed=true;throw;}
+}
 U Writer::finish(V skeleton) {
     auto& p=*impl_;
     check(!p.finished && !p.failed,"writer is closed");
     try {
         check(!skeleton.empty() && skeleton.size()<=limits::manifest_bytes(),"invalid skeleton length");
+        if(p.section_spool)check(!p.total||p.previous<p.section_spool->count,"missing final section skeleton");
         p.flush();while(!p.pending.empty()) p.drain();
         if(p.spool) {
             // Flush last page before computing the directory start.
@@ -315,6 +391,7 @@ U Writer::finish(V skeleton) {
                 ",\"directory\":"+std::to_string(directory)+
                 ",\"directory_sha256\":\""+digest+"\",\"indexed\":"+
                 (p.options.indexed?"true":"false"));
+            if(p.section_spool)append_bounded(meta,p.section_spool->finish(p.position,[&](V v){p.write(v);}));
             if(p.options.models){
                 append_bounded(meta,",\"models\":[");
                 for(unsigned i=0;i<5;++i){
@@ -333,7 +410,7 @@ U Writer::finish(V skeleton) {
             auto compressed=compress_manifest(meta,0);
             if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
             auto offset=p.position;p.write(root);
-            S footer=p.options.models?"GHP5":p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
+            S footer=p.section_spool?(p.options.models?"GHP7":"GHP6"):p.options.models?"GHP5":p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
             p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
             p.finished=true;return p.total;
         }

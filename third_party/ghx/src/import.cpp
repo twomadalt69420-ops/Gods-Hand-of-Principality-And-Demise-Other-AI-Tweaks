@@ -11,6 +11,7 @@
 #include <functional>
 #include <random>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <system_error>
 
@@ -41,9 +42,12 @@ public:
         check(EVP_DigestFinal_ex(ctx.get(),result.data(),&len)==1 && len==32,"record hash failed");return result;
     }
 };
+using SectionVisitor=std::function<void(std::uint32_t,V)>;
 class Parser {
     std::istream& in;
     const NoteVisitor& visitor;
+    SectionVisitor sectionVisitor;
+    U firstSection=0;
     U budget,total=0;
     const std::size_t meta_limit=limits::manifest_bytes();
     int peek() {while(ws(in.peek())) in.get();return in.peek();}
@@ -119,20 +123,24 @@ class Parser {
         }
     }
     S sections() {
-        expect('[');S out="[";U section=0;
+        expect('[');S out="[";U section=firstSection;
         if(peek()==']') {in.get();return "[]";}
+        const auto limit=sectionVisitor?std::min(meta_limit,max_block):meta_limit;
         while(true) {
             check(section<=0xffffffffu,"section index overflow");
-            append(out,object([&](const S& key){
-                return key=="sectionNotes"?notes(static_cast<std::uint32_t>(section)):value(meta_limit);
-            },meta_limit),meta_limit);
+            auto item=object([&](const S& key){
+                return key=="sectionNotes"?notes(static_cast<std::uint32_t>(section)):value(limit);
+            },limit);
+            if(sectionVisitor)sectionVisitor(static_cast<std::uint32_t>(section),item);
+            else append(out,item,meta_limit);
             ++section;
             if(peek()==']') {in.get();ch(out,']',meta_limit);return out;}
-            expect(',');ch(out,',',meta_limit);
+            expect(',');if(!sectionVisitor)ch(out,',',meta_limit);
         }
     }
 public:
-    Parser(std::istream& input,const NoteVisitor& v,U max):in(input),visitor(v),budget(max){}
+    Parser(std::istream& input,const NoteVisitor& v,U max,SectionVisitor sections={},U first=0):in(input),visitor(v),sectionVisitor(std::move(sections)),firstSection(first),budget(max){}
+    void parse_section_page(){sections();check(peek()==EOF&&in.eof()&&!in.bad(),"trailing section page data");}
     U count()const{return total;}
     S parse() {
         bool song=false,found_notes=false;
@@ -148,6 +156,10 @@ public:
         return skeleton;
     }
 };
+void scan_section_page(V bytes,U first,const SectionVisitor& visitor){
+    std::istringstream in{S(bytes)};const NoteVisitor noNotes;
+    Parser parser(in,noNotes,0,visitor,first);parser.parse_section_page();
+}
 struct Temp {
     std::filesystem::path dir;
     explicit Temp(const std::filesystem::path& destination) {
@@ -170,7 +182,8 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
 U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,V skeleton,WriterOptions options){
     check(options.compact_blocks&&options.page_rows&&!options.models,"training requires compact paged baseline");
     Reader baseline(source);
-    check(baseline.revision()==4&&baseline.declared_notes()<=options.max_notes,"invalid training baseline");
+    check(baseline.revision()==(options.section_rows?6u:4u)&&baseline.declared_notes()<=options.max_notes,"invalid training baseline");
+    check(!options.section_rows||options.section_rows==baseline.section_page_rows(),"training section width mismatch");
     check(baseline.manifest_json().starts_with("{\"chart\":"+S(skeleton)+",\"notes\":"),"training skeleton mismatch");
     ModelHistogram histogram{};U count=0;
     for(std::size_t b=0;b<baseline.blocks();++b){
@@ -184,6 +197,9 @@ U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,
         auto block=baseline.read_verified_block(b,options.max_notes-count);
         writer.append_verified_block(block);count+=block.notes();
     }
+    if(options.section_rows)baseline.validate_sections([&](U page,V data){
+        scan_section_page(data,page*options.section_rows,[&](std::uint32_t id,V sec){writer.append_section(id,sec);});
+    });
     check(count==baseline.declared_notes()&&writer.finish(skeleton)==count,"trained writer count mismatch");
     return count;
 }
@@ -193,32 +209,47 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     check(!train_models||(options.compact_blocks&&options.page_rows&&!options.models),"training requires compact paged baseline");
     check(!std::filesystem::exists(destination),"destination already exists");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
-    U total;RecordDigest source_records;S expectedSkeleton;
+    U total,sectionCount=0;RecordDigest source_records,source_sections;S expectedSkeleton;
     {
         std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create temporary GHX");
         Writer writer(out,options);
-        auto scan=scan_json(source,[&](const NoteRecord& n){writer.append(n.section,n.json);source_records.add(n.section,n.json);},options.max_notes);
-        expectedSkeleton=std::move(scan.skeleton);
-        total=writer.finish(expectedSkeleton);check(total==scan.notes,"writer count mismatch");
+        std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
+        const NoteVisitor notes=[&](const NoteRecord& n){writer.append(n.section,n.json);source_records.add(n.section,n.json);};
+        SectionVisitor sections;
+        if(options.section_rows)sections=[&](std::uint32_t id,V sec){
+            writer.append_section(id,sec);source_sections.add(id,sec);++sectionCount;
+        };
+        Parser parser(in,notes,options.max_notes,sections);
+        expectedSkeleton=parser.parse();validate_json_value(expectedSkeleton);
+        total=writer.finish(expectedSkeleton);check(total==parser.count(),"writer count mismatch");
         out.close();check(bool(out),"could not close GHX");
     }
     // Each candidate is independently admitted against the source digest.
     const auto expected=source_records.finish();
+    const auto expectedSections=source_sections.finish();
     const auto prefix="{\"chart\":"+expectedSkeleton+(options.page_rows?",\"notes\":":",\"blocks\":[");
     auto verify=[&](const std::filesystem::path& file){
-        RecordDigest decoded;
+        RecordDigest decoded,decodedSections;U seenSections=0;
+        SectionPageVisitor sections;
+        if(options.section_rows)sections=[&](U page,V data){
+            scan_section_page(data,page*options.section_rows,[&](std::uint32_t id,V sec){
+                check(id==seenSections,"section ordinal mismatch");
+                decodedSections.add(id,sec);++seenSections;
+            });
+        };
         auto visit=[&](const NoteRecord& n){decoded.add(n.section,n.json);};
         if(options.indexed){
             StreamingOptions o;o.max_notes=options.max_notes;o.index_bytes=verify_index_bytes;o.cache_bytes=verify_cache_bytes;o.workers=options.workers;
-            TemporalReader reader(file,o,visit);
+            TemporalReader reader(file,o,visit,{}, {},sections);
             check(reader.fully_verified()&&reader.notes()==total,"index verification failed");
             check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
         }else{
             Reader reader(file);
             check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
-            check(reader.visit_all(visit,options.max_notes)==total,"verification failed");
+            check(reader.visit_all_addressed([&](std::size_t,U,std::size_t,const NoteRecord& n){visit(n);},options.max_notes,sections)==total,"verification failed");
         }
         check(decoded.finish()==expected,"ordered source record digest mismatch");
+        check(seenSections==sectionCount&&decodedSections.finish()==expectedSections,"ordered section metadata digest mismatch");
     };
     verify(candidate);
     if(train_models){

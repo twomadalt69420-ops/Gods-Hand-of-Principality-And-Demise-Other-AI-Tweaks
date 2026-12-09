@@ -317,6 +317,29 @@ int main(int argc,char** argv){
          ghx::Reader rd(forced);check(rd.revision()==5&&rd.visit_all()==384,"native trained archive");
          GhxEditor reopened(forced);reopened.reset("0","1000");
          check(reopened.next().records.size()==384,"trained import temporal query");}
+        // Native section-paged import with empty/unused sections and
+        // exact numeric metadata tokens; both trained and plain output.
+        {auto json=dir/"section-import.json";{
+            std::ofstream out(json,std::ios::binary);
+            out<<R"({"song":{"song":"paged","bpm":120,"notes":[{"sectionNotes":[[0,0,0],[0,0,0]],"mustHitSection":true,"x":1.00000000000000000000001},{"mustHitSection":false},{"sectionNotes":[],"changeBPM":true,"bpm":180},{"sectionNotes":[[500,4,0]],"custom":{"x":[1,2]}}]}})";
+         }
+         auto base=dir/"section-import6.ghx",best=dir/"section-import-best.ghx",trained=dir/"section-import7.ghx";
+         fs::remove(base);fs::remove(best);fs::remove(trained);
+         ghx::WriterOptions o;o.indexed=true;o.page_rows=2;o.compact_blocks=true;o.section_rows=2;o.block_size=32;
+         check(ghx::pack_json(json,base,o)==3,"section import count");
+         check(ghx::pack_json(json,best,o,64u<<20,32u<<20,true)==3,"section trained selection");
+         check(ghx::pack_json(json,trained,o,64u<<20,32u<<20,true,true)==3,"section trained forced");
+         check(fs::file_size(best)<=fs::file_size(base),"section trained size regression");
+         for(const auto& file:{base,best,trained}){
+             ghx::Reader rd(file);
+             check(rd.sections()==4&&rd.section_pages()==2&&rd.section_page_rows()==2,"section import layout");
+             check(rd.section_page_json(0)==R"([{"sectionNotes":[],"mustHitSection":true,"x":1.00000000000000000000001},{"mustHitSection":false}])","section import exact tokens");
+             check(!rd.section_has_notes(1)&&rd.section_has_notes(2),"missing/empty note arrays");
+             check(rd.visit_all()==3,"section import verified count");
+             ghx::TemporalReader temporal(file);check(temporal.query("0","501")==3,"section import temporal query");
+         }
+         ghx::Reader a(base),b(trained);check(a.revision()==6&&b.revision()==7,"native section revisions");
+         rejects([&]{ghx::pack_json(json,trained,o);});}
         // Train directly from an edited GHX, with a precise replacement,
         // deletion and insertion. No intermediate JSON is involved.
         {GhxEditor editor(dir/"rev5-entropy.ghx");

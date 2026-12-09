@@ -15,7 +15,8 @@ struct WriterOptions {
     std::size_t page_rows=0; // 0: flat revision 1/2, 1..4096: revision 3
     bool adaptive_blocks=false;
     bool compact_blocks=false; // revision 4, requires page_rows>0
-    std::shared_ptr<const ModelBank> models; // revision 5, compact paged only
+    std::shared_ptr<const ModelBank> models; // revision 5/7, compact paged only
+    std::size_t section_rows=0; // 1..4096: paged section metadata (revision 6/7)
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -31,6 +32,9 @@ public:
     // if needed, rebuild index and offsets. Trained blocks must be re-encoded.
     // The destination skeleton must support its original section IDs.
     void append_verified_block(const VerifiedBlock&);
+    // Append one section skeleton in ordinal order. In paged mode finish()
+    // takes a root skeleton with empty song.notes. Caller must verify output.
+    void append_section(std::uint32_t section,std::string_view skeleton);
     std::uint64_t finish(std::string_view skeleton);
 private:
     struct Impl;

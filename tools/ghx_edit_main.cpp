@@ -38,7 +38,7 @@ int main(int argc,char** argv){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
-                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--train-models|--force-models]\n"
+                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--train-models|--force-models]\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--page-rows N] [--compact-blocks] [--train-models|--force-models]\n";return 2;
         }
         std::string command=argv[2];
@@ -58,11 +58,13 @@ int main(int argc,char** argv){
                     auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);
                 }else if(option=="--page-rows"){
                     auto n=number(value);if(n>4096)throw std::runtime_error("invalid page rows");o.page_rows=size_t(n);
+                }else if(option=="--section-rows"){
+                    auto n=number(value);if(!n||n>4096)throw std::runtime_error("invalid section rows");o.section_rows=size_t(n);o.compact_blocks=true;
                 }else if(option=="--block-size"){
                     auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");o.block_size=size_t(n);
                 }else throw std::runtime_error("unknown import option");
             }
-            if(train&&!o.page_rows)o.page_rows=32;
+            if((train||o.section_rows)&&!o.page_rows)o.page_rows=32;
             std::cout<<ghx::pack_json(argv[1],argv[3],o,admission.reader.indexBytes,admission.reader.cacheBytes,train,force)<<" records imported\n";return 0;
         }
         GhxEditor editor(argv[1],admission);
