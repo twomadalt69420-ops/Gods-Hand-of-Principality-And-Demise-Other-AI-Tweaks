@@ -17,6 +17,9 @@ struct NoteRecord {
 };
 // Validate a single JSON note array without numeric rounding.
 void validate_note_json(std::string_view);
+void validate_json_value(std::string_view);
+void validate_event_json(std::string_view);
+void validate_events_json(std::string_view);
 using NoteVisitor = std::function<void(const NoteRecord&)>;
 // A bounded, verified block snapshot produced only by Reader. Its original
 // compressed bytes and validated raw records cannot be changed by callers.

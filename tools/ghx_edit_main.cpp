@@ -21,8 +21,9 @@ std::string tail(std::istringstream& in){std::string s;std::getline(in>>std::ws,
 }
 int main(int argc,char** argv){
     try{
-        if(argc<5){
+        if(argc<3){
             std::cerr<<"usage: ghx-edit SOURCE list BEGIN END\n"
+                     <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks]\n";return 2;
         }
         GhxEditor editor(argv[1]);
@@ -33,7 +34,9 @@ int main(int argc,char** argv){
                 std::cout<<r.block<<'\t'<<r.row<<'\t'<<r.section<<'\t'<<r.json<<'\n';
                 if(page.done)break;
             }
-        }else if(command=="apply"){
+        }else if(command=="events"&&argc==3){
+            size_t i=0;for(const auto& event:editor.events())std::cout<<i++<<'\t'<<event<<'\n';
+        }else if(command=="apply"&&argc>=5){
             std::ifstream ops(argv[3]);if(!ops)throw std::runtime_error("cannot open operations");
             std::string line;size_t lineNo=0;
             while(std::getline(ops,line)){
@@ -45,6 +48,14 @@ int main(int argc,char** argv){
                     else if(op=="revert"){auto a=address(in);if(!tail(in).empty())throw std::runtime_error("extra arguments");editor.revert(a);}
                     else if(op=="append"){std::string s;if(!(in>>s))throw std::runtime_error("expected section");
                         auto sec=number(s);if(sec>UINT32_MAX)throw std::runtime_error("section too large");editor.append(uint32_t(sec),tail(in));}
+                    else if(op=="set-song"){std::string key;if(!(in>>key))throw std::runtime_error("expected song key");editor.setSongField(key,tail(in));}
+                    else if(op=="event-append")editor.appendEvent(tail(in));
+                    else if(op=="event-replace"||op=="event-delete"){
+                        std::string id;if(!(in>>id))throw std::runtime_error("expected event index");
+                        auto n=number(id);if(n>SIZE_MAX)throw std::runtime_error("event index too large");
+                        if(op=="event-replace")editor.replaceEvent(size_t(n),tail(in));
+                        else{if(!tail(in).empty())throw std::runtime_error("extra arguments");editor.eraseEvent(size_t(n));}
+                    }
                     else throw std::runtime_error("unknown edit");
                 }catch(const std::exception& e){throw std::runtime_error("line "+std::to_string(lineNo)+": "+e.what());}
             }

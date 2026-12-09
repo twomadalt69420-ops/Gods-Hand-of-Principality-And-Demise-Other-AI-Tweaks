@@ -67,6 +67,42 @@ std::string skeleton(std::string_view s) {
         p=end;ws(s,p);require(p<s.size()&&s[p++]==',',"manifest chart missing");
     }
 }
+struct Span {size_t start,end;};
+struct Member {std::optional<Span> value;size_t close=0;bool empty=true;};
+Member member(std::string_view s,size_t p,std::string_view key){
+    ws(s,p);require(p<s.size()&&s[p++]=='{',"expected JSON object");
+    Member result;
+    for(;;){
+        ws(s,p);require(p<s.size(),"truncated object");
+        if(s[p]=='}'){result.close=p;return result;}
+        result.empty=false;auto start=p;stringEnd(s,p);
+        json::Document name;require(name.parse(s.substr(start,p-start)),"invalid field name");
+        ws(s,p);require(p<s.size()&&s[p++]==':',"invalid member");ws(s,p);
+        auto end=valueEnd(s,p);
+        if(name.str(name.root())==key)result.value=Span{p,end};
+        p=end;ws(s,p);require(p<s.size(),"truncated object");
+        if(s[p]=='}'){result.close=p;return result;}
+        require(s[p++]==',',"invalid member separator");
+    }
+}
+Member songMember(std::string_view chart,std::string_view key){
+    auto song=member(chart,0,"song");
+    require(song.value.has_value(),"missing song");
+    return member(chart,song.value->start,key);
+}
+std::vector<Span> arraySpans(std::string_view s){
+    size_t p=0;ws(s,p);require(p<s.size()&&s[p++]=='[',"expected array");
+    std::vector<Span> spans;
+    for(;;){
+        ws(s,p);require(p<s.size(),"truncated array");
+        if(s[p]==']')return spans;
+        auto end=valueEnd(s,p);spans.push_back({p,end});
+        require(spans.size()<=100000,"event group count exceeds editor budget");
+        p=end;ws(s,p);require(p<s.size(),"truncated array");
+        if(s[p]==']')return spans;
+        require(s[p++]==',',"invalid array separator");
+    }
+}
 struct Temp {
     fs::path dir;
     explicit Temp(const fs::path& parent) {
@@ -92,6 +128,8 @@ struct GhxEditor::Impl {
     ghx::Reader reader;
     GhxPageSource pages;
     std::string chart;
+    std::optional<std::string> editedChart;
+    const std::string& currentChart()const{return editedChart?*editedChart:chart;}
     std::vector<bool> sections;
     std::map<GhxEditAddress,std::optional<std::string>> changes;
     struct Addition {uint32_t section;std::string json;};
@@ -124,8 +162,10 @@ struct GhxEditor::Impl {
     };
     struct Transaction {
         std::vector<Action> actions;
+        bool metadata=false;
+        std::optional<std::string> metaBefore,metaAfter;
         size_t charge() const {
-            size_t n=64;
+            size_t n=64+(metaBefore?metaBefore->size():0)+(metaAfter?metaAfter->size():0);
             for(const auto& a:actions)n+=a.charge();
             return n;
         }
@@ -143,7 +183,7 @@ struct GhxEditor::Impl {
             auto n=doc.get(doc.at(*notes,i),"sectionNotes");sections.push_back(n&&n->type==json::Type::Array);
         }
     }
-    size_t countEdits()const{return changes.size()+additions.size();}
+    size_t countEdits()const{return changes.size()+additions.size()+size_t(editedChart.has_value());}
     static size_t charge(const std::optional<std::string>& v){return 128+(v?v->size():0);}
     void change(GhxEditAddress a,std::optional<std::string> v) {
         auto i=changes.find(a);size_t old=i==changes.end()?0:charge(i->second);
@@ -184,6 +224,14 @@ struct GhxEditor::Impl {
         bytes=bytes-old+n;
     }
     void applyTransaction(const Transaction& tx,bool forward){
+        if(tx.metadata){
+            const auto& value=forward?tx.metaAfter:tx.metaBefore;
+            auto old=editedChart?128+editedChart->size():0;
+            auto next=value?128+value->size():0;
+            require(!value||old||countEdits()<opts.maxEdits,"GHX edit budget exceeded");
+            require(next<=opts.editBytes-(bytes-old),"GHX metadata edit budget exceeded");
+            auto copy=value;editedChart.swap(copy);bytes=bytes-old+next;return;
+        }
         if(tx.actions.size()==1){apply(tx.actions.front(),forward);return;}
         // Stage only the bounded edit journal, not the original chart.
         // On failure restore the original maps by noexcept swap; references
@@ -216,11 +264,12 @@ struct GhxEditor::Impl {
     void recordTransaction(Transaction tx) {
         auto& actions=tx.actions;
         actions.erase(std::remove_if(actions.begin(),actions.end(),[](const Action& a){return a.before==a.after;}),actions.end());
-        if(actions.empty())return;
+        if(tx.metadata){if(tx.metaBefore==tx.metaAfter)return;}
+        else if(actions.empty())return;
         size_t n=tx.charge();
         // Multi-record operations are explicitly rejected if they cannot
         // fit one history entry: never silently lose batch undo.
-        if(actions.size()>1)require(opts.historySteps&&n<=opts.historyBytes,"batch exceeds undo budget");
+        if(tx.metadata||actions.size()>1)require(opts.historySteps&&n<=opts.historyBytes,"transaction exceeds undo budget");
         undos.push_back(std::move(tx));
         try{applyTransaction(undos.back(),true);}catch(...){undos.pop_back();throw;}
         invalidateView();
@@ -233,6 +282,11 @@ struct GhxEditor::Impl {
             historyUsed-=undos.front().charge();undos.pop_front();
         }
         historyUsed+=n;
+    }
+    void recordMetadata(std::string next){
+        Transaction tx;tx.metadata=true;tx.metaBefore=editedChart;
+        if(next!=chart)tx.metaAfter=std::move(next);
+        recordTransaction(std::move(tx));
     }
     void record(Action a){Transaction tx;tx.actions.push_back(std::move(a));recordTransaction(std::move(tx));}
     void recordEntry(GhxEditAddress a,Entry next){
@@ -252,9 +306,68 @@ GhxEditor::GhxEditor(const fs::path& p,GhxEditOptions o):impl_(std::make_unique<
 GhxEditor::~GhxEditor()=default;
 uint64_t GhxEditor::count()const{return impl_->reader.declared_notes();}
 double GhxEditor::audioOffsetMs()const{
-    json::Document doc;require(doc.parse(impl_->chart),"invalid chart metadata");
+    json::Document doc;require(doc.parse(impl_->currentChart()),"invalid chart metadata");
     const auto* song=doc.get(doc.root(),"song");require(song!=nullptr,"missing song");
     return json::Document::num(doc.get(*song,"offset"),0);
+}
+std::optional<std::string> GhxEditor::songField(std::string_view key)const{
+    const auto& chart=impl_->currentChart();auto field=songMember(chart,key);
+    if(!field.value)return std::nullopt;
+    return chart.substr(field.value->start,field.value->end-field.value->start);
+}
+void GhxEditor::setSongField(std::string_view key,std::string value){
+    auto& p=*impl_;
+    require(!key.empty()&&key.size()<=256&&key!="notes","reserved or invalid song field");
+    constexpr size_t limit=8u<<20;
+    require(value.size()<=limit&&p.currentChart().size()<=limit,"metadata edit exceeds snapshot budget");
+    ghx::validate_json_value(value);
+    if(key=="events")ghx::validate_events_json(value);
+    auto next=p.currentChart();auto field=songMember(next,key);
+    if(field.value)next.replace(field.value->start,field.value->end-field.value->start,value);
+    else{
+        std::string fragment=field.empty?"":",";
+        json::Document::dumpString(key,fragment);fragment+=":";fragment+=value;
+        next.insert(field.close,fragment);
+    }
+    require(next.size()<=limit,"metadata edit exceeds snapshot budget");
+    ghx::validate_json_value(next);
+    p.recordMetadata(std::move(next));
+}
+std::vector<std::string> GhxEditor::events()const{
+    auto value=songField("events");if(!value)return {};
+    require(value->size()<=(8u<<20),"events exceed snapshot budget");
+    ghx::validate_events_json(*value);
+    std::vector<std::string> result;
+    for(auto s:arraySpans(*value))result.push_back(value->substr(s.start,s.end-s.start));
+    return result;
+}
+void GhxEditor::replaceEvent(size_t index,std::string value){
+    require(value.size()<=(8u<<20),"event exceeds snapshot budget");
+    ghx::validate_event_json(value);
+    auto old=songField("events");require(bool(old),"no events array");
+    require(old->size()<=(8u<<20),"events exceed snapshot budget");
+    ghx::validate_events_json(*old);auto spans=arraySpans(*old);
+    require(index<spans.size(),"event index out of range");
+    auto s=spans[index];old->replace(s.start,s.end-s.start,value);setSongField("events",std::move(*old));
+}
+void GhxEditor::eraseEvent(size_t index){
+    auto old=songField("events");require(bool(old),"no events array");
+    require(old->size()<=(8u<<20),"events exceed snapshot budget");
+    ghx::validate_events_json(*old);auto spans=arraySpans(*old);
+    require(index<spans.size(),"event index out of range");
+    auto start=spans[index].start,end=spans[index].end;
+    if(index+1<spans.size())end=spans[index+1].start;
+    else if(index)start=spans[index-1].end;
+    old->erase(start,end-start);setSongField("events",std::move(*old));
+}
+void GhxEditor::appendEvent(std::string value){
+    require(value.size()<=(8u<<20),"event exceeds snapshot budget");
+    ghx::validate_event_json(value);
+    auto old=songField("events").value_or("[]");
+    require(old.size()<=(8u<<20),"events exceed snapshot budget");ghx::validate_events_json(old);
+    auto spans=arraySpans(old);require(spans.size()<100000,"event group count exceeds editor budget");
+    auto close=old.find_last_of(']');require(close!=std::string::npos,"missing events array end");
+    old.insert(close,(spans.empty()?"":",")+value);setSongField("events",std::move(old));
 }
 size_t GhxEditor::edits()const{return impl_->countEdits();}
 size_t GhxEditor::editBytes()const{return impl_->bytes;}
@@ -431,7 +544,7 @@ bool GhxEditor::redo(){return impl_->step(true);}
 size_t GhxEditor::undoSteps()const{return impl_->undos.size();}
 size_t GhxEditor::redoSteps()const{return impl_->redos.size();}
 void GhxEditor::clear(){
-    auto& p=*impl_;p.invalidateView();p.changes.clear();p.additions.clear();p.bytes=0;
+    auto& p=*impl_;p.invalidateView();p.changes.clear();p.additions.clear();p.editedChart.reset();p.bytes=0;
     p.undos.clear();p.redos.clear();p.historyUsed=0;
 }
 GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bool reuseUnchanged) {
@@ -496,13 +609,13 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         }
         while(add!=ordered.end()){emit(add->second->section,add->second->json);++report.added;++add;}
         require(total==report.original&&applied==p.changes.size(),"source records changed");
-        require(writer.finish(p.chart)==report.written,"writer count mismatch");
+        require(writer.finish(p.currentChart())==report.written,"writer count mismatch");
         out.close();require(bool(out),"candidate close failed");
     }
     require(report.written==report.original-report.removed+report.added,"edit count mismatch");
     {
         ghx::Reader verify(candidate);Sha256 actual;
-        require(skeleton(verify.manifest_json())==p.chart,"candidate metadata mismatch");
+        require(skeleton(verify.manifest_json())==p.currentChart(),"candidate metadata mismatch");
         require(verify.visit_all([&](const ghx::NoteRecord& n){recordHash(actual,n);},options.max_notes)==report.written,
                 "candidate count mismatch");
         require(actual.finish()==expected.finish(),"candidate record digest mismatch");

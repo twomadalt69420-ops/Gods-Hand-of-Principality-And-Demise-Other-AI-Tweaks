@@ -165,3 +165,14 @@ chart offset. Space starts/stops playback; click the time ruler to seek.
 The viewport follows the playhead with bounded queries. Editing is disabled
 while playing; Space or Escape stops playback first. This is audio preview,
 not full gameplay simulation or sample-accurate validation on real hardware.
+
+Metadata edits use exact JSON member spans, not a floating-point DOM rewrite.
+`set-song KEY JSON` changes or inserts a song field other than `notes`,
+which is reserved to protect the section skeleton. `ghx-edit SOURCE events`
+lists zero-based current Psych event-group indices. Operations: `event-append
+[100,[["Change Scroll Speed","1","0"]]]`, `event-replace 0 JSON`, and
+`event-delete 0`. Event indices refer to the current array after preceding
+operations, not persistent note IDs. Events retain order and duplicates;
+external events.json is not modified. Metadata snapshots are capped at 8 MiB,
+charged to the edit and undo budgets, and committed with the same verified
+save. No notes are reserialized; incremental save can reuse all note blocks.

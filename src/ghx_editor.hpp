@@ -43,6 +43,12 @@ public:
     GhxEditor& operator=(const GhxEditor&)=delete;
     uint64_t count() const;
     double audioOffsetMs() const; // playback projection only
+    std::optional<std::string> songField(std::string_view key) const;
+    void setSongField(std::string_view key,std::string json);
+    std::vector<std::string> events() const;
+    void replaceEvent(size_t index,std::string json);
+    void eraseEvent(size_t index);
+    void appendEvent(std::string json);
     size_t edits() const;
     size_t editBytes() const;
     void reset(std::string begin,std::string end,bool overlaps=true);

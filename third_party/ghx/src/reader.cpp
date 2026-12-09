@@ -122,6 +122,21 @@ void note_shape(V data) {
 }
 }
 void validate_note_json(V data) { note_shape(data); }
+void validate_json_value(V data) { (void)parse(data); }
+namespace {
+void event_shape(const Node& n) {
+    check(n.type==Node::Array&&n.array.size()>=2&&n.array[0].type==Node::Number&&
+          n.array[1].type==Node::Array,"invalid Psych event group");
+    for(const auto& item:n.array[1].array)
+        check(item.type==Node::Array&&!item.array.empty()&&item.array[0].type==Node::String,
+              "invalid Psych event entry");
+}
+}
+void validate_event_json(V data) {event_shape(parse(data));}
+void validate_events_json(V data) {
+    auto root=parse(data);check(root.type==Node::Array,"expected events array");
+    for(const auto& n:root.array)event_shape(n);
+}
 Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     check(bool(file_),"cannot open GHX");
     file_.seekg(0,std::ios::end);
