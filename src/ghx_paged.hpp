@@ -33,6 +33,8 @@ public:
     size_t cachedNotes() const;
     bool diskBackedIndex() const;
     uint64_t indexPages() const;
+    // Ordered digest of all admission page fingerprints (includes physical record identity).
+    std::string admissionDigest() const;
     GhxPageStats stats() const;
 private:
     struct Impl;

@@ -374,6 +374,14 @@ std::vector<GhxPageNote> GhxGameplaySource::crossingAt(double target,size_t maxR
 size_t GhxGameplaySource::cachedNotes() const{return impl_->cache.size();}
 bool GhxGameplaySource::diskBackedIndex() const{return impl_->fingerprints.diskBacked();}
 uint64_t GhxGameplaySource::indexPages() const{return impl_->fingerprints.size();}
+std::string GhxGameplaySource::admissionDigest() const{
+    Sha256 digest;
+    for(uint64_t i=0;i<impl_->fingerprints.size();++i){
+        const auto row=impl_->fingerprints.at(i);
+        digest.update(row.hash.data(),row.hash.size());
+    }
+    return digest.finishHex();
+}
 GhxPageStats GhxGameplaySource::stats() const{return impl_->source->stats();}
 }
 #endif

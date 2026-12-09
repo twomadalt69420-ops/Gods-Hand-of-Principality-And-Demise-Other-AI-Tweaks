@@ -17,15 +17,16 @@ static uint64_t number(std::string_view text) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--verify-timeline] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N] [--section-metadata-mib N] [--disk-sections] [--validation-workers N] [--validation-buffer-mib N]\n";return 2;}
+        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--verify-timeline] [--verify-admission-digest] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N] [--section-metadata-mib N] [--disk-sections] [--validation-workers N] [--validation-buffer-mib N]\n";return 2;}
         GhxPagingConfig p;uint64_t step=4,maxSteps=10000000;
-        double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false,eventDigest=false,verifyOrdinals=false,verifyTimeline=false;
+        double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false,eventDigest=false,verifyOrdinals=false,verifyTimeline=false,verifyAdmissionDigest=false;
         for(int i=2;i<argc;++i) {
             std::string_view opt=argv[i];
             if(opt=="--admission-only"){admissionOnly=true;continue;}
             if(opt=="--disk-sections"){p.sourceOptions.diskSectionTimeline=true;continue;}
             if(opt=="--verify-ordinals"){verifyOrdinals=true;continue;}
             if(opt=="--verify-timeline"){verifyTimeline=true;continue;}
+            if(opt=="--verify-admission-digest"){verifyAdmissionDigest=true;continue;}
             if(opt=="--stream-events"){streamEvents=true;continue;}
             if(opt=="--event-digest"){eventDigest=true;continue;}
             if(opt=="--adaptive-lookahead"){p.adaptiveLookAhead=true;continue;}
@@ -51,7 +52,7 @@ int main(int argc,char** argv) {
             else if(opt=="--max-steps")maxSteps=n;
             else throw std::runtime_error("unknown option or invalid limit");
         }
-        if((verifyOrdinals||verifyTimeline)&&!admissionOnly)throw std::runtime_error("verification options require --admission-only");
+        if((verifyOrdinals||verifyTimeline||verifyAdmissionDigest)&&!admissionOnly)throw std::runtime_error("verification options require --admission-only");
         if(admissionOnly){
             auto t0=std::chrono::steady_clock::now();
             GhxGameplaySource source(argv[1],"Normal",true,p.sourceOptions,p.maxPageNotes);
@@ -94,6 +95,9 @@ int main(int argc,char** argv) {
                      <<",\"sections\":"<<source.metadata().sectionCount()
                      <<",\"disk_sections\":"<<(source.metadata().sectionTimeline?"true":"false")
                      <<",\"timeline_samples\":"<<samples<<",\"timeline_sha256\":\""<<timingDigest<<"\""
+                     <<",\"admission_sha256\":\""<<(verifyAdmissionDigest?source.admissionDigest():std::string{})<<"\""
+                     <<",\"validation_workers\":"<<p.sourceOptions.validationWorkers
+                     <<",\"validation_buffer_bytes\":"<<p.sourceOptions.validationBufferBytes
                      <<",\"disk_backed\":"<<(source.diskBackedIndex()?"true":"false")
                      <<",\"index_seconds\":"<<std::chrono::duration<double>(t1-t0).count()<<",\"verified_ordinals\":[";
             for(size_t i=0;i<checked.size();++i){if(i)std::cout<<',';std::cout<<checked[i];}

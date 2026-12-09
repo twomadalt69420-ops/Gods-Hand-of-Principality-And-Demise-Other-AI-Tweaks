@@ -1,0 +1,34 @@
+name: GHX parallel admission benchmark
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/ghx_admission_benchmark.py'
+      - '.github/workflows/ghx-admission-benchmark.yml'
+  workflow_dispatch:
+    inputs:
+      notes:
+        type: choice
+        options: ['1000000', '10000000']
+        default: '1000000'
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NOTES: ${{ inputs.notes || '1000000' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx-paged-play ghx-edit --parallel 2
+      - run: python3 tests/ghx_admission_benchmark.py --bin build/ghx --out build/admission-benchmark --notes "$NOTES" --repeats 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-admission-benchmark
+          path: |
+            build/admission-benchmark/**/report.json
+            build/admission-benchmark/summary.json
