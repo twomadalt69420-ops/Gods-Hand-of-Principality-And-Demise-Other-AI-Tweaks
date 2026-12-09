@@ -38,6 +38,8 @@ jobs:
       - run: build/ghx/ghx_paged_gameplay_test build/ghx/fixtures
       - run: build/ghx/ghx-paged-play build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
       - run: build/ghx/ghx-paged-play build/ghx/fixtures/indexed.ghx --seek-ms 201 --page-records 1
+      - name: Compare queued and streamed dense sustain events
+        run: python3 tests/ghx_event_benchmark.py --bin build/ghx/ghx-paged-play --out build/event-scale --notes 100000
       - name: Paged query benchmark (100000 explicit records)
         run: |
           build/ghx/ghx-pages build/ghx/fixtures/large.ghx 1000 1001 --page-records 511 > build/ghx/pages.json
@@ -51,7 +53,9 @@ jobs:
         if: always()
         with:
           name: ghx-scale-smoke
-          path: build/scale/**/report.json
+          path: |
+            build/scale/**/report.json
+            build/event-scale/report.json
       - run: ctest --test-dir build/ghx --output-on-failure
 
   windows-x64:

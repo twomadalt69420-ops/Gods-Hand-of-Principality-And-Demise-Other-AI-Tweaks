@@ -1,4 +1,6 @@
 #include "ghx_paged_session.hpp"
+#include "sha256.hpp"
+#include <bit>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -13,13 +15,14 @@ static uint64_t number(std::string_view text) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--stream-events] [--adaptive-lookahead] [--gameplay-index-bytes N]\n";return 2;}
+        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N]\n";return 2;}
         GhxPagingConfig p;uint64_t step=4,maxSteps=10000000;
-        double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false;
+        double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false,eventDigest=false;
         for(int i=2;i<argc;++i) {
             std::string_view opt=argv[i];
             if(opt=="--admission-only"){admissionOnly=true;continue;}
             if(opt=="--stream-events"){streamEvents=true;continue;}
+            if(opt=="--event-digest"){eventDigest=true;continue;}
             if(opt=="--adaptive-lookahead"){p.adaptiveLookAhead=true;continue;}
             if(i+1==argc)throw std::runtime_error("missing option value");
             if(opt=="--gameplay-index-bytes"){
@@ -58,12 +61,21 @@ int main(int argc,char** argv) {
         double end=std::max(begin,session.metadata().lengthMs+1000);
         if(!std::isfinite(end)||end-begin>double(maxSteps-1)*double(step))throw std::runtime_error("simulation step budget exceeded");
         uint64_t steps=0,eventCount=0;size_t peakQueued=0;
+        double frame=begin;Sha256 eventHash;
+        auto hash64=[&](uint64_t x){uint8_t b[8];for(unsigned i=0;i<8;++i)b[i]=uint8_t(x>>(8*i));eventHash.update(b,8);};
         auto countEvent=[&](const GameEvent& event){
             if(event.stack!=1||eventCount==UINT64_MAX)throw std::runtime_error("invalid individual event or event counter overflow");
             ++eventCount;
+            if(eventDigest){
+                // Canonical LE fields, no struct padding or native ABI.
+                hash64(std::bit_cast<uint64_t>(frame));hash64(event.type);hash64(event.lane);hash64(event.rating);
+                hash64(std::bit_cast<uint64_t>(event.time));hash64(std::bit_cast<uint64_t>(event.errMs));
+                hash64(std::bit_cast<uint64_t>(event.length));hash64(event.flags);hash64(event.noteType);hash64(event.id);hash64(event.stack);
+            }
         };
         for(double t=begin;t<=end;t+=double(step)) {
             if(++steps>maxSteps)throw std::runtime_error("simulation step budget exceeded");
+            frame=t;
             if(streamEvents)session.updateStreaming(t,countEvent);
             else {session.update(t);peakQueued=std::max(peakQueued,session.session().events.size());
                 for(const auto& event:session.session().events)countEvent(event);
@@ -74,6 +86,7 @@ int main(int argc,char** argv) {
         auto t2=std::chrono::steady_clock::now();auto& s=session.session();
         std::cout<<"{\"verified_notes\":"<<session.metadata().rawNoteCount.sat64()<<",\"loaded_notes\":"<<session.loadedNotes()
                  <<",\"skipped_notes\":"<<session.skippedNotes()<<",\"crossing_sustains\":"<<crossing<<",\"peak_active_notes\":"<<session.peakActiveNotes()
+                 <<",\"event_sha256\":\""<<(eventDigest?eventHash.finishHex():std::string())<<"\""
                  <<",\"individual_events\":"<<eventCount<<",\"peak_queued_events\":"<<peakQueued<<",\"lookahead_limits\":"<<session.lookAheadLimits()<<",\"page_record_limit\":"<<p.maxPageNotes<<",\"score\":\""<<s.score.str()<<"\",\"judged\":\""<<s.judged().str()
                  <<"\",\"misses\":\""<<s.misses.str()<<"\",\"opponent_hits\":\""<<s.opponentHits.str()
                  <<"\",\"index_seconds\":"<<std::chrono::duration<double>(t1-t0).count()

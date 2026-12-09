@@ -256,3 +256,11 @@ still uses the vector. A throwing visitor invalidates the paged session.
 Streaming is deliberately not used for graphical/Lua dispatch because those
 callbacks expect completed-frame state. Tests compare all fields and IDs
 against the queued mode and verify checkpoint and failure behavior.
+
+Headless `--event-digest` computes SHA-256 over canonical little-endian
+frame timestamp and every field of each individual judgment event, without
+hashing struct padding. The dense event benchmark independently creates
+100,000 identical player sustains, compares queued/streaming digests,
+score, counts and peak queued events, and measures native process RSS.
+The report is uploaded by Linux integration CI. No event is combined or
+omitted. This benchmark measures simulated judgment, not real-time FPS.
