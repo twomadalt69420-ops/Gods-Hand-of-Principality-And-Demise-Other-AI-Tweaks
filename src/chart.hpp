@@ -13,6 +13,8 @@
 #include "count.hpp"
 #include "psych.hpp"
 
+namespace json {class Document;struct Value;}
+
 namespace gh {
 
 enum NoteKind : uint8_t { kNormal = 0, kMine = 1 };
@@ -163,7 +165,6 @@ bool readTextFile(const std::string& path, std::string& out);
 // and what it does (mines for "Hurt Note" and the like, alt, GF, Hey!...).
 void applyNoteType(std::string_view type, Note& n, Chart& c);
 
-namespace json {class Document;struct Value;}
 // Common Psych section timing/flags/extra-field interpretation.
 void appendPsychSectionMetadata(const json::Document&,const json::Value&,Chart&,double& secStart,double& curBpm);
 struct StreamedNotes;
