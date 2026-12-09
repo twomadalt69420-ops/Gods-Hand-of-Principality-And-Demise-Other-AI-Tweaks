@@ -59,7 +59,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--workers N]\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--workers N]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
@@ -100,6 +100,7 @@ int main(int argc,char** argv){
             ghx::OptimizationSearch s;s.verify_index_bytes=admission.reader.indexBytes;s.verify_cache_bytes=admission.reader.cacheBytes;
             for(int i=4;i<argc;++i){
                 std::string opt=argv[i];
+                if(opt=="--no-reuse"){s.reuse_compressed_blocks=false;continue;}
                 if(opt=="--compare-adaptive"){s.compare_segments=true;continue;}
                 if(opt=="--compare-headers"){s.compare_headers=true;continue;}
                 if(opt=="--compare-manifests"){s.compare_manifests=true;continue;}
@@ -116,6 +117,7 @@ int main(int argc,char** argv){
             }
             auto r=ghx::optimize_json(argv[1],argv[3],o,s);
             std::cout<<"{\"notes\":"<<r.notes<<",\"bytes\":"<<r.bytes<<",\"candidates\":"<<r.candidates
+                     <<",\"compression_passes\":"<<r.compression_passes<<",\"reused_layouts\":"<<r.reused_layouts
                      <<",\"block_size\":"<<r.block_size<<",\"page_rows\":"<<r.page_rows<<",\"section_rows\":"<<r.section_rows
                      <<",\"directory_groups\":"<<r.directory_groups<<",\"revision\":"<<r.revision<<",\"base_revision\":"<<r.base_revision
                      <<",\"profile\":\""<<profileName(r.profile)<<"\",\"adaptive\":"<<(r.adaptive?"true":"false")

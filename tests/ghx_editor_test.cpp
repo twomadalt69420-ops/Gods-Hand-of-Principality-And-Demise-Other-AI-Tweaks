@@ -412,6 +412,15 @@ int main(int argc,char** argv){
             s.profiles={ghx::CompressionProfile::fast};s.compare_headers=true;s.train=true;
             auto best=ghx::optimize_json(json,dest,o,s);
             check(best.notes==3&&best.candidates==20&&best.bytes==fs::file_size(dest),"global enumeration count");
+            check(best.compression_passes==2&&best.reused_layouts==10,"global compression reuse count");
+            auto reference=dir/"global-no-reuse.ghx";fs::remove(reference);
+            s.reuse_compressed_blocks=false;
+            auto independent=ghx::optimize_json(json,reference,o,s);
+            check(independent.candidates==best.candidates&&independent.compression_passes==12&&independent.reused_layouts==0&&independent.bytes==best.bytes,
+                  "global reuse/reference metrics");
+            std::string h1,h2;
+            check(sha256File(dest.string(),h1)&&sha256File(reference.string(),h2)&&h1==h2,"global reuse changed exact winner");
+            s.reuse_compressed_blocks=true;
             std::uintmax_t minimum=UINT64_MAX;unsigned enumerated=0;
             auto tmp=dir/"global-independent.ghx";fs::remove(tmp);
             for(size_t block:{32u,64u})for(size_t page:{0u,1u})for(bool compact:{false,true}){
@@ -438,7 +447,8 @@ int main(int argc,char** argv){
             auto second=dir/"global-profiles.ghx";fs::remove(second);
             ghx::OptimizationSearch p;p.block_sizes={64};p.page_targets={0};p.section_targets={0};p.group_targets={0};
             p.profiles={ghx::CompressionProfile::fast,ghx::CompressionProfile::balanced};p.compare_segments=true;p.compare_manifests=true;
-            check(ghx::optimize_json(json,second,o,p).candidates==8,"profile/segment/manifest enumeration");
+            auto profileResult=ghx::optimize_json(json,second,o,p);
+            check(profileResult.candidates==8&&profileResult.compression_passes==4&&profileResult.reused_layouts==4,"profile/segment/manifest enumeration");
             auto invalid=dir/"global-invalid.ghx";fs::remove(invalid);p.group_targets={16};
             rejects([&]{ghx::optimize_json(json,invalid,o,p);});check(!fs::exists(invalid),"invalid grid published");
         }
