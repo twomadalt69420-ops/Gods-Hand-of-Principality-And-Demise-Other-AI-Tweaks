@@ -340,3 +340,11 @@ never chart records or judgment multiplicities. Tests compare independent
 resident imports and actual page records for inferred/asymmetric/v1 key
 mapping, types, sustains and revision 4/5 sources. Runtime speedup is not
 yet measured. Metadata remains resident and resource limits still apply.
+
+The admission comparison workflow builds the pre-single-pass baseline
+3332d43 and the current implementation with identical Release flags on
+the same Linux runner, verifies one shared 10M explicit-record archive,
+and alternates three admissions of each binary. It reports median times,
+peak RSS and exact ordinal/count checks; no required speedup threshold is
+assumed, and the archive digest is checked for mutation. The result is a
+synthetic admission benchmark, not graphical FPS or universal performance.

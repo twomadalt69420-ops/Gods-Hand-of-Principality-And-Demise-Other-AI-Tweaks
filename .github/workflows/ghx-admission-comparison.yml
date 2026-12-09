@@ -1,0 +1,39 @@
+name: GHX single-pass admission comparison
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ghx-admission-comparison.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: current
+      - uses: actions/checkout@v4
+        with:
+          ref: 3332d43de0891b3397b9c72162cc11f8c592bdff
+          path: baseline
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
+      - name: Build both versions with identical settings
+        run: |
+          for version in current baseline; do
+            cmake -S "$version" -B "$version/build/ghx" -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+            cmake --build "$version/build/ghx" --target ghx-paged-play ghx-scale-generate --parallel 2
+          done
+      - name: Generate and verify one shared native archive
+        run: |
+          mkdir -p comparison
+          current/build/ghx/ghx-scale-generate comparison/chart.ghx 10000000 | tee comparison/archive.json
+      - name: Compare old and new admission on the same runner
+        run: python3 current/tests/ghx_admission_comparison.py --baseline baseline/build/ghx/ghx-paged-play --current current/build/ghx/ghx-paged-play --archive comparison/chart.ghx --notes 10000000 --output comparison
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-admission-comparison
+          path: comparison/*.json
