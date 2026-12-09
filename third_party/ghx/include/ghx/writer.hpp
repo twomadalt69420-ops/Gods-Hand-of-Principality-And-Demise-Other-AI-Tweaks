@@ -17,6 +17,7 @@ struct WriterOptions {
     bool compact_blocks=false; // revision 4, requires page_rows>0
     std::shared_ptr<const ModelBank> models; // revision 5/7, compact paged only
     std::size_t section_rows=0; // 1..4096: paged section metadata (revision 6/7)
+    std::size_t directory_groups=0; // 0 or 16/64/256, compact paged revision 8
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty

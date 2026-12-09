@@ -321,6 +321,7 @@ GhxEditor::~GhxEditor()=default;
 uint64_t GhxEditor::count()const{return impl_->reader.declared_notes();}
 uint64_t GhxEditor::admissionLimit()const{return impl_->opts.reader.maxNotes;}
 unsigned GhxEditor::sourceRevision()const{return impl_->reader.revision();}
+size_t GhxEditor::sourceDirectoryGroups()const{return impl_->reader.directory_group_width();}
 size_t GhxEditor::sourcePageRows()const{return impl_->reader.directory_page_rows();}
 uint64_t GhxEditor::sourceSections()const{return impl_->reader.sections();}
 size_t GhxEditor::sourceSectionPageRows()const{return impl_->reader.section_page_rows();}
@@ -577,6 +578,10 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     const bool sourcePaged=p.reader.base_revision()>=6;
     if(sourcePaged&&!options.section_rows)options.section_rows=p.reader.section_page_rows();
     const bool sectionPaged=options.section_rows!=0;
+    if(options.directory_groups){
+        options.compact_blocks=true;
+        if(!options.page_rows)options.page_rows=p.reader.directory_page_rows()?p.reader.directory_page_rows():32;
+    }
     std::string outputChart=p.currentChart();
     if(sectionPaged){
         options.compact_blocks=true;
@@ -696,7 +701,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         require(seenSections==sectionCount&&actualSections.finish()==intendedSections,"candidate section metadata digest mismatch");
     };
     verify(candidate);
-    report.revision=sectionPaged?(options.models?7:6):options.models?5:options.compact_blocks?4:options.page_rows?3:2;
+    report.revision=options.directory_groups?8:sectionPaged?(options.models?7:6):options.models?5:options.compact_blocks?4:options.page_rows?3:2;
     if(trainModels){
         auto trained=tmp.dir/"trained.ghx";
         {
@@ -706,7 +711,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         }
         verify(trained);
         if(forceModels||fs::file_size(trained)<fs::file_size(candidate)){
-            candidate=std::move(trained);report.revision=sectionPaged?7:5;
+            candidate=std::move(trained);report.revision=options.directory_groups?8:sectionPaged?7:5;
         }
     }
     require(fileHash(p.path)==p.sourceHash,"source changed during save");

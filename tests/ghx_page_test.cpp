@@ -84,7 +84,7 @@ int main(int argc,char** argv){
             GhxPageSource grouped((dir/name).string(),opts);
             check(grouped.revision()==8&&grouped.notes()==5,"grouped header/count");
             grouped.reset("100","101");auto a=grouped.next(1),b=grouped.next(1);
-            check(a.records.size()==1&&b.records.size()==1&&a.records[0].row!=b.records[0].row&&a.records[0].json==b.records[0].json,
+            check(a.records.size()==1&&b.records.size()==1&&(a.records[0].block!=b.records[0].block||a.records[0].row!=b.records[0].row)&&a.records[0].json==b.records[0].json,
                   "grouped duplicate physical identity");
         }
         {GhxPageSource grouped((dir/"rev8-many.ghx").string(),opts);

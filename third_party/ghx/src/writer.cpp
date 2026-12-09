@@ -166,7 +166,7 @@ struct PageSpool {
         rows.clear();charge=0;
     }
     template<class Write>
-    S finish(U block_end,Write write){
+    S finish(U block_end,Write write,std::size_t group_width=0){
         flush();pages.rewind();std::array<char,65536> buf{};
         U copied=0;
         while(auto n=pages.read(buf.data(),buf.size())){write(V(buf.data(),n));copied+=n;}
@@ -174,12 +174,38 @@ struct PageSpool {
         entries.rewind();
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"directory hash init failed");
-        for(U i=0;i<entry_count;++i){
+        auto next_entry=[&](){
             check(entries.read(buf.data(),56)==56,"truncated entry spool");
             U offset=0;for(unsigned j=0;j<8;++j)offset|=U(static_cast<unsigned char>(buf[j]))<<(8*j);
             check(offset<=std::numeric_limits<U>::max()-block_end,"page offset overflow");
-            S entry;le(entry,offset+block_end,8);entry.append(buf.data()+8,48);
+            S entry;le(entry,offset+block_end,8);entry.append(buf.data()+8,48);return entry;
+        };
+        auto emit=[&](V entry){
             check(EVP_DigestUpdate(ctx.get(),entry.data(),entry.size())==1,"directory hash failed");write(entry);
+        };
+        if(!group_width){for(U i=0;i<entry_count;++i)emit(next_entry());}
+        else{
+            check(group_width==16 || group_width==64 || group_width==256,"invalid group width");
+            Spool body;U groups=entry_count/group_width+(entry_count%group_width!=0);
+            check(groups<=std::numeric_limits<U>::max()/48,"group table overflow");
+            U offset=groups*48;
+            auto get=[](V v,unsigned at,unsigned n){U x=0;for(unsigned j=0;j<n;++j)x|=U(static_cast<unsigned char>(v[at+j]))<<(8*j);return x;};
+            for(U i=0;i<entry_count;){
+                U count=std::min<U>(group_width,entry_count-i),previous=0,next=0;S raw;
+                for(U j=0;j<count;++j){
+                    auto row=next_entry();auto pos=get(row,0,8),first=get(row,8,8),stored=get(row,16,4),size=get(row,20,4);
+                    if(!j){var(raw,pos);next=pos;}
+                    check(pos==next && first>previous && stored>0 && stored<=size && size<=max_block && stored<=std::numeric_limits<U>::max()-next,"invalid group page entry");
+                    var(raw,first-previous);var(raw,stored);var(raw,size-stored);raw.append(row,24,32);
+                    previous=first;next+=stored;
+                }
+                auto packed=compress_manifest(raw,0);const auto& data=packed.empty()?raw:packed;
+                S entry;le(entry,offset,8);le(entry,data.size());le(entry,raw.size());entry+=hash(data);
+                emit(entry);body.write(data);check(data.size()<=std::numeric_limits<U>::max()-offset,"group extent overflow");offset+=data.size();i+=count;
+            }
+            U written=groups*48;body.rewind();
+            while(auto n=body.read(buf.data(),buf.size())){write(V(buf.data(),n));written+=n;}
+            check(written==offset,"group body size mismatch");
         }
         check(entries.read(buf.data(),1)==0,"trailing entry spool data");
         std::array<unsigned char,32> digest{};unsigned len=0;
@@ -278,7 +304,8 @@ struct Writer::Impl {
         check(opts.section_rows<=4096&&(!opts.section_rows||(opts.compact_blocks&&opts.page_rows)),"section pages require compact paged blocks");
         if(opts.section_rows)section_spool=std::make_unique<SectionSpool>(opts.section_rows);
         if(opts.models)options.models=std::make_shared<const ModelBank>(*opts.models);
-        S header="GHX1";le(header,section_spool?(opts.models?7:6):spool?(opts.models?5:opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
+        check(!opts.directory_groups||(opts.compact_blocks&&opts.page_rows&&(opts.directory_groups==16||opts.directory_groups==64||opts.directory_groups==256)),"invalid grouped writer layout");
+        S header="GHX1";le(header,opts.directory_groups?8:section_spool?(opts.models?7:6):spool?(opts.models?5:opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
     }
     void write(V v) {
         check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
@@ -381,7 +408,7 @@ U Writer::finish(V skeleton) {
             auto end=p.position;
             check(p.spool->bytes<=std::numeric_limits<U>::max()-end,"directory offset overflow");
             auto directory=end+p.spool->bytes;
-            auto digest=p.spool->finish(end,[&](V v){p.write(v);});
+            auto digest=p.spool->finish(end,[&](V v){p.write(v);},p.options.directory_groups);
             S meta="{\"chart\":";
             append_bounded(meta,skeleton);
             append_bounded(meta,",\"notes\":"+std::to_string(p.total)+
@@ -405,12 +432,13 @@ U Writer::finish(V skeleton) {
                 }
                 append_bounded(meta,"]");
             }
+            if(p.options.directory_groups)append_bounded(meta,",\"base_revision\":"+std::to_string(p.section_spool?(p.options.models?7:6):(p.options.models?5:4))+",\"directory_groups\":"+std::to_string(p.options.directory_groups));
             append_bounded(meta,"}");
             S root(1,char(0));le(root,meta.size(),8);
             auto compressed=compress_manifest(meta,0);
             if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
             auto offset=p.position;p.write(root);
-            S footer=p.section_spool?(p.options.models?"GHP7":"GHP6"):p.options.models?"GHP5":p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
+            S footer=p.options.directory_groups?"GHP8":p.section_spool?(p.options.models?"GHP7":"GHP6"):p.options.models?"GHP5":p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
             p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
             p.finished=true;return p.total;
         }

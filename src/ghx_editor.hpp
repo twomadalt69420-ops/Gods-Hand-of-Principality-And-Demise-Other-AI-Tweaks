@@ -45,6 +45,7 @@ public:
     uint64_t count() const;
     uint64_t admissionLimit() const;
     unsigned sourceRevision() const;
+    size_t sourceDirectoryGroups() const; // 0 for ungrouped layouts
     size_t sourcePageRows() const; // 0 for flat revisions
     uint64_t sourceSections() const;
     size_t sourceSectionPageRows() const;

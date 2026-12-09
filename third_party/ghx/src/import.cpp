@@ -181,7 +181,7 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
 U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,V skeleton,WriterOptions options){
     check(options.compact_blocks&&options.page_rows&&!options.models,"training requires compact paged baseline");
     Reader baseline(source);
-    check(baseline.revision()==(options.section_rows?6u:4u)&&baseline.declared_notes()<=options.max_notes,"invalid training baseline");
+    check(baseline.base_revision()==(options.section_rows?6u:4u)&&baseline.directory_group_width()==options.directory_groups&&baseline.declared_notes()<=options.max_notes,"invalid training baseline");
     check(!options.section_rows||options.section_rows==baseline.section_page_rows(),"training section width mismatch");
     check(baseline.manifest_json().starts_with("{\"chart\":"+S(skeleton)+",\"notes\":"),"training skeleton mismatch");
     ModelHistogram histogram{};U count=0;

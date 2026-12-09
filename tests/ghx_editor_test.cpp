@@ -382,6 +382,32 @@ int main(int argc,char** argv){
          check(original.save(repaged,o,true).revision==6,"section repaging");
          ghx::Reader rp(repaged);check(rp.sections()==4&&rp.section_page_rows()==3&&rp.visit_all()==3,"section repaging layout");
          rejects([&]{ghx::pack_json(json,trained,o);});}
+        // Native grouped import, training and transactional edit/export.
+        {
+            auto json=dir/"grouped-import.json";
+            {std::ofstream out(json);out<<R"({"song":{"song":"grouped","bpm":120,"notes":[{"sectionNotes":[[0,0,0],[0,0,0],[500,4,0]],"mustHitSection":true},{"sectionNotes":[],"mustHitSection":false}]}})";}
+            for(unsigned base:{4u,5u,6u,7u})for(size_t width:{16u,64u,256u}){
+                const auto tag=std::to_string(base)+"-"+std::to_string(width);
+                auto packed=dir/("native-group-"+tag+".ghx");fs::remove(packed);
+                ghx::WriterOptions o;o.indexed=true;o.compact_blocks=true;o.page_rows=1;o.block_size=32;
+                o.directory_groups=width;if(base>=6)o.section_rows=1;
+                const bool train=base==5||base==7;
+                check(ghx::pack_json(json,packed,o,64u<<20,32u<<20,train,train)==3,"grouped import");
+                ghx::Reader rd(packed);
+                check(rd.revision()==8&&rd.base_revision()==base&&rd.directory_group_width()==width&&rd.visit_all()==3,"grouped native layout");
+                GhxEditor editor(packed);check(editor.sourceDirectoryGroups()==width,"grouped editor width");
+                editor.replace({0,0},"[1,0,0]");
+                auto changed=dir/("grouped-edit-"+tag+".ghx");fs::remove(changed);
+                check(editor.save(changed,o,true,train,train).revision==8,"grouped editor report");
+                ghx::Reader edited(changed);
+                std::vector<std::string> notes;edited.visit_all([&](const ghx::NoteRecord& n){notes.emplace_back(n.json);});
+                check(edited.base_revision()==base&&edited.directory_group_width()==width&&notes==std::vector<std::string>{"[1,0,0]","[0,0,0]","[500,4,0]"},"grouped edited exact records");
+                auto flat=dir/("ungrouped-"+tag+".ghx");fs::remove(flat);o.directory_groups=0;
+                check(editor.save(flat,o,true,train,train).revision==base,"grouped to base conversion");
+                ghx::Reader ungrouped(flat);check(ungrouped.visit_all()==3&&ungrouped.revision()==base,"ungrouped verification");
+                rejects([&]{editor.save(changed,o);});
+            }
+        }
         // Train directly from an edited GHX, with a precise replacement,
         // deletion and insertion. No intermediate JSON is involved.
         {GhxEditor editor(dir/"rev5-entropy.ghx");
