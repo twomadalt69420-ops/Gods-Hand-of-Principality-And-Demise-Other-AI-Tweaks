@@ -7,6 +7,8 @@ struct GhxPagingConfig {
     size_t maxActiveNotes=2000000,maxPageNotes=8192;
     GhxPageOptions sourceOptions{};
     bool extraKeys=true;
+    // Opt-in: preserve judgment horizon, but allow a shorter visual lookahead.
+    bool adaptiveLookAhead=false;
 };
 class GhxPagedSession {
 public:
@@ -38,6 +40,7 @@ public:
     size_t activeNotes() const {return session_.pagedResidentNotes();}
     size_t peakActiveNotes() const {return peak_;}
     size_t cachedNotes() const {return source_->cachedNotes();}
+    uint64_t lookAheadLimits() const {return lookAheadLimits_;}
     bool failed() const {return failed_;}
     bool allResolved() const {return !failed_ && session_.allResolved();}
     void clearEvents() {session_.events.clear();}
@@ -49,10 +52,10 @@ private:
     Session& session_;
     const std::vector<GhxPageNote>* page_=nullptr;
     size_t row_=0,peak_=0;
-    uint64_t loaded_=0,skipped_=0;
+    uint64_t loaded_=0,skipped_=0,lookAheadLimits_=0;
     struct Checkpoint;
     std::unique_ptr<Checkpoint> checkpoint_;
-    double horizon_=0,lastCall_=0,lastCompact_=0,lastJudged_=0;
+    double horizon_=0,requiredHorizon_=0,lastCall_=0,lastCompact_=0,lastJudged_=0;
     bool called_=false,compacted_=false,judged_=false,failed_=false,finished_=false;
 };
 }

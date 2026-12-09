@@ -65,6 +65,25 @@ int main(int argc,char** argv) {
          check(refused&&s.failed()&&!s.allResolved(),"budget failure not fatal");}
         {GhxPagedSession s(path("indexed.ghx"));s.update(0);bool refused=false;
          try{s.update(-1);}catch(const std::runtime_error&){refused=true;}check(refused&&s.failed(),"backwards time");}
+        // Adaptive lookahead defers only optional future notes; preserve all
+        // physical judgements and event order across many small frames.
+        {Chart chart;std::string err;check(loadChartFile(path("adaptive.ghx"),"Normal",chart,err),"adaptive fixture");
+         SessionConfig cfg;cfg.botplay=true;cfg.practice=true;
+         Session full;full.init(chart,cfg);
+         GhxPagingConfig p;p.lookAheadMs=5000;p.retentionMs=0;p.maxActiveNotes=2;p.maxPageNotes=1;p.adaptiveLookAhead=true;
+         GhxPagedSession adaptive(path("adaptive.ghx"),cfg,p);
+         for(double time=-1000;time<=9000;time+=10){
+             full.update(time);adaptive.update(time);same(full,adaptive.session());
+             full.events.clear();adaptive.clearEvents();
+         }
+         check(adaptive.allResolved()&&adaptive.loadedNotes()==8&&adaptive.lookAheadLimits()>0&&adaptive.peakActiveNotes()<=2,"adaptive exact bounded gameplay");
+         p.adaptiveLookAhead=false;GhxPagedSession strict(path("adaptive.ghx"),cfg,p);
+         bool refused=false;try{strict.update(-1000);}catch(const std::runtime_error&){refused=true;}
+         check(refused&&strict.failed(),"strict lookahead cap changed");}
+        {GhxPagingConfig p;p.maxActiveNotes=1;p.maxPageNotes=1;p.adaptiveLookAhead=true;
+         GhxPagedSession s(path("indexed.ghx"),{},p);
+         bool refused=false;try{s.update(100);}catch(const std::runtime_error&){refused=true;}
+         check(refused&&s.failed(),"adaptive silently omitted required coincident heads");}
         // Same Session instance as the renderer, adopted from a prepared source.
         {Session target;SessionConfig cfg;cfg.practice=true;
          GhxPagingConfig p;p.maxPageNotes=1;p.lookAheadMs=500;p.retentionMs=500;

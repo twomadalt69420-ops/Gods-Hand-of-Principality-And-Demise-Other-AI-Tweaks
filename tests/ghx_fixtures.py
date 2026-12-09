@@ -129,6 +129,7 @@ def main():
     archive(root/"empty.ghx",[],True,True)
     large=[(0,[1000,i%8,0]) for i in range(100000)]
     archive(root/"large.ghx",large,True,True,chunk=4096)
+    archive(root/"adaptive.ghx",[(0,[1000*i,0,0]) for i in range(1,9)],True,True,chunk=2)
     song=root/"songs"/"ghx-fixture";song.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(root/"indexed.ghx",song/"ghx-fixture.ghx")
     with wave.open(str(song/"Inst.wav"),"wb") as w:

@@ -185,3 +185,12 @@ byte offsets. The subsequent mapped-note totals pass still verifies every
 page fingerprint, including page boundaries and global ordinal count.
 The separate metadata reader and an additional raw query pass are removed.
 No trust of unverified embedded indexes is introduced.
+
+An opt-in `GhxPagingConfig::adaptiveLookAhead` / CLI `--adaptive-lookahead`
+permits deferring only optional future notes when the active cap is reached.
+The largest configured judgement window (scaled by rate) remains mandatory.
+No notes are skipped or combined; the source cursor stops at the first
+unloaded record and retries later. Dense required notes still fail explicitly.
+The default graphical gameplay remains strict because adaptive lookahead may
+shorten the visible/script window. Checkpoints retain the diagnostic counter;
+pressure-triggered compaction runs at most once per prepare call.

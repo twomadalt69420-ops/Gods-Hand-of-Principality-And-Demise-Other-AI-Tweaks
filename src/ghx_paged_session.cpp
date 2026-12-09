@@ -18,8 +18,8 @@ struct GhxPagedSession::Checkpoint {
     Session session;
     bool hasPage=false;
     size_t pageIndex=0,row=0,peak=0;
-    uint64_t loaded=0,skipped=0;
-    double horizon=0,lastCall=0,lastCompact=0,lastJudged=0;
+    uint64_t loaded=0,skipped=0,lookAheadLimits=0;
+    double horizon=0,requiredHorizon=0,lastCall=0,lastCompact=0,lastJudged=0;
     bool called=false,compacted=false,judged=false,finished=false;
 };
 GhxPagedSession::~GhxPagedSession()=default;
@@ -36,14 +36,17 @@ GhxPagedSession::GhxPagedSession(std::unique_ptr<GhxGameplaySource> source,Sessi
 }
 void GhxPagedSession::restart(const SessionConfig& cfg) {
     require(source_->count()<=options_.sourceOptions.maxNotes,"GHX admission budget exceeded");
-    checkpoint_.reset();source_->restart();page_=nullptr;row_=peak_=0;loaded_=skipped_=0;
+    checkpoint_.reset();source_->restart();page_=nullptr;row_=peak_=0;loaded_=skipped_=lookAheadLimits_=0;
     called_=compacted_=judged_=failed_=finished_=false;
     lastCall_=lastCompact_=lastJudged_=0;
     require(source_->chronological(),"paged judgement requires globally time-ordered GHX records");
     double rate=cfg.rate>0?cfg.rate:1;
     double window=cfg.windows[kSinful]>0?cfg.windows[kSinful]:1;
     require(std::isfinite(rate)&&std::isfinite(window)&&std::isfinite(rate*window),"invalid judgement window");
-    horizon_=std::max(options_.lookAheadMs,rate*window);
+    // Cover the largest configured window even if custom windows are not monotone.
+    for(auto w:cfg.windows){require(std::isfinite(w),"invalid judgement window");window=std::max(window,double(w));}
+    requiredHorizon_=rate*window;require(std::isfinite(requiredHorizon_),"invalid judgement horizon");
+    horizon_=std::max(options_.lookAheadMs,requiredHorizon_);
     session_.initPaged(source_->metadata(),cfg,source_->normalPlayerNotes(),source_->normalOpponentNotes());
 }
 void GhxPagedSession::seekPractice(double songMs,const SessionConfig& cfg) {
@@ -65,8 +68,8 @@ void GhxPagedSession::saveCheckpoint() {
     auto cp=std::make_unique<Checkpoint>();
     cp->session=session_;
     cp->hasPage=page_!=nullptr;cp->pageIndex=cp->hasPage?source_->nextPageIndex()-1:0;
-    cp->row=row_;cp->peak=peak_;cp->loaded=loaded_;cp->skipped=skipped_;
-    cp->horizon=horizon_;cp->lastCall=lastCall_;cp->lastCompact=lastCompact_;cp->lastJudged=lastJudged_;
+    cp->row=row_;cp->peak=peak_;cp->loaded=loaded_;cp->skipped=skipped_;cp->lookAheadLimits=lookAheadLimits_;
+    cp->horizon=horizon_;cp->requiredHorizon=requiredHorizon_;cp->lastCall=lastCall_;cp->lastCompact=lastCompact_;cp->lastJudged=lastJudged_;
     cp->called=called_;cp->compacted=compacted_;cp->judged=judged_;cp->finished=finished_;
     checkpoint_=std::move(cp);
 }
@@ -78,8 +81,8 @@ double GhxPagedSession::restoreCheckpoint() {
             page_=&source_->restorePage(cp.pageIndex);
             require(cp.row<=page_->size(),"invalid checkpoint row");
         } else {source_->restart();page_=nullptr;}
-        session_=cp.session;row_=cp.row;peak_=cp.peak;loaded_=cp.loaded;skipped_=cp.skipped;
-        horizon_=cp.horizon;lastCall_=cp.lastCall;lastCompact_=cp.lastCompact;lastJudged_=cp.lastJudged;
+        session_=cp.session;row_=cp.row;peak_=cp.peak;loaded_=cp.loaded;skipped_=cp.skipped;lookAheadLimits_=cp.lookAheadLimits;
+        horizon_=cp.horizon;requiredHorizon_=cp.requiredHorizon;lastCall_=cp.lastCall;lastCompact_=cp.lastCompact;lastJudged_=cp.lastJudged;
         called_=cp.called;compacted_=cp.compacted;judged_=cp.judged;finished_=cp.finished;failed_=false;
         return lastJudged_;
     }catch(...){failed_=true;throw;}
@@ -88,12 +91,14 @@ void GhxPagedSession::clearCheckpoint(){checkpoint_.reset();}
 void GhxPagedSession::prepare(double songMs) {
     require(!failed_,"paged session invalid after an earlier failure");
     require(std::isfinite(songMs)&&(!called_||songMs>=lastCall_),"paged judgement is forward-only");
-    double until=songMs+horizon_;require(std::isfinite(until),"paged time overflow");
+    double until=songMs+horizon_,requiredUntil=songMs+requiredHorizon_;
+    require(std::isfinite(until)&&std::isfinite(requiredUntil),"paged time overflow");
     called_=true;lastCall_=songMs;
     if(judged_ && (!compacted_||lastJudged_-lastCompact_>=options_.compactIntervalMs)) {
         session_.compactPaged(lastJudged_-options_.retentionMs);
         lastCompact_=lastJudged_;compacted_=true;
     }
+    bool triedPressureCompaction=false;
     for(;;) {
         if(!page_ || row_==page_->size()) {
             if(source_->done())break;
@@ -102,10 +107,17 @@ void GhxPagedSession::prepare(double songMs) {
             if(page_->empty())break;
         }
         if((*page_)[row_].note.time>until)break;
-        if(session_.pagedResidentNotes()>=options_.maxActiveNotes && judged_)
+        if(session_.pagedResidentNotes()>=options_.maxActiveNotes && judged_&&!triedPressureCompaction){
             session_.compactPaged(lastJudged_-options_.retentionMs);
-        require(session_.pagedResidentNotes()<options_.maxActiveNotes,
-                "GHX active note budget exceeded; reduce lookahead or increase the explicit budget");
+            triedPressureCompaction=true;
+        }
+        if(session_.pagedResidentNotes()>=options_.maxActiveNotes){
+            if(options_.adaptiveLookAhead&&(*page_)[row_].note.time>requiredUntil){
+                if(lookAheadLimits_!=UINT64_MAX)++lookAheadLimits_;
+                break; // keep row/identity unchanged; retry on the next call
+            }
+            throw std::runtime_error("GHX active note budget exceeded; required judgement notes cannot be deferred (increase budget or reduce retention/lookahead)");
+        }
         session_.appendPaged((*page_)[row_].note,(*page_)[row_].id);
         ++row_;++loaded_;peak_=std::max(peak_,session_.pagedResidentNotes());
     }
