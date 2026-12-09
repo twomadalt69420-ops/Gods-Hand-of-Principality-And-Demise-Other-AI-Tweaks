@@ -16,6 +16,9 @@
 #include <vector>
 
 #include "note_renderer.hpp"
+#ifdef GH_ENABLE_GHX
+#include "ghx_paged_session.hpp"
+#endif
 #include "note_splash.hpp"
 #include "app.hpp"
 #include "characters.hpp"
@@ -316,6 +319,18 @@ private:
     std::string error_;
     Chart chart_;
     Session session_;
+#ifdef GH_ENABLE_GHX
+    std::unique_ptr<GhxPagedSession> paged_;
+    double pagedClock_=0;
+    bool pagingCall(double eventMs,int lane=-1,int input=0);
+#endif
+    bool pagedMode() const {
+#ifdef GH_ENABLE_GHX
+        return bool(paged_);
+#else
+        return false;
+#endif
+    }
     SessionConfig cfg_;
     Stage stage_;
     CharacterState left_, right_;

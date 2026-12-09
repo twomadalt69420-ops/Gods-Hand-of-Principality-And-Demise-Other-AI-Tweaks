@@ -11,23 +11,31 @@ struct GhxPagingConfig {
 class GhxPagedSession {
 public:
     GhxPagedSession(const std::string& path,const SessionConfig& config={},const GhxPagingConfig& paging={});
+    // Adopt a background-prepared source and use the exact Session owned by PlayState.
+    GhxPagedSession(std::unique_ptr<GhxGameplaySource> source,Session& target,
+                    const SessionConfig& config,const GhxPagingConfig& paging);
+    void restart(const SessionConfig& config);
+    // Timestamped inputs may precede the already prepared frame clock.
+    void pressAt(int lane,double eventMs,double frameMs);
+    void releaseAt(int lane,double eventMs,double frameMs);
     void update(double songMs);
     void press(int lane,double songMs);
     void release(int lane,double songMs);
     const Session& session() const {return session_;}
-    const Chart& metadata() const {return source_.metadata();}
+    const Chart& metadata() const {return source_->metadata();}
     uint64_t loadedNotes() const {return loaded_;}
     size_t activeNotes() const {return session_.pagedResidentNotes();}
     size_t peakActiveNotes() const {return peak_;}
-    size_t cachedNotes() const {return source_.cachedNotes();}
+    size_t cachedNotes() const {return source_->cachedNotes();}
     bool failed() const {return failed_;}
     bool allResolved() const {return !failed_ && session_.allResolved();}
     void clearEvents() {session_.events.clear();}
 private:
     void prepare(double songMs);
     GhxPagingConfig options_;
-    GhxGameplaySource source_;
-    Session session_;
+    std::unique_ptr<GhxGameplaySource> source_;
+    std::unique_ptr<Session> owned_;
+    Session& session_;
     const std::vector<GhxPageNote>* page_=nullptr;
     size_t row_=0,peak_=0;
     uint64_t loaded_=0;

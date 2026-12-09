@@ -15,13 +15,27 @@ GhxPagingConfig checked(GhxPagingConfig p) {
 }
 }
 GhxPagedSession::GhxPagedSession(const std::string& path,const SessionConfig& cfg,const GhxPagingConfig& paging)
-    :options_(checked(paging)),source_(path,"Normal",options_.extraKeys,options_.sourceOptions,options_.maxPageNotes) {
-    require(source_.chronological(),"paged judgement requires globally time-ordered GHX records");
+    :options_(checked(paging)),source_(std::make_unique<GhxGameplaySource>(path,"Normal",options_.extraKeys,options_.sourceOptions,options_.maxPageNotes)),
+     owned_(std::make_unique<Session>()),session_(*owned_) {
+    restart(cfg);
+}
+GhxPagedSession::GhxPagedSession(std::unique_ptr<GhxGameplaySource> source,Session& target,
+                                 const SessionConfig& cfg,const GhxPagingConfig& paging)
+    :options_(checked(paging)),source_(std::move(source)),session_(target) {
+    require(bool(source_),"missing GHX prepared source");
+    restart(cfg);
+}
+void GhxPagedSession::restart(const SessionConfig& cfg) {
+    require(source_->count()<=options_.sourceOptions.maxNotes,"GHX admission budget exceeded");
+    source_->restart();page_=nullptr;row_=peak_=0;loaded_=0;
+    called_=compacted_=judged_=failed_=finished_=false;
+    lastCall_=lastCompact_=lastJudged_=0;
+    require(source_->chronological(),"paged judgement requires globally time-ordered GHX records");
     double rate=cfg.rate>0?cfg.rate:1;
     double window=cfg.windows[kSinful]>0?cfg.windows[kSinful]:1;
     require(std::isfinite(rate)&&std::isfinite(window)&&std::isfinite(rate*window),"invalid judgement window");
     horizon_=std::max(options_.lookAheadMs,rate*window);
-    session_.initPaged(source_.metadata(),cfg,source_.normalPlayerNotes(),source_.normalOpponentNotes());
+    session_.initPaged(source_->metadata(),cfg,source_->normalPlayerNotes(),source_->normalOpponentNotes());
 }
 void GhxPagedSession::prepare(double songMs) {
     require(!failed_,"paged session invalid after an earlier failure");
@@ -34,9 +48,9 @@ void GhxPagedSession::prepare(double songMs) {
     }
     for(;;) {
         if(!page_ || row_==page_->size()) {
-            if(source_.done())break;
-            page_=&source_.next();row_=0;
-            require(source_.done()||!page_->empty(),"GHX pagination stalled");
+            if(source_->done())break;
+            page_=&source_->next();row_=0;
+            require(source_->done()||!page_->empty(),"GHX pagination stalled");
             if(page_->empty())break;
         }
         if((*page_)[row_].note.time>until)break;
@@ -47,8 +61,8 @@ void GhxPagedSession::prepare(double songMs) {
         session_.appendPaged((*page_)[row_].note,(*page_)[row_].id);
         ++row_;++loaded_;peak_=std::max(peak_,session_.pagedResidentNotes());
     }
-    if(!finished_&&source_.done()&&(!page_||row_==page_->size())) {
-        require(loaded_==source_.count(),"GHX incremental input count mismatch");
+    if(!finished_&&source_->done()&&(!page_||row_==page_->size())) {
+        require(loaded_==source_->count(),"GHX incremental input count mismatch");
         session_.finishPagedInput();finished_=true;
     }
 }
@@ -58,6 +72,14 @@ void GhxPagedSession::update(double songMs) {
 }
 void GhxPagedSession::press(int lane,double songMs) {
     try{prepare(songMs);session_.press(lane,songMs);}catch(...){failed_=true;throw;}
+}
+void GhxPagedSession::pressAt(int lane,double eventMs,double frameMs) {
+    try{require(std::isfinite(eventMs)&&eventMs<=frameMs,"invalid input timestamp");prepare(frameMs);session_.press(lane,eventMs);}
+    catch(...){failed_=true;throw;}
+}
+void GhxPagedSession::releaseAt(int lane,double eventMs,double frameMs) {
+    try{require(std::isfinite(eventMs)&&eventMs<=frameMs,"invalid input timestamp");prepare(frameMs);session_.release(lane,eventMs);}
+    catch(...){failed_=true;throw;}
 }
 void GhxPagedSession::release(int lane,double songMs) {
     try{prepare(songMs);session_.release(lane,songMs);}catch(...){failed_=true;throw;}

@@ -11,6 +11,7 @@
 
 #include "autochart.hpp"
 #include "chart_stream.hpp"
+#include "ghx_chart.hpp"
 #include "common.hpp"
 #include "json.hpp"
 #include "mod_install.hpp"
@@ -112,7 +113,7 @@ static PcmPtr streamOrNull(const std::string& path, double startFraction = 0.0) 
 }
 
 Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirror, bool extraKeys, bool forceAutoChart,
-                          const std::string& chartFile) {
+                          const std::string& chartFile, bool pagedGhx) {
     Prepared p;
     // A chart given instead of the song's own (the chart editor's preview):
     // it is played over the song's audio, whatever made the song's chart.
@@ -200,7 +201,18 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
         if (!e.metaPath.empty() && chartFile.empty()) readTextFile(e.metaPath, meta);
         std::string err;
         p.chartPath = chartFile.empty() ? e.chartPaths[idx] : chartFile;
-        if (!loadChartFile(chartFile.empty() ? e.chartPaths[idx] : chartFile, diff, p.chart, err, meta, 0, extraKeys)) {
+#ifdef GH_ENABLE_GHX
+        if (pagedGhx && hasGhxExtension(p.chartPath)) {
+            try {
+                if (mirror) throw std::runtime_error("Paged GHX: mirror is not supported");
+                p.paged=std::make_unique<GhxGameplaySource>(p.chartPath,diff,extraKeys);
+                if (!p.paged->chronological()) throw std::runtime_error("Paged GHX requires globally time-ordered records");
+                p.chart=p.paged->metadata();
+                if (!p.chart.events.empty()) throw std::runtime_error("Paged GHX does not yet support chart events");
+            } catch(const std::exception& ex) {p.error=ex.what();p.paged.reset();return p;}
+        } else
+#endif
+        if (!loadChartFile(p.chartPath, diff, p.chart, err, meta, 0, extraKeys)) {
             p.error = err;
             return p;
         }
@@ -209,6 +221,9 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
         // Psych keeps events in a separate events.json next to the charts.
         for (const fs::path& f : chartFile.empty() ? listDir(toPath(e.dataDir), false) : std::vector<fs::path>{}) {
             if (!equalsI(pathStr(f.filename()), "events.json")) continue;
+#ifdef GH_ENABLE_GHX
+            if (p.paged) {p.error="Paged GHX does not yet support external events.json";p.paged.reset();return p;}
+#endif
             std::string evText;
             if (readTextFile(pathStr(f), evText)) {
                 psych::parseEvents(evText, p.chart.events);
@@ -239,6 +254,12 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
         p.chart.mirror();
         if (p.voiceO) std::swap(p.voiceP, p.voiceO);
     }
+#ifdef GH_ENABLE_GHX
+    if (p.paged) {
+        if (!p.paged->count()) {p.error="chart has no notes";return p;}
+        if (!p.inst && !p.voiceP && !p.voiceO) {p.error="Paged GHX requires playable audio";return p;}
+    } else
+#endif
     if (p.chart.notes.empty()) { p.error = "chart has no notes"; return p; }
     p.ok = true;
     return p;

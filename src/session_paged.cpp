@@ -36,7 +36,7 @@ void Session::compactPaged(double cutoff) {
     }
     for(int s=0;s<2;++s)for(int l=0;l<keys_;++l) {
         auto& v=lanes_[s][l];if(v.empty())continue;
-        auto discard=[&](const LaneNote& n){return n.t<cutoff && n.state!=kPending && n.state!=kHolding;};
+        auto discard=[&](const LaneNote& n){return n.t+n.len<cutoff && n.state!=kPending && n.state!=kHolding;};
         if(std::none_of(v.begin(),v.end(),discard))continue;
         const size_t old=v.size();std::vector<size_t> remap(old,SIZE_MAX);size_t write=0;
         for(size_t read=0;read<old;++read)if(!discard(v[read])) {

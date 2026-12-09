@@ -146,6 +146,7 @@ Count GhxGameplaySource::normalPlayerNotes() const{return impl_->normal[1];}
 Count GhxGameplaySource::normalOpponentNotes() const{return impl_->normal[0];}
 const std::vector<GhxPageNote>& GhxGameplaySource::next(){return impl_->load();}
 bool GhxGameplaySource::done() const{return impl_->finished;}
+void GhxGameplaySource::restart(){impl_->reset();impl_->source.clearCache();}
 size_t GhxGameplaySource::cachedNotes() const{return impl_->cache.size();}
 GhxPageStats GhxGameplaySource::stats() const{return impl_->source.stats();}
 }

@@ -19,6 +19,7 @@ public:
     Count normalOpponentNotes() const;
     const std::vector<GhxPageNote>& next();
     bool done() const;
+    void restart(); // retain verified metadata; reread and fingerprint pages
     size_t cachedNotes() const;
     GhxPageStats stats() const;
 private:
