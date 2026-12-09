@@ -340,22 +340,23 @@ PagePosition TemporalReader::page(V start,V stop,PagePosition position,U max_rec
     for(auto id:impl_->candidates(begin,end,mode)) {
         if(id<position.next.block)continue;
         auto block=impl_->get(id);V bytes(*block);
-        std::size_t p=0;U row=0;
+        std::size_t p=id==position.next.block?position.byte_offset:0;
+        U row=id==position.next.block?position.next.row:0;
+        check(p<=bytes.size() && row<=p/8 && (p==0)==(row==0),"invalid page continuation");
         while(p<bytes.size()) {
+            auto record_start=p;
             auto section=get32(bytes,p),n=get32(bytes,p+4);p+=8;
             check(n<=bytes.size()-p,"invalid cached note");
             auto json=bytes.substr(p,static_cast<std::size_t>(n));p+=static_cast<std::size_t>(n);
             auto ordinal=row++;
-            if(id==position.next.block && ordinal<position.next.row)continue;
             auto t=interval(json);
             if(!(t.start<end && (!(t.start<begin) || (mode==QueryMode::overlaps && begin<t.end))))continue;
             auto cost=std::size_t(n)+8;
             check(cost<=max_bytes,"individual record exceeds page byte budget");
-            if(count==max_records || cost>max_bytes-charge)return {{id,ordinal},false};
+            if(count==max_records || cost>max_bytes-charge)return {{id,ordinal},false,record_start};
             ++count;charge+=cost;
             if(visitor)visitor({id,ordinal},NoteRecord{static_cast<std::uint32_t>(section),json});
         }
-        if(id==position.next.block)check(position.next.row<=row,"invalid page row");
     }
     return {{impl_->bounds.size(),0},true};
 }

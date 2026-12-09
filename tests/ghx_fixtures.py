@@ -86,6 +86,8 @@ def main():
     dense=[(0,[1000,0,0])]*10000+[(0,[999,1,100]),(0,[1100,2,0]),(2,[900,3,200])]
     archive(root/"dense.ghx",dense,True,True,chunk=257)
     archive(root/"empty.ghx",[],True,True)
+    large=[(0,[1000,i%8,0]) for i in range(100000)]
+    archive(root/"large.ghx",large,True,True,chunk=4096)
     song=root/"songs"/"ghx-fixture";song.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(root/"indexed.ghx",song/"ghx-fixture.ghx")
     with wave.open(str(song/"Inst.wav"),"wb") as w:

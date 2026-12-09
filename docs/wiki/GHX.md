@@ -78,3 +78,5 @@ judgement, not a replacement for the existing resident Session. Gameplay
 still has the existing 10-million-note limit and current uint32 script IDs.
 The paging tests cover exact duplicates, unsorted blocks, overlap, corrupted
 indices, cache eviction and record/byte budgets.
+
+The `ghx-pages` executable is a diagnostic: for example `ghx-pages chart.ghx 0 60000 --overlaps --page-records 4096 --max-notes 1000000000` prints a JSON report of the verified global count, matched records, page counts, cache charges and elapsed times. It does not expand the chart to disk or judge gameplay. Byte continuation avoids rescanning earlier records in the same decoded block. CI includes a 100,000-record synthetic dense query with a 511-record page limit. Cache charge is not a process-wide RSS measurement.

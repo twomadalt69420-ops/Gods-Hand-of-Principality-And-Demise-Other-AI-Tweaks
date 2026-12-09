@@ -19,6 +19,7 @@ struct RecordAddress { std::size_t block=0; std::uint64_t row=0; };
 struct PagePosition {
     RecordAddress next{};
     bool done=false;
+    std::size_t byte_offset=0; // continuation token, returned by page()
 };
 using PageVisitor=std::function<void(RecordAddress,const NoteRecord&)>;
 struct StreamingStats {
