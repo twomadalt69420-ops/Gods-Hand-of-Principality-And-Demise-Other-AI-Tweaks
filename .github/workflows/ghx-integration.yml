@@ -75,13 +75,14 @@ jobs:
       - run: |
           xvfb-run -a build/ghx/ghx-graphical-play build/ghx/fixtures/indexed.ghx --smoke > build/ghx/graphical.log
           cat build/ghx/graphical.log
-          python3 -c "import json; d=json.loads(open('build/ghx/graphical.log').read().splitlines()[-1]); assert d['complete'] and d['loaded_notes']==5 and d['score']=='1400' and d['visible_submissions']>0"
+          python3 -c "import json; d=json.loads(next(line for line in open('build/ghx/graphical.log') if line.startswith('{\"complete\":'))); assert d['complete'] and d['loaded_notes']==5 and d['score']=='1400' and d['visible_submissions']>0"
 
       - name: Freeplay through normal library, mixer and PlayState
         run: |
           mkdir -p build/ghx/fixtures/mods
           ln -s "$PWD/assets" build/ghx/fixtures/assets
           touch build/ghx/fixtures/portable.txt
-          xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-fixture Normal --quit-after 18 > build/ghx/freeplay.log 2>&1
+          printf 'pcm.!default { type null }\nctl.!default { type hw card 0 }\n' > build/ghx/asound.conf
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-fixture Normal --quit-after 18 > build/ghx/freeplay.log 2>&1
           cat build/ghx/freeplay.log
           grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/freeplay.log
