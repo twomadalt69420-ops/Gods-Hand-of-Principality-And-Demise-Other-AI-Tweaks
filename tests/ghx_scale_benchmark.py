@@ -61,11 +61,12 @@ def run(stage, args, folder, stages):
         raise RuntimeError(f"{stage} failed: {p.stderr}")
     return record
 
-def benchmark(binary, folder, count, profile, block_size):
+def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib):
     folder.mkdir()
     stages = {}
     report = {"notes": count, "profile": profile, "block_size": block_size,
               "platform": platform.platform(), "cpu_count": os.cpu_count(),
+              "index_mib": index_mib, "cache_mib": cache_mib,
               "stages": stages, "status": "incomplete"}
     try:
         # Conservative free-space guard, including the native temporary outputs.
@@ -82,7 +83,7 @@ def benchmark(binary, folder, count, profile, block_size):
         report["source_sha256"] = digest(source)
         editor = binary / "ghx-edit"
         page = binary / "ghx-pages"
-        admission = [editor, "--max-notes", count]
+        admission = [editor, "--max-notes", count, "--index-mib", index_mib, "--cache-mib", cache_mib]
         run("import", [*admission, source, "import-json", archive,
                        "--profile", profile, "--block-size", block_size], folder, stages)
         report["ghx_bytes"] = archive.stat().st_size
@@ -93,7 +94,7 @@ def benchmark(binary, folder, count, profile, block_size):
             ("full_query", 0, ((count-1)//GROUP)*10+1, count),
         ]:
             r = run(stage, [page, archive, begin, end, "--page-records", PAGE,
-                            "--max-notes", count], folder, stages)
+                            "--max-notes", count, "--index-mib", index_mib, "--cache-mib", cache_mib], folder, stages)
             stats = json.loads(r["stdout"])
             if stats["matched"] != expected_count or stats["verified_notes"] != count:
                 raise RuntimeError("query count mismatch")
@@ -132,15 +133,17 @@ def main():
     p.add_argument("--notes", nargs="+", type=int, default=[100000, 1000000])
     p.add_argument("--profile", choices=["fast", "balanced", "max", "absolute"], default="fast")
     p.add_argument("--block-size", type=int, default=1 << 20)
+    p.add_argument("--index-mib", type=int, default=64)
+    p.add_argument("--cache-mib", type=int, default=32)
     a = p.parse_args()
     if not Path("/usr/bin/time").is_file():
         p.error("GNU time is required")
-    if any(n <= 0 or n > 2**64-1 for n in a.notes) or a.block_size <= 0:
+    if any(n <= 0 or n > 2**64-1 for n in a.notes) or min(a.block_size, a.index_mib, a.cache_mib) <= 0:
         p.error("positive note counts and block size required")
     a.out.mkdir(parents=True, exist_ok=True)
     reports = []
     for n in a.notes:
-        reports.append(benchmark(a.bin.resolve(), a.out.resolve() / f"n{n}", n, a.profile, a.block_size))
+        reports.append(benchmark(a.bin.resolve(), a.out.resolve() / f"n{n}", n, a.profile, a.block_size, a.index_mib, a.cache_mib))
     (a.out / "summary.json").write_text(json.dumps(reports, indent=2) + "\n", encoding="utf-8")
 
 if __name__ == "__main__":

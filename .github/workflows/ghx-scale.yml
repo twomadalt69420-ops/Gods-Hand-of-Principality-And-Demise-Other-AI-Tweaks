@@ -1,5 +1,9 @@
 name: GHX scale benchmarks
 on:
+  push:
+    paths:
+      - '.github/workflows/ghx-scale.yml'
+      - 'tests/ghx_scale_benchmark.py'
   workflow_dispatch:
     inputs:
       notes:
@@ -30,8 +34,8 @@ jobs:
       - run: cmake --build build/ghx --target ghx-edit ghx-pages --parallel 2
       - name: Explicit note scale benchmark
         env:
-          NOTES: ${{ inputs.notes }}
-          PROFILE: ${{ inputs.profile }}
+          NOTES: ${{ inputs.notes || '1000000' }}
+          PROFILE: ${{ inputs.profile || 'fast' }}
         run: python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes "$NOTES" --profile "$PROFILE"
       - uses: actions/upload-artifact@v4
         if: always()

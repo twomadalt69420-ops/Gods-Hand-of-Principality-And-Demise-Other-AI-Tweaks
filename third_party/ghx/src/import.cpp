@@ -166,7 +166,8 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
     Parser parser(in,visitor,budget);auto skeleton=parser.parse();
     validate_json_value(skeleton);return {parser.count(),std::move(skeleton)};
 }
-U pack_json(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options) {
+U pack_json(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,
+            std::size_t verify_index_bytes,std::size_t verify_cache_bytes) {
     check(!std::filesystem::exists(destination),"destination already exists");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
     U total;RecordDigest source_records;S expectedSkeleton;
@@ -189,7 +190,7 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
     // Indexed flat files also verify embedded bounds; paged Reader already does.
     if(options.indexed) {
-        StreamingOptions o;o.max_notes=options.max_notes;
+        StreamingOptions o;o.max_notes=options.max_notes;o.index_bytes=verify_index_bytes;o.cache_bytes=verify_cache_bytes;o.workers=options.workers;
         TemporalReader reader(candidate,o);check(reader.fully_verified() && reader.notes()==total,"index verification failed");
     }
     // Atomic no-overwrite publication on the same filesystem. Hard links must

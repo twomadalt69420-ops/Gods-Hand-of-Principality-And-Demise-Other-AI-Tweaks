@@ -219,4 +219,8 @@ CLI admission budgets can be raised explicitly before SOURCE:
 Import accepts `--profile`, `--workers`, and `--block-size` after destination.
 The default 1-billion-note admission limit remains for ordinary commands;
 raising it does not remove flat-manifest, parser, index or active gameplay
-limits. Import's internal index verification still uses its default budget.
+limits. Import's internal index verification now honors the explicit index
+and cache budgets. ghx-pages accepts the same budgets after its interval.
+The benchmark accepts --index-mib and --cache-mib and records both in its
+report. Changes to the benchmark workflow/script trigger a 1M-record run;
+the manual workflow still offers the larger scales.

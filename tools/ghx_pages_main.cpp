@@ -16,7 +16,7 @@ static uint64_t number(std::string_view text) {
 int main(int argc,char** argv){
     try {
         if(argc<4) {
-            std::cerr<<"usage: ghx-pages FILE BEGIN_MS END_MS [--overlaps] [--page-records N] [--page-bytes N] [--max-notes N]\n";
+            std::cerr<<"usage: ghx-pages FILE BEGIN_MS END_MS [--overlaps] [--page-records N] [--page-bytes N] [--max-notes N] [--index-mib N] [--cache-mib N]\n";
             return 2;
         }
         GhxPageOptions options;size_t rows=65536,bytes=8u<<20;bool overlaps=false;
@@ -26,6 +26,9 @@ int main(int argc,char** argv){
             if(i+1==argc)throw std::runtime_error("missing option value");
             auto n=number(argv[++i]);
             if(opt=="--max-notes")options.maxNotes=n;
+            else if((opt=="--index-mib"||opt=="--cache-mib")&&n<=SIZE_MAX/(1u<<20)){
+                auto size=size_t(n)*(1u<<20);if(opt=="--index-mib")options.indexBytes=size;else options.cacheBytes=size;
+            }
             else if(opt=="--page-records" && n<=65536)rows=static_cast<size_t>(n);
             else if(opt=="--page-bytes" && n<=(8u<<20))bytes=static_cast<size_t>(n);
             else throw std::runtime_error("unknown option or invalid limit");

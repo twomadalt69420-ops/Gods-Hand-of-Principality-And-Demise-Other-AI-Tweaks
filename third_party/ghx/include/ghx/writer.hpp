@@ -37,7 +37,8 @@ struct JsonScanResult {std::uint64_t notes;std::string skeleton;};
 // and object order, but removes insignificant metadata whitespace.
 JsonScanResult scan_json(const std::filesystem::path&,const NoteVisitor&,
                          std::uint64_t budget=default_note_budget);
-std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
+std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={},
+                        std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20);
 struct OptimizationResult {
     std::uint64_t notes;
     std::size_t block_size;

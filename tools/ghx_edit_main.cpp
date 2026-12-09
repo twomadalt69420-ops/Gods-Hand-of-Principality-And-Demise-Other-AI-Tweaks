@@ -59,7 +59,7 @@ int main(int argc,char** argv){
                     auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");o.block_size=size_t(n);
                 }else throw std::runtime_error("unknown import option");
             }
-            std::cout<<ghx::pack_json(argv[1],argv[3],o)<<" records imported\n";return 0;
+            std::cout<<ghx::pack_json(argv[1],argv[3],o,admission.reader.indexBytes,admission.reader.cacheBytes)<<" records imported\n";return 0;
         }
         GhxEditor editor(argv[1],admission);
         if(command=="export-json"&&argc==4){std::cout<<editor.exportJson(argv[3]).written<<" records exported\n";return 0;}
