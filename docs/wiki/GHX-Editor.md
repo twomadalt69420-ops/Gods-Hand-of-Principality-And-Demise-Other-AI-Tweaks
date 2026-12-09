@@ -266,3 +266,11 @@ as revision 4 (trained blocks are recompressed). A compact flag without
 paged output is rejected. Regression checks exact ordered records across
 rev3/rev4/trained rev5 -> rev4 saves. Reused block counts refer to payloads,
 not necessarily identical framing bytes.
+
+Independent rANS fixtures now exercise actual trained entropy substreams,
+not just the raw substream branch of codec 27. The fixture contains 384
+individual records in three blocks, each with five separately encoded
+columns and a valid nonuniform model bank. A different but structurally
+valid bank must fail entropy decoding or block integrity verification.
+The editor must decode and rewrite all trained blocks to revision 4.
+This is a focused wire-format test, not an archive-training implementation.

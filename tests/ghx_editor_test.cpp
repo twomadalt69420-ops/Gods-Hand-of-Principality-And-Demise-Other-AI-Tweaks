@@ -261,6 +261,20 @@ int main(int argc,char** argv){
             check(report.reusedBlocks==(std::string(name)=="rev5-trained.ghx"?0:5),"trained payload must be rewritten");
         }
         rejects([&]{GhxEditor invalid(dir/"rev5-bad-bank.ghx");});
+        {ghx::Reader trained(dir/"rev5-entropy.ghx");
+         size_t seen=0;trained.visit_all([&](const ghx::NoteRecord& n){
+             check(n.section==0&&n.json=="[0,0,0]","trained rANS exact record");++seen;
+         });
+         check(seen==384&&trained.revision()==5,"trained entropy count");
+         auto block=trained.read_verified_block(0);
+         check(!block.reusable()&&block.notes()==128,"trained block portability");
+         rejects([&]{ghx::Reader invalid(dir/"rev5-wrong-model.ghx");invalid.visit_all();});
+         GhxEditor editor(dir/"rev5-entropy.ghx");
+         auto dest=dir/"entropy-reframed.ghx";fs::remove(dest);
+         ghx::WriterOptions options;options.indexed=true;options.page_rows=2;options.compact_blocks=true;
+         auto report=editor.save(dest,options,true);
+         check(report.written==384&&report.reusedBlocks==0,"trained entropy conversion");
+         ghx::Reader copy(dest);check(copy.revision()==4&&copy.visit_all()==384,"trained entropy destination");}
         // Native revision 4 write, exact payload reuse and conversion of
         // trained records into standalone compressed blocks.
         for(const auto* name:{"rev3.ghx","rev4.ghx","rev5-trained.ghx"}){

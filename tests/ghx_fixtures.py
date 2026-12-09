@@ -75,7 +75,21 @@ def archive(path, notes, indexed=False, compact=False, corrupt=False, chunk=0, w
     out+=struct.pack("<4sQQ32s",b"GHXZ" if compact else b"GHXE",offset,len(data),hashlib.sha256(data).digest())
     path.write_bytes(out)
 
-def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revision=3, trained=False, bad_bank=False):
+def trained_zero_stream(size):
+    # Independent rANS encoder for a zero-only column with frequencies
+    # [3841, 1, ..., 1]. Every zero is encoded, not a run-length count.
+    low=1<<23
+    frequency=3841
+    state=low
+    stream=bytearray()
+    for _ in range(size):
+        while state>=((low>>12)<<8)*frequency:
+            stream.append(state&255)
+            state>>=8
+        state=(state//frequency<<12)+state%frequency
+    return struct.pack("<I",state)+bytes(reversed(stream))
+
+def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revision=3, trained=False, bad_bank=False, entropy=False, wrong_bank=False):
     # Independent rev3 directory construction from a flat rev2 fixture.
     data=source.read_bytes()
     tag,offset,length,_=struct.unpack("<4sQQ32s",data[-52:])
@@ -94,7 +108,14 @@ def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revi
             _,codec,count,raw,stored,checksum=struct.unpack_from("<4sB3xIII32s",data,start)
             packed=data[start+52:end]
             assert len(packed)==stored
-            if trained:
+            if entropy:
+                assert count>=128 and raw==15*count
+                lengths=[count,2*count,2*count,2*count,count]
+                streams=[trained_zero_stream(n) for n in lengths]
+                assert all(len(p)<=n for p,n in zip(streams,lengths))
+                packed=var(count)+b"".join(bytes([27])+var(n)+var(len(p)) for n,p in zip(lengths,streams))+b"".join(streams)
+                codec=27
+            elif trained:
                 # Single explicit [0,0,0], section zero per block.
                 # Codec 27 with independent raw column substreams.
                 assert count==1 and raw==15
@@ -124,7 +145,9 @@ def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revi
     manifest={"chart":root["chart"],"notes":root["notes"],"blocks":len(root["blocks"]),
               "page_rows":rows,"block_end":offset,"directory":directory,
               "directory_sha256":hashlib.sha256(directory_bytes).hexdigest(),"indexed":indexed}
-    if revision==5:manifest["models"]=[[1 if bad_bank else 16]*256 for _ in range(5)]
+    if revision==5:
+        model=[3841]+[1]*255 if entropy and not wrong_bank else [1 if bad_bank else 16]*256
+        manifest["models"]=[model[:] for _ in range(5)]
     raw=json.dumps(manifest,separators=(",",":")).encode()
     envelope=b"\0"+struct.pack("<Q",len(raw))+raw
     pos=len(out);out+=envelope
@@ -145,6 +168,9 @@ def main():
     paged_archive(root/"rev3-source.ghx",root/"rev5-bad-bank.ghx",revision=5,bad_bank=True)
     archive(root/"trained-source.ghx",[(0,[0,0,0])]*3,True,True,chunk=1)
     paged_archive(root/"trained-source.ghx",root/"rev5-trained.ghx",revision=5,trained=True)
+    archive(root/"entropy-source.ghx",[(0,[0,0,0])]*384,True,True,chunk=128)
+    paged_archive(root/"entropy-source.ghx",root/"rev5-entropy.ghx",revision=5,entropy=True)
+    paged_archive(root/"entropy-source.ghx",root/"rev5-wrong-model.ghx",revision=5,entropy=True,wrong_bank=True)
     paged_archive(root/"rev3-source.ghx",root/"rev3-wrong-bounds.ghx",corrupt_bounds=True)
     paged_archive(root/"rev3-source.ghx",root/"rev3-unindexed.ghx",indexed=False)
     archive(root/"corrupt.ghx",notes,corrupt=True)
