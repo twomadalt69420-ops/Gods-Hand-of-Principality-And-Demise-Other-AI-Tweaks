@@ -266,6 +266,18 @@ int main(int argc,char** argv) {
          SessionConfig cfg;cfg.botplay=true;GhxPagedSession failed(path("indexed.ghx"),cfg);
          bool refused=false;try{failed.updateStreaming(100,[](const GameEvent&){throw std::runtime_error("sink failed");});}catch(const std::runtime_error&){refused=true;}
          check(refused&&failed.failed()&&!failed.allResolved(),"stream visitor failure not fatal");}
+        // Admission count is uint64, not a local page/vector index.
+        check(ghxParseAdmissionLimit("4294967297")==4294967297ULL,"32-bit admission truncation");
+        check(ghxParseAdmissionLimit("10000000000")==10000000000ULL,"10B admission truncation");
+        check(ghxParseAdmissionLimit("18446744073709551615")==UINT64_MAX,"uint64 admission maximum");
+        for(auto bad:{"","0","-1","+1","1x","18446744073709551616"}){
+            bool rejected=false;try{(void)ghxParseAdmissionLimit(bad);}catch(const std::runtime_error&){rejected=true;}
+            check(rejected,"invalid admission accepted");
+        }
+        {Chart c;ghxCheckGraphicalClock(c,781250000.0); // 10B generator's final timestamp
+         bool rejected=false;try{ghxCheckGraphicalClock(c,1e15);}catch(const std::runtime_error&){rejected=true;}
+         check(rejected,"graphical step overflow accepted");
+         ghxCheckScriptIdentityRange(c,UINT64_MAX);}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());

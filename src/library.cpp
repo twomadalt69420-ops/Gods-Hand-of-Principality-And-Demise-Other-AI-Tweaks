@@ -206,7 +206,7 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
         if (pagedGhx && hasGhxExtension(p.chartPath)) {
             try {
                 if (mirror) throw std::runtime_error("Paged GHX: mirror is not supported");
-                p.paged=std::make_unique<GhxGameplaySource>(p.chartPath,diff,extraKeys);
+                p.paged=std::make_unique<GhxGameplaySource>(p.chartPath,diff,extraKeys,ghxDesktopAdmission());
                 if (!p.paged->chronological()) throw std::runtime_error("Paged GHX requires globally time-ordered records");
                 p.chart=p.paged->metadata();
                 ghxMinScrollMultiplier(p.chart);

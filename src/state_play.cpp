@@ -299,6 +299,7 @@ void PlayState::update(double dt) {
 #ifdef GH_ENABLE_GHX
     if(paged_) songMs_=std::max(songMs_,pagedClock_);
 #endif
+    if(pagedMode())ghxCheckGraphicalClock(chart_,songMs_);
     if (bgVideo_) bgVideo_->syncTo(std::max(0.0, songMs_ - songOff) / 1000.0);
     if (rendering_) {
         const int at = int(std::max(0.0, songMs_) / 1000.0), len = int(std::max(songEndMs(), chart_.lengthMs) / 1000.0);
@@ -618,6 +619,8 @@ void PlayState::setup() {
     // through unspawnNotes) stays when the song starts, as in Psych.
 #ifdef GH_ENABLE_GHX
     if(prep_.paged) {
+        ghxCheckScriptIdentityRange(chart_,prep_.paged->count());
+        ghxCheckGraphicalClock(chart_,chart_.lengthMs);
         cfg_.practice=true; // experimental; never submit a record
         cfg_.ezSpam=false;  // one press per note (except ordinary botplay)
         const double pxPerMs=0.45*scrollSpeed()/rate_;
@@ -625,6 +628,8 @@ void PlayState::setup() {
         if(!std::isfinite(reach)||reach<=0||reach>30000)
             throw std::runtime_error("Paged GHX: unsupported scroll speed (viewport exceeds 30 seconds)");
         GhxPagingConfig paging;
+        // Prepared source has already passed the explicit admission budget.
+        paging.sourceOptions.maxNotes=std::max(paging.sourceOptions.maxNotes,prep_.paged->count());
         paging.lookAheadMs=std::max(2000.0,reach+100);
         paging.retentionMs=std::max(500.0,reach*0.5+100);
         paged_=std::make_unique<GhxPagedSession>(std::move(prep_.paged),session_,cfg_,paging);
@@ -654,6 +659,7 @@ void PlayState::setup() {
     else
         for (const PcmPtr* t : {&prep_.voiceP, &prep_.voiceO})
             if (*t) audioLenMs_ = std::max(audioLenMs_, double((*t)->frames()) * 1000.0 / Mixer::kRate);
+    if(pagedMode())ghxCheckGraphicalClock(chart_,std::max(chart_.lengthMs,audioLenMs_+chart_.songOffsetMs));
     openBackgroundVideo();
     creating_ = true;  // onCreate / onCreatePost: no note has come yet
     psych_ = !entry_->builtin && (!pagedMode() || ghxNeedsPsych(chart_)) && setupPsych();

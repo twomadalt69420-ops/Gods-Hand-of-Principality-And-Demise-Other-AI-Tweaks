@@ -282,3 +282,13 @@ real large ordinals and raises its timeout to 350 minutes. Automatic push
 trigger is removed after launching the original 1B run, avoiding repeated
 expensive jobs. These larger selections are untested; no guarantee of CI
 runner disk capacity, execution time, or graphical admission is implied.
+
+Desktop admission is configurable via GHX_MAX_NOTES (positive uint64),
+for normal library gameplay and native editor; the prepared source's
+verified count is honored by PlayState, and editor GHX saves use its
+admission limit. Default remains 1B. Local active/page caps are unchanged.
+Legacy graphical int beat/step/section and duration-label boundaries are
+explicitly checked, rather than allowing overflowing conversions. Native
+note IDs are uint64; opted-in Lua numeric callbacks refuse counts whose
+last ordinal exceeds 2^53. These checks do not raise the graphical time
+range itself and do not imply support for all uint64-sized archives.

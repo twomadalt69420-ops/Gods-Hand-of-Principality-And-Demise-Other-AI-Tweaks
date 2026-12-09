@@ -1,5 +1,8 @@
 #pragma once
 #include <cstddef>
+#include <charconv>
+#include <cstdlib>
+#include <stdexcept>
 #include <cstdint>
 #include <memory>
 #include <functional>
@@ -18,6 +21,20 @@ struct GhxPageOptions {
     // Separate memory budget for gameplay page fingerprints. Zero forces disk.
     size_t gameplayIndexBytes=32u<<20;
 };
+// Desktop opt-in only. CLI tools continue to use explicit flags and the
+// ordinary default. Reject malformed or zero limits, never silently wrap.
+inline uint64_t ghxParseAdmissionLimit(std::string_view text){
+    uint64_t value=0;
+    const auto r=std::from_chars(text.data(),text.data()+text.size(),value);
+    if(text.empty()||r.ec!=std::errc{}||r.ptr!=text.data()+text.size()||!value)
+        throw std::runtime_error("invalid GHX_MAX_NOTES (expected positive uint64)");
+    return value;
+}
+inline GhxPageOptions ghxDesktopAdmission(){
+    GhxPageOptions o;
+    if(const char* limit=std::getenv("GHX_MAX_NOTES"))o.maxNotes=ghxParseAdmissionLimit(limit);
+    return o;
+}
 struct GhxPageRecord {
     size_t block=0;
     uint64_t row=0;

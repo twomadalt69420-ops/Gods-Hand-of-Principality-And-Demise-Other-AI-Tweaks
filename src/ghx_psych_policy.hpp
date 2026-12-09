@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 namespace gh {
@@ -44,6 +45,22 @@ inline double ghxMinScrollMultiplier(const Chart& c) {
         }
     }
     return minSpeed;
+}
+// Lua's number-based callback API cannot distinguish consecutive ordinals
+// beyond 2^53. Native GHX identities remain uint64_t.
+inline void ghxCheckScriptIdentityRange(const Chart& c,uint64_t count){
+    if(ghxScriptOptIn(c)&&count>(uint64_t(1)<<53)+1)
+        throw std::runtime_error("Paged GHX: physical IDs exceed exact Lua numeric range");
+}
+// Legacy beat/step callbacks and render labels still use signed int.
+// Reserve headroom for countdown, catch-up loops and end-of-song margins.
+inline void ghxCheckGraphicalClock(const Chart& c,double ms){
+    constexpr double limit=double(std::numeric_limits<int>::max())-1024;
+    const double step=c.beatAt(ms)*4.0;
+    if(!std::isfinite(ms)||std::abs(ms/1000.0)>limit||
+       !std::isfinite(step)||std::abs(step)>limit||
+       c.sections.size()>size_t(std::numeric_limits<int>::max()))
+        throw std::runtime_error("Paged GHX: chart exceeds legacy graphical clock/section range");
 }
 inline bool ghxNeedsPsych(const Chart& c) {
     return ghxScriptOptIn(c)||std::any_of(c.events.begin(),c.events.end(),

@@ -317,6 +317,7 @@ struct GhxEditor::Impl {
 GhxEditor::GhxEditor(const fs::path& p,GhxEditOptions o):impl_(std::make_unique<Impl>(p,o)){}
 GhxEditor::~GhxEditor()=default;
 uint64_t GhxEditor::count()const{return impl_->reader.declared_notes();}
+uint64_t GhxEditor::admissionLimit()const{return impl_->opts.reader.maxNotes;}
 size_t GhxEditor::sourcePageRows()const{return impl_->reader.directory_page_rows();}
 double GhxEditor::audioOffsetMs()const{
     json::Document doc;require(doc.parse(impl_->currentChart()),"invalid chart metadata");

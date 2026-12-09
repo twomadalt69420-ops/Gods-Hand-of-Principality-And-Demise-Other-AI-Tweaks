@@ -285,7 +285,7 @@ class GhxEditorState final:public State {
         saving_=std::async(std::launch::async,[e=std::move(editor_),dest,absolute=absolute_]() mutable {
             std::string msg;
             try {
-                ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+                ghx::WriterOptions options;options.max_notes=e->admissionLimit();options.workers=2;
                 options.page_rows=e->sourcePageRows();
                 if(absolute)options.profile=ghx::CompressionProfile::absolute;
                 auto r=dest.extension()==".json"?e->exportJson(dest):e->save(dest,options,!absolute);
@@ -300,7 +300,7 @@ public:
     ~GhxEditorState()override{if(audioOwned_)app().mixer.stop();}
     void enter()override{
         app().stopMenuMusic();app().mixer.stop();audioOwned_=true;
-        loading_=std::async(std::launch::async,[p=source_]{return std::make_unique<GhxEditor>(p);});
+        loading_=std::async(std::launch::async,[p=source_]{GhxEditOptions o;o.reader=ghxDesktopAdmission();return std::make_unique<GhxEditor>(p,o);});
         audioJob_=std::async(std::launch::async,[song=song_]{return app().library.reloadAudio(song);});
     }
     bool wantsMenuMusic()const override{return false;}
