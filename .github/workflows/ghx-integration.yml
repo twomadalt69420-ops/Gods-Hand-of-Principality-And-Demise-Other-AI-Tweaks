@@ -7,6 +7,7 @@ on:
       - 'tests/ghx*'
       - 'tools/ghx_pages_main.cpp'
       - 'tools/ghx_paged_play_main.cpp'
+      - 'tools/ghx_graphical_main.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/ghx-integration.yml'
   workflow_dispatch:
@@ -46,7 +47,7 @@ jobs:
         shell: pwsh
         run: |
           cmake -S . -B build/ghx -A x64 -DGH_ENABLE_GHX=ON -DGH_BUILD_TESTS=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
-      - run: cmake --build build/ghx --config Release --target ghx_integration_test ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test godshand --parallel 2
+      - run: cmake --build build/ghx --config Release --target ghx_integration_test ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test ghx-graphical-play godshand --parallel 2
       - run: python tests/ghx_fixtures.py build/ghx/fixtures
       - run: build/ghx/Release/ghx_integration_test.exe build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: build/ghx/Release/ghx_page_test.exe build/ghx/fixtures/indexed.ghx
@@ -57,7 +58,21 @@ jobs:
       - run: cmake --install build/ghx --config Release --prefix dist/GodsHand-GHX --component game
       - run: Copy-Item build/ghx/Release/ghx-pages.exe dist/GodsHand-GHX/
       - run: Copy-Item build/ghx/Release/ghx-paged-play.exe dist/GodsHand-GHX/
+      - run: Copy-Item build/ghx/Release/ghx-graphical-play.exe dist/GodsHand-GHX/
       - uses: actions/upload-artifact@v4
         with:
           name: GodsHand-GHX-windows-x64-experimental
           path: dist/GodsHand-GHX
+
+  graphical-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx-graphical-play --parallel 2
+      - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
+      - run: |
+          xvfb-run -a build/ghx/ghx-graphical-play build/ghx/fixtures/indexed.ghx --smoke > build/ghx/graphical.log
+          cat build/ghx/graphical.log
+          python3 -c "import json; d=json.loads(open('build/ghx/graphical.log').read().splitlines()[-1]); assert d['complete'] and d['loaded_notes']==5 and d['score']=='1400' and d['visible_submissions']>0"

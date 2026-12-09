@@ -1,4 +1,5 @@
 #include "ghx_paged_session.hpp"
+#include "ghx_view.hpp"
 #include "chart_stream.hpp"
 #include <cmath>
 #include <filesystem>
@@ -66,9 +67,15 @@ int main(int argc,char** argv) {
          Note n;n.side=1;n.time=100;n.length=300;
          uint64_t id=(uint64_t(1)<<40)+17;
          s.appendPaged(n,id);n.time=200;n.length=0;s.appendPaged(n,id+1);s.finishPagedInput();
+         auto view=ghxVisibleNotes(s,90,250,1,[&](const GhxVisibleNote& v){check(v.id==id,"view ID truncated");});
+         check(view.visible==2&&view.submitted==1,"view budget changes visibility count");
          s.update(100);check(s.events.size()==1&&s.events[0].id==id,"64-bit hit ID truncated");
          s.events.clear();s.update(200);check(s.events.size()==1&&s.events[0].id==id+1,"64-bit second ID truncated");
          s.events.clear();s.compactPaged(250);check(s.pagedResidentNotes()==1,"64-bit sustain lost");
+         auto hold=ghxVisibleNotes(s,250,350,10,[&](const GhxVisibleNote& v){
+             check(v.id==id&&v.sustain&&!v.head&&v.fromMs==250&&v.toMs==350,"clipped active sustain");
+         });
+         check(hold.visible==1&&hold.submitted==1,"active sustain not rendered");
          s.update(400);check(s.events.size()==1&&s.events[0].id==id,"64-bit hold ID truncated");
          check(s.allResolved()&&s.judged()==Count(2),"64-bit judgement mismatch");}
         std::cout<<"Incremental gameplay equivalence and 64-bit event IDs passed\n";return 0;
