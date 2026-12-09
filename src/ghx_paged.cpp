@@ -19,9 +19,9 @@ namespace {
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 // Local, immutable after seal. Compact POD indices avoid retaining strings
 // for every section. Original extras remain in authenticated archive pages;
-// this adapter is restricted to native gameplay, not the Psych editor/API.
+// Only interpreted runtime fields are retained here, not arbitrary extras.
 class DiskSectionTimeline final : public ChartSectionTimeline {
-    struct Row {double time,beats,bpm;bool must,gf,alt;};
+    struct Row {double time,beats,bpm;bool must,gf,alt,crossFade;};
     GhxPageIndex<Row> sections_{0};
     GhxPageIndex<TempoPoint> tempo_{0};
     TempoPoint last_{};
@@ -31,14 +31,14 @@ class DiskSectionTimeline final : public ChartSectionTimeline {
     mutable Row row_{};
 public:
     explicit DiskSectionTimeline(double bpm):last_{0,bpm,0}{tempo_.append(last_);}
-    void append(const SectionInfo& s,bool tempoChanged){
+    void append(const SectionInfo& s,bool tempoChanged,bool crossFade){
         require(!sealed_,"sealed GHX section timeline");
         if(tempoChanged){
             TempoPoint next{s.timeMs,s.bpm,last_.beat+(s.timeMs-last_.timeMs)*last_.bpm/60000.0};
             require(std::isfinite(next.beat)&&next.beat>=last_.beat,"GHX tempo clock overflow");
             tempo_.append(next);last_=next;
         }
-        sections_.append({s.timeMs,s.beats,s.bpm,s.mustHit,s.gf,s.alt});
+        sections_.append({s.timeMs,s.beats,s.bpm,s.mustHit,s.gf,s.alt,crossFade});
     }
     void seal(){if(!sealed_){sections_.seal();tempo_.seal();sealed_=true;}}
     size_t size()const noexcept override{return sections_.size();}
@@ -46,6 +46,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if(cached_!=i){row_=sections_.at(i);cached_=i;}
         return {row_.time,row_.must,row_.gf,row_.alt,row_.beats,row_.bpm,{}};
+    }
+    bool crossFade(size_t i)const override{
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(cached_!=i){row_=sections_.at(i);cached_=i;}
+        return row_.crossFade;
     }
     int at(double ms)const override{
         std::lock_guard<std::mutex> lock(mutex_);
@@ -198,15 +203,12 @@ struct GhxGameplaySource::Impl {
                 const auto& sec=doc.at(array,i);
                 require(sec.type==json::Type::Object&&(diskTimeline?diskTimeline->size():sectionMeta.sections.size())<expectedSections,"invalid GHX section");
                 if(diskTimeline){
-                    // CrossFade section behavior is not implemented in the
-                    // native disk adapter. Refuse even a non-boolean flag.
-                    require(!doc.get(sec,"crossFade"),"GHX disk sections do not support crossFade metadata");
                     sectionMeta.sections.clear();sectionMeta.tempo.clear();sectionMeta.focus.clear();
                 }
                 appendPsychSectionMetadata(doc,sec,sectionMeta,secStart,curBpm);
                 const auto& s=sectionMeta.sections.back();
                 require(std::isfinite(secStart)&&std::isfinite(s.timeMs)&&std::isfinite(s.bpm),"GHX section clock overflow");
-                if(diskTimeline){diskTimeline->append(s,!sectionMeta.tempo.empty());continue;}
+                if(diskTimeline){diskTimeline->append(s,!sectionMeta.tempo.empty(),json::Document::boolean(doc.get(sec,"crossFade"),false));continue;}
                 constexpr size_t fixed=sizeof(SectionInfo)+sizeof(TempoPoint)+sizeof(FocusPoint);
                 require(fixed<=opts.sectionMetadataBytes-sectionCharge&&s.extras.size()<=opts.sectionMetadataBytes-sectionCharge-fixed,"GHX resident section metadata budget exceeded");
                 sectionCharge+=fixed+s.extras.size();
@@ -222,7 +224,6 @@ struct GhxGameplaySource::Impl {
         if(diskTimeline){
             diskTimeline->seal();
             require(chart.sections.empty()&&diskTimeline->size()==expectedSections,"GHX section count mismatch");
-            require(!ghxNeedsPsych(chart),"GHX disk sections require native gameplay without Psych scripts/events");
             chart.sectionTimeline=diskTimeline;
             std::vector<TempoPoint>().swap(chart.tempo);
             std::vector<FocusPoint>().swap(chart.focus);

@@ -424,3 +424,12 @@ at exact boundaries and nearby times, including inverse beat conversion.
 It is a sampled timing comparison, not exhaustive verification of every
 possible query. Integration CI also runs a 10k-section smoke test and
 normal graphical autoplay with the disk timeline enabled.
+
+Disk timeline Psych integration: adapted section initialization, callbacks,
+camera movement and alternate-animation lookup to the common accessors.
+CrossFade is a per-row interpreted boolean, read on demand rather than a
+resident dense bitmap. The prior blanket refusal of Psych-triggering
+internal/external events is removed; the existing GHX script opt-in and
+event whitelist still apply. The paged GF-majority behavior is unchanged
+(no full resident note scan). Arbitrary extras remain in archive pages;
+this runtime timeline exposes only fields interpreted by gameplay.

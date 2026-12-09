@@ -72,6 +72,7 @@ public:
     virtual ~ChartSectionTimeline()=default;
     virtual size_t size() const noexcept=0;
     virtual SectionInfo section(size_t index) const=0;
+    virtual bool crossFade(size_t index) const=0;
     virtual int at(double ms) const=0;
     virtual TempoPoint tempoAt(double ms) const=0;
     virtual TempoPoint tempoAtBeat(double beat) const=0;

@@ -549,7 +549,8 @@ void PlayState::setup() {
     // JS Engine's CrossFade (issue #74): the sections with crossFade on, and
     // the Cross Fade note types.
     crossFadeSections_.clear();
-    for (size_t i = 0; i < chart_.sections.size(); ++i)
+    // Disk timelines retain the interpreted flag; no dense bitmap needed.
+    if (!chart_.sectionTimeline) for (size_t i = 0; i < chart_.sections.size(); ++i)
         if (chart_.sections[i].extras.find("crossFade") != std::string::npos &&
             edtools::sectionFlag(chart_.sections[i].extras, "crossFade")) {
             crossFadeSections_.resize(chart_.sections.size(), 0);
@@ -1294,8 +1295,12 @@ void PlayState::syncScriptBpm() {
 void PlayState::onSection(int64_t s) {
     if (s == lastSection_) return;
     lastSection_ = s;
-    const SectionInfo* info =
-        s >= 0 && uint64_t(s) < chart_.sections.size() ? &chart_.sections[size_t(s)] : nullptr;
+    SectionInfo value;
+    const SectionInfo* info=nullptr;
+    if(s>=0&&uint64_t(s)<chart_.sectionCount()){
+        if(chart_.sectionTimeline){value=chart_.sectionInfo(size_t(s));info=&value;}
+        else info=&chart_.sections[size_t(s)];
+    }
     // Psych sectionHit: the camera goes to the section's singer unless a
     // script or "Camera Follow Pos" holds it.
     if (psych_ && info && !scene_->camForced) moveCameraSection(static_cast<int>(s));

@@ -169,7 +169,7 @@ int main(int argc,char** argv) {
          check(refused,"corrupt unused page admitted to gameplay");}
         // Native disk indices match resident timing and note mapping; chart
         // copies retain the same immutable index, including checkpoint use.
-        for(auto name:{"mapping-native-rev6.ghx","mapping-asymmetric-rev6.ghx","rev7.ghx"}){
+        for(auto name:{"mapping-native-rev6.ghx","mapping-asymmetric-rev6.ghx","mapping-rich-rev6.ghx","rev7.ghx"}){
             GhxPageOptions disk;disk.diskSectionTimeline=true;disk.sectionMetadataBytes=1;
             GhxGameplaySource resident(path(name),"Normal",true,{},2),paged(path(name),"Normal",true,disk,2);
             const auto& a=resident.metadata();Chart b=paged.metadata();
@@ -191,7 +191,7 @@ int main(int argc,char** argv) {
             Chart copy=b;copy.mirror();check(copy.focusAt(0)==(b.focusAt(0)^1),"disk mirror copy");
         }
         {GhxPageOptions disk;disk.diskSectionTimeline=true;
-         for(auto name:{"mapping-rich-rev6.ghx","rev7-corrupt-unused.ghx","indexed.ghx"}){
+         for(auto name:{"rev7-corrupt-unused.ghx","indexed.ghx"}){
             bool rejected=false;try{GhxGameplaySource unsupported(path(name),"Normal",true,disk);}catch(const std::runtime_error&){rejected=true;}
             check(rejected,"unsupported disk section source");
          }}

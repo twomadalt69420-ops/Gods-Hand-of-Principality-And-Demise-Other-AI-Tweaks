@@ -307,7 +307,12 @@ void PlayState::setScriptGlobals() {
     set("ratingName", std::string("?"));
     set("ratingFC", std::string());
     set("inGameOver", false);
-    const SectionInfo* sec0 = chart_.sections.empty() ? nullptr : &chart_.sections[0];
+    SectionInfo first;
+    const SectionInfo* sec0=nullptr;
+    if(chart_.hasSections()){
+        if(chart_.sectionTimeline){first=chart_.sectionInfo(0);sec0=&first;}
+        else sec0=&chart_.sections[0];
+    }
     set("mustHitSection", sec0 ? sec0->mustHit : chart_.focusAt(0) == 1);
     set("altAnim", sec0 && sec0->alt);
     set("gfSection", sec0 && sec0->gf);
@@ -721,7 +726,7 @@ bool PlayState::setupPsych() {
         sc.camGame.scrollX = gx - gfx::W * 0.5f;
         sc.camGame.scrollY = gy - gfx::H * 0.5f;
         moveCameraSection(0);
-        if (!chart_.sections.empty()) lastSection_ = 0;  // Psych calls sectionHit from section 1 on
+        if (chart_.hasSections()) lastSection_ = 0;  // Psych calls sectionHit from section 1 on
     }
     scripts_->call("onCreatePost");
     scripts_->dispatchCompletions();
@@ -936,7 +941,10 @@ void PlayState::crossFadeHit(uint16_t noteType, uint8_t flags, bool opponent) {
     if (s.crossFadeMode == kCrossFadeOff || greenScreen_) return;
     const bool typeBf = noteType && int(noteType) == crossFadeTypes_[0], typeGf = noteType && int(noteType) == crossFadeTypes_[1];
     bool section = false;
-    if (!crossFadeSections_.empty()) {
+    if(chart_.sectionTimeline){
+        const int sec=chart_.sectionAt(std::max(0.0,songMs_));
+        section=sec>=0&&chart_.sectionTimeline->crossFade(size_t(sec));
+    }else if (!crossFadeSections_.empty()) {
         const int sec = chart_.sectionAt(std::max(0.0, songMs_));
         section = sec >= 0 && size_t(sec) < crossFadeSections_.size() && crossFadeSections_[size_t(sec)];
     }
@@ -963,7 +971,7 @@ void PlayState::crossFadeHit(uint16_t noteType, uint8_t flags, bool opponent) {
         uint32_t tint = tintOf(*c);
         if (c->name == "parents-christmas") {
             const int sec = chart_.sectionAt(std::max(0.0, songMs_));
-            tint = sec >= 0 && size_t(sec) < chart_.sections.size() && chart_.sections[size_t(sec)].alt ? 0x882952 : 0x6a3381;
+            tint = sec >= 0 && size_t(sec) < chart_.sectionCount() && chart_.sectionInfo(size_t(sec)).alt ? 0x882952 : 0x6a3381;
         }
         const int limit = group == scene::kGhostCrossBf ? s.crossFadeLimitBf : s.crossFadeLimitOpp;
         sc.crossFade(*c, group, limit, s.crossFadeMode, isDad, tint);
@@ -1092,12 +1100,12 @@ void PlayState::focusWho(int who) {
 }
 
 void PlayState::moveCameraSection(int sec) {
-    if (chart_.sections.empty()) {
+    if (!chart_.hasSections()) {
         psychFocus(chart_.focusAt(songMs_));
         return;
     }
-    const size_t i = size_t(clampv(sec, 0, int(chart_.sections.size()) - 1));
-    const SectionInfo& s = chart_.sections[i];
+    const size_t i = size_t(clampv(sec, 0, int(chart_.sectionCount()) - 1));
+    const SectionInfo s = chart_.sectionInfo(i);
     // The camera follows who sings: a gfSection, or a section whose notes on
     // its side are mostly "GF Sing" notes (Aguacate: GF sings on the player's
     // side while the section stays mustHit).
@@ -2913,7 +2921,7 @@ void PlayState::loopSong(double ms) {
                        chart_.events.begin());
     lastBeat_ = clockIndex(chart_.beatAt(ms)) - 1;
     lastStep_ = clockIndex(chart_.beatAt(ms) * 4.0) - 1;
-    if (!chart_.sections.empty()) lastSection_ = std::max(0, chart_.sectionAt(ms) - 1);
+    if (chart_.hasSections()) lastSection_ = std::max(0, chart_.sectionAt(ms) - 1);
     if (phase_ == Phase::Ending) phase_ = Phase::Playing;
     finished_ = endRequested_ = false;
 }
