@@ -6,6 +6,7 @@ on:
       - 'third_party/ghx/**'
       - 'tests/ghx*'
       - 'tools/ghx_pages_main.cpp'
+      - 'tools/ghx_paged_play_main.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/ghx-integration.yml'
   workflow_dispatch:
@@ -18,10 +19,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx_integration_test ghx_page_test ghx-pages gh_tests --parallel 2
+      - run: cmake --build build/ghx --target ghx_integration_test ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test gh_tests --parallel 2
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
       - run: build/ghx/ghx_integration_test build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: build/ghx/ghx_page_test build/ghx/fixtures/indexed.ghx
+      - run: python3 tests/ghx_paged_gameplay_fixtures.py build/ghx/fixtures
+      - run: build/ghx/ghx_paged_gameplay_test build/ghx/fixtures
+      - run: build/ghx/ghx-paged-play build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
       - name: Paged query benchmark (100000 explicit records)
         run: |
           build/ghx/ghx-pages build/ghx/fixtures/large.ghx 1000 1001 --page-records 511 > build/ghx/pages.json
@@ -42,13 +46,17 @@ jobs:
         shell: pwsh
         run: |
           cmake -S . -B build/ghx -A x64 -DGH_ENABLE_GHX=ON -DGH_BUILD_TESTS=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
-      - run: cmake --build build/ghx --config Release --target ghx_integration_test ghx_page_test ghx-pages godshand --parallel 2
+      - run: cmake --build build/ghx --config Release --target ghx_integration_test ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test godshand --parallel 2
       - run: python tests/ghx_fixtures.py build/ghx/fixtures
       - run: build/ghx/Release/ghx_integration_test.exe build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: build/ghx/Release/ghx_page_test.exe build/ghx/fixtures/indexed.ghx
+      - run: python tests/ghx_paged_gameplay_fixtures.py build/ghx/fixtures
+      - run: build/ghx/Release/ghx_paged_gameplay_test.exe build/ghx/fixtures
+      - run: build/ghx/Release/ghx-paged-play.exe build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
       - run: build/ghx/Release/ghx-pages.exe build/ghx/fixtures/large.ghx 1000 1001 --page-records 511
       - run: cmake --install build/ghx --config Release --prefix dist/GodsHand-GHX --component game
       - run: Copy-Item build/ghx/Release/ghx-pages.exe dist/GodsHand-GHX/
+      - run: Copy-Item build/ghx/Release/ghx-paged-play.exe dist/GodsHand-GHX/
       - uses: actions/upload-artifact@v4
         with:
           name: GodsHand-GHX-windows-x64-experimental

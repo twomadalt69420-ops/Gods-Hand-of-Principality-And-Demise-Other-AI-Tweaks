@@ -1,0 +1,28 @@
+#pragma once
+#include "chart.hpp"
+#include "ghx_pages.hpp"
+#include <memory>
+#include <vector>
+namespace gh {
+struct GhxPageNote {uint64_t id; Note note;};
+class GhxGameplaySource {
+public:
+    GhxGameplaySource(const std::string& path,const std::string& difficulty="Normal",
+                      bool extraKeys=true,GhxPageOptions opts={},size_t rows=8192);
+    ~GhxGameplaySource();
+    GhxGameplaySource(const GhxGameplaySource&)=delete;
+    GhxGameplaySource& operator=(const GhxGameplaySource&)=delete;
+    const Chart& metadata() const;
+    uint64_t count() const;
+    bool chronological() const;
+    Count normalPlayerNotes() const;
+    Count normalOpponentNotes() const;
+    const std::vector<GhxPageNote>& next();
+    bool done() const;
+    size_t cachedNotes() const;
+    GhxPageStats stats() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}

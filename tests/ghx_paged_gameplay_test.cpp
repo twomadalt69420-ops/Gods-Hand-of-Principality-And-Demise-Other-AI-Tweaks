@@ -1,0 +1,65 @@
+#include "ghx_paged_session.hpp"
+#include "chart_stream.hpp"
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+using namespace gh;
+static void check(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
+static void same(const Session& a,const Session& b) {
+    check(a.score==b.score && a.combo==b.combo && a.maxCombo==b.maxCombo &&
+          a.counts==b.counts && a.misses==b.misses && a.opponentHits==b.opponentHits &&
+          a.totalPlayerNotes==b.totalPlayerNotes && a.totalOpponentNotes==b.totalOpponentNotes &&
+          std::abs(a.health-b.health)<1e-10 && a.dead==b.dead,"judgement mismatch");
+    check(a.events.size()==b.events.size(),"event count mismatch");
+    for(size_t i=0;i<a.events.size();++i) {
+        const auto& x=a.events[i];const auto& y=b.events[i];
+        check(x.type==y.type&&x.lane==y.lane&&x.rating==y.rating&&x.time==y.time&&
+              x.errMs==y.errMs&&x.length==y.length&&x.flags==y.flags&&x.noteType==y.noteType&&
+              x.stack==y.stack,"event mismatch");
+    }
+}
+static void run(const std::string& path,bool manual,bool large=false) {
+    Chart chart;std::string err;
+    if(!loadChartFile(path,"Normal",chart,err))throw std::runtime_error(err);
+    SessionConfig cfg;cfg.practice=true;cfg.botplay=!manual;
+    Session full;full.init(chart,cfg);
+    GhxPagingConfig p;p.lookAheadMs=manual?0:1000;p.retentionMs=100;p.compactIntervalMs=50;
+    p.maxPageNotes=manual?1:127;p.maxActiveNotes=large?4096:32;
+    GhxPagedSession page(path,cfg,p);
+    for(double t=-1000;t<=chart.lengthMs+1000;t+=5) {
+        if(manual) {
+            if(t==100){full.press(0,t);page.press(0,t);full.press(0,t);page.press(0,t);}
+            if(t==105){full.release(0,t);page.release(0,t);}
+            if(t==200){full.press(1,t);page.press(1,t);}
+            if(t==230){full.release(1,t);page.release(1,t);}
+            if(t==350){full.press(2,t);page.press(2,t);}
+            if(t==355){full.release(2,t);page.release(2,t);}
+        }
+        full.update(t);page.update(t);same(full,page.session());full.events.clear();page.clearEvents();
+    }
+    check(full.allResolved()&&page.allResolved(),"incomplete gameplay");
+    check(page.loadedNotes()==chart.rawNoteCount.sat64(),"missing physical record");
+    if(large)check(page.peakActiveNotes()<chart.notes.size()/2,"compaction not exercised");
+    if(manual)check(page.session().misses.isZero(),"manual notes missed");
+    std::cout<<"equivalent records="<<page.loadedNotes()<<" peak_active="<<page.peakActiveNotes()
+             <<" score="<<page.session().score.str()<<'\n';
+}
+int main(int argc,char** argv) {
+    try {
+        check(argc==2,"expected fixture directory");
+        auto dir=std::filesystem::path(argv[1]);auto path=[&](const char* n){return(dir/n).string();};
+        run(path("plain.ghx"),false);run(path("indexed.ghx"),false);run(path("empty.ghx"),false);
+        run(path("gameplay.ghx"),false,true);run(path("indexed.ghx"),true);
+        for(const char* name:{"dense.ghx","corrupt.ghx","wrong-index.ghx","unsupported.ghx"}) {
+            bool refused=false;try{GhxPagedSession bad(path(name));}catch(const std::runtime_error&){refused=true;}
+            check(refused,"invalid or unsorted chart accepted");
+        }
+        {GhxPagingConfig p;p.maxActiveNotes=1;p.maxPageNotes=2;GhxPagedSession s(path("indexed.ghx"),{},p);
+         bool refused=false;try{s.update(0);}catch(const std::runtime_error&){refused=true;}
+         check(refused&&s.failed()&&!s.allResolved(),"budget failure not fatal");}
+        {GhxPagedSession s(path("indexed.ghx"));s.update(0);bool refused=false;
+         try{s.update(-1);}catch(const std::runtime_error&){refused=true;}check(refused&&s.failed(),"backwards time");}
+        std::cout<<"Incremental gameplay equivalence passed\n";return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

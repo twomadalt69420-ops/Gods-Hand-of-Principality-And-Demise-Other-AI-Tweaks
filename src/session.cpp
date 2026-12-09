@@ -18,6 +18,7 @@ static const RatingInfo kRatings[kRatingCount] = {
 const RatingInfo& ratingInfo(Rating r) { return kRatings[r < kRatingCount ? r : kSinful]; }
 
 void Session::init(const Chart& chart, const SessionConfig& cfg) {
+    paged_=false;pagedInputComplete_=true;pagedResident_=0;
     cfg_ = cfg;
     if (!(cfg_.rate > 0)) cfg_.rate = 1.0;
     for (double& w : cfg_.windows)
@@ -353,6 +354,7 @@ void Session::update(double songMs) {
 }
 
 void Session::rewindTo(double songMs) {
+    if(paged_)throw std::runtime_error("paged GHX rewind requires a new session");
     for (int s = 0; s < 2; ++s)
         for (int l = 0; l < keys_; ++l) {
             std::vector<LaneNote>& v = lanes_[s][l];
@@ -367,6 +369,7 @@ void Session::rewindTo(double songMs) {
 }
 
 void Session::skipTo(double songMs) {
+    if(paged_)throw std::runtime_error("paged GHX skip is not supported");
     for (int s = 0; s < 2; ++s)
         for (int l = 0; l < keys_; ++l) {
             std::vector<LaneNote>& v = lanes_[s][l];
@@ -420,6 +423,7 @@ std::string Session::clearLabel() const {
 }
 
 bool Session::allResolved() const {
+    if(paged_ && !pagedInputComplete_)return false;
     if (!bgHolds_.empty()) return false;
     for (int s = 0; s < 2; ++s)
         for (int l = 0; l < keys_; ++l) {

@@ -10,6 +10,7 @@
 #include <bitset>
 #include <cstdint>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 #include "chart.hpp"
@@ -86,6 +87,11 @@ struct SessionConfig {
 class Session {
 public:
     void init(const Chart& chart, const SessionConfig& cfg);
+    void initPaged(const Chart& metadata,const SessionConfig& cfg,const Count& player,const Count& opponent);
+    void appendPaged(const Note& note,uint64_t physicalId);
+    void finishPagedInput();
+    void compactPaged(double cutoff);
+    size_t pagedResidentNotes() const { return pagedResident_; }
     void press(int lane, double songMs);
     void release(int lane, double songMs);
     void update(double songMs);
@@ -106,7 +112,7 @@ public:
     // Lanes the bot plays for the player (JS Engine bot energy), one bit per lane.
     void setAutoLanes(const LaneMask& mask) { autoLanes_ = mask; }
     // Each player/opponent hit counts this many notes (JS Engine "Change Note Multiplier").
-    void setNoteMultiplier(int side, long long m) { mult_[side & 1] = std::max(1LL, m); }
+    void setNoteMultiplier(int side, long long m) { if(paged_ && m!=1) throw std::runtime_error("multipliers forbidden in paged GHX"); mult_[side & 1] = std::max(1LL, m); }
     long long noteMultiplier(int side) const { return mult_[side & 1]; }
     void setPractice(bool b) { cfg_.practice = b; }
     // The opponent's drain, when its character changes (Change Character).
@@ -168,6 +174,8 @@ private:
     };
     std::vector<BgHold> bgHolds_;
 
+    bool paged_=false, pagedInputComplete_=true;
+    size_t pagedResident_=0;
     SessionConfig cfg_;
     int keys_ = 4;
     std::vector<LaneNote> lanes_[2][kMaxKeys];
