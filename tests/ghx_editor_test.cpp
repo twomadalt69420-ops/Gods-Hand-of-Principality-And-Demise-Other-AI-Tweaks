@@ -68,6 +68,65 @@ int main(int argc,char** argv){
                 if(indexed){ghx::TemporalReader temporal(path);check(temporal.fully_verified()&&temporal.query("-1","1")==112,"window cache indexed count");}
             }
         }
+        // Exact decoded window cache: every physical checksum remains mandatory.
+        for(unsigned layout:{0u,1u,2u,3u}){
+            ghx::WriterOptions o;o.indexed=true;o.block_size=240;o.profile=ghx::CompressionProfile::balanced;
+            if(layout){o.page_rows=2;o.compact_blocks=true;}
+            if(layout>=2){o.section_rows=1;o.directory_groups=16;}
+            if(layout==3){ghx::ModelBank bank{};for(auto& row:bank)row.fill(16);o.models=std::make_shared<const ghx::ModelBank>(bank);}
+            auto path=dir/"decoded-window.ghx";
+            {
+                std::ofstream out(path,std::ios::binary);ghx::Writer writer(out,o);
+                if(o.section_rows){writer.append_section(0,"{\"sectionNotes\":[]}");writer.append_section(1,"{\"sectionNotes\":[]}");}
+                for(unsigned i=0;i<112;++i)writer.append(i<64?0:1,i<80?"[0,1,0]":"[0,2,0]");
+                writer.finish(o.section_rows?"{\"song\":{\"notes\":[]}}":"{\"song\":{\"notes\":[{\"sectionNotes\":[]},{\"sectionNotes\":[]}]}}");
+            }
+            for(bool enabled:{false,true}){
+                ghx::Reader rd(path,enabled);uint64_t seen=0;
+                check(rd.visit_all([&](const ghx::NoteRecord& r){
+                    check(r.section==(seen<64?0:1)&&r.json==(seen<80?"[0,1,0]":"[0,2,0]"),"decoded cache record mismatch");++seen;
+                })==112&&seen==112,"decoded cache count");
+                auto stats=rd.decoded_window_stats();
+                check(stats.hits==(enabled?4:0)&&stats.misses==(enabled?3:7),"decoded cache exact key");
+                check(rd.read_verified_block(0).raw_records()==rd.read_verified_raw_block(1),"decoded snapshot equivalence");
+                ghx::StreamingOptions opts;opts.reuse_decoded_blocks=enabled;
+                ghx::TemporalReader temporal(path,opts);
+                check(temporal.fully_verified()&&temporal.notes()==112&&temporal.query("-1","1")==112,"decoded temporal cache");
+            }
+            ghx::Reader reentrant(path);
+            uint64_t seen=0;
+            check(reentrant.visit_block(0,[&](const ghx::NoteRecord& n){
+                if(!seen)check(reentrant.visit_block(6)==16,"nested decode count");
+                check(n.section==0&&n.json=="[0,1,0]","callback lifetime");++seen;
+            })==16&&seen==16,"outer decode count");
+            // Corrupt only the checksum in the second identical frame.
+            // In compact layouts: codec, row varint, 240-byte raw varint.
+            auto bad=dir/"decoded-window-corrupt.ghx";fs::copy_file(path,bad,fs::copy_options::overwrite_existing);
+            uint64_t second=0;
+            if(!layout){
+                std::ifstream in(path,std::ios::binary);in.seekg(24);
+                unsigned size=0;for(unsigned i=0;i<4;++i)size|=unsigned(static_cast<unsigned char>(in.get()))<<(8*i);
+                second=8+52+size;
+            }else{
+                // Read the first page's canonical offset list via the
+                // verified first block's exact compressed extent.
+                auto first=reentrant.read_verified_block(0);
+                // Compact block header is 4 bytes + checksum, then payload.
+                // Find the second physical frame using the first two identical
+                // framed bytes; the unique matching prefix begins at byte 8.
+                std::ifstream in(path,std::ios::binary);
+                std::string bytes((std::istreambuf_iterator<char>(in)),{});
+                second=bytes.find(bytes.substr(8,36),44);
+                check(second!=std::string::npos,"second repeated frame offset");
+            }
+            {
+                std::fstream f(bad,std::ios::in|std::ios::out|std::ios::binary);
+                auto offset=second+(layout?4:20);f.seekg(static_cast<std::streamoff>(offset));int ch=f.get();
+                check(ch!=EOF,"bad frame checksum position");f.seekp(static_cast<std::streamoff>(offset));f.put(char(ch^1));
+            }
+            ghx::Reader corrupted(bad);check(corrupted.visit_block(0)==16,"valid first repeated frame");
+            rejects([&]{corrupted.visit_block(1);});rejects([&]{corrupted.visit_all();});
+        }
         // Cache materialization uses the original verified byte buffer,
         // not reconstructed record strings. Compare every supported layout.
         for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev4.ghx","rev5-entropy.ghx"}){

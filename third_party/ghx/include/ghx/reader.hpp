@@ -49,9 +49,11 @@ private:
     std::uint32_t first_=0,last_=0;
 };
 inline constexpr std::uint64_t default_note_budget = 10000000;
+struct DecodedWindowStats {std::uint64_t hits=0,misses=0;};
 class Reader {
 public:
-    explicit Reader(const std::filesystem::path& path);
+    explicit Reader(const std::filesystem::path& path,bool reuse_decoded_blocks=true);
+    DecodedWindowStats decoded_window_stats() const noexcept {return decoded_stats_;}
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
     unsigned revision() const noexcept { return wire_revision_; }
@@ -111,6 +113,12 @@ private:
     bool paged_indexed_=false;
     ModelBank models_{};
     std::shared_ptr<const ModelBank> snapshot_models_;
+    bool reuse_decoded_blocks_=true;
+    unsigned decoded_codec_=0;
+    std::size_t decoded_size_=0;
+    std::string decoded_packed_;
+    std::shared_ptr<const std::string> decoded_window_;
+    DecodedWindowStats decoded_stats_;
     std::uint64_t section_count_=0,section_pages_=0,section_start_=0,section_directory_=0;
     std::size_t section_rows_=0;
     std::uint64_t cached_section_page_=static_cast<std::uint64_t>(-1);

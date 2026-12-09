@@ -27,6 +27,7 @@ struct StreamingOptions {
     std::size_t index_bytes = 64u << 20;
     bool trust_embedded_index = false; // opt-in, not full validation
     unsigned workers = 2; // bounded to 1..4
+    bool reuse_decoded_blocks = true; // one exact decoded window, separate from query LRU
 };
 enum class QueryMode { starts, overlaps };
 // Shift only the timestamp token, using bounded exact decimal arithmetic.
@@ -94,6 +95,7 @@ public:
     void prefetch(std::string_view begin, std::string_view end,
                   std::size_t max_blocks = 4, QueryMode mode = QueryMode::starts);
     StreamingStats stats() const noexcept;
+    DecodedWindowStats decoded_window_stats() const noexcept;
     void clear_cache() noexcept;
 private:
     struct Impl;

@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        notes: ${{ fromJSON(inputs.notes && format('[{0}]', inputs.notes) || '[10000000,100000000]') }}
+        notes: ${{ fromJSON(inputs.notes && format('[{0}]', inputs.notes) || '[1000000000]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:

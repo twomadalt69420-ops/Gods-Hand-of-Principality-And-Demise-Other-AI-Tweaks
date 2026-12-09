@@ -249,7 +249,7 @@ void validate_events_json(V data) {
     auto root=parse(data);check(root.type==Node::Array,"expected events array");
     for(const auto& n:root.array)event_shape(n);
 }
-Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
+Reader::Reader(const std::filesystem::path& path,bool reuse_decoded_blocks):file_(path,std::ios::binary),reuse_decoded_blocks_(reuse_decoded_blocks) {
     check(bool(file_),"cannot open GHX");
     file_.seekg(0,std::ios::end);
     auto end=file_.tellg(); check(end>=std::streampos(60),"truncated GHX");
@@ -654,9 +654,26 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
           count>0&&count<=raw/8&&count<=budget,"invalid block sizes or budget");
     auto packed=read(file_,static_cast<std::size_t>(stored));
     check(codec!=27||revision_==5||revision_==7,"trained codec requires revision 5 or 7");
-    auto bytes=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
-    hash(bytes,checksum);
-    V data(bytes); std::size_t pos=0; U found=0,previous=0;
+    // A hit saves only the decompressor. Each physical frame still checks
+    // its own hash, count, record structure, section IDs and temporal bounds.
+    // Local shared ownership protects the visitor against reentrant reads.
+    std::string expanded;
+    std::shared_ptr<const S> owned;
+    const bool hit=reuse_decoded_blocks_&&decoded_window_&&codec==decoded_codec_&&
+                   raw==decoded_size_&&packed==decoded_packed_;
+    if(hit){owned=decoded_window_;++decoded_stats_.hits;}
+    else{
+        ++decoded_stats_.misses;
+        expanded=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
+        if(reuse_decoded_blocks_)owned=std::make_shared<const S>(std::move(expanded));
+    }
+    V data=owned?V(*owned):V(expanded);
+    hash(data,checksum);
+    if(reuse_decoded_blocks_&&!hit){
+        decoded_codec_=codec;decoded_size_=static_cast<size_t>(raw);
+        decoded_packed_=packed;decoded_window_=owned;
+    }
+    std::size_t pos=0; U found=0,previous=0;
     rapidjson::Reader noteReader;
     std::unique_ptr<TemporalBoundsAccumulator> bounds;
     if(revision_>=3&&indexed())bounds=std::make_unique<TemporalBoundsAccumulator>();
@@ -693,10 +710,10 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
             if(!snapshot_models_)snapshot_models_=std::make_shared<const ModelBank>(models_);
             result->source_models_=snapshot_models_;
         }
-        result->raw_=std::move(bytes);result->count_=found;
+        result->raw_=owned?S(data):std::move(expanded);result->count_=found;
         result->last_=static_cast<std::uint32_t>(previous);
     }
-    if(raw_result)*raw_result=std::move(bytes);
+    if(raw_result)*raw_result=owned?S(data):std::move(expanded);
     return found;
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {

@@ -44,15 +44,16 @@ static void hashRecord(gh::Sha256& h,uint32_t section,std::string_view note){
 }
 int main(int argc,char** argv){
     try{
-        check(argc>=3,"usage: ghx-scale-generate NEW.ghx NOTE_COUNT [--grouped] [--profile fast|balanced|absolute] [--block-size BYTES] [--no-block-cache]");
+        check(argc>=3,"usage: ghx-scale-generate NEW.ghx NOTE_COUNT [--grouped] [--profile fast|balanced|absolute] [--block-size BYTES] [--no-block-cache] [--no-decode-cache]");
         fs::path destination(argv[1]);auto n=count(argv[2]);
-        bool grouped=false;
+        bool grouped=false,reuseDecoded=true;
         ghx::WriterOptions options;options.max_notes=n;options.indexed=true;options.page_rows=32;
         options.profile=ghx::CompressionProfile::fast;options.workers=2;
         for(int i=3;i<argc;++i){
             std::string_view flag(argv[i]);
             if(flag=="--grouped"){grouped=true;continue;}
             if(flag=="--no-block-cache"){options.reuse_identical_blocks=false;continue;}
+            if(flag=="--no-decode-cache"){reuseDecoded=false;continue;}
             check(++i<argc,"missing scale option value");
             std::string_view value(argv[i]);
             if(flag=="--profile"){
@@ -106,7 +107,7 @@ int main(int argc,char** argv){
         }
         auto written=std::chrono::steady_clock::now();
         gh::Sha256 actual;U seen=0;
-        ghx::StreamingOptions opts;opts.max_notes=n;
+        ghx::StreamingOptions opts;opts.max_notes=n;opts.reuse_decoded_blocks=reuseDecoded;
         U seenSections=0,seenPages=0;
         ghx::SectionPageVisitor verifySections;
         if(grouped)verifySections=[&](U page,std::string_view data){
@@ -140,6 +141,7 @@ int main(int argc,char** argv){
                  <<",\"directory_groups\":"<<options.directory_groups<<",\"sections\":"<<sectionCount
                  <<",\"section_pages_verified\":"<<seenPages<<",\"block_size\":"<<options.block_size
                  <<",\"window_cache_hits\":"<<windowStats.hits<<",\"window_cache_misses\":"<<windowStats.misses
+                 <<",\"decode_cache_hits\":"<<reader.decoded_window_stats().hits<<",\"decode_cache_misses\":"<<reader.decoded_window_stats().misses
                  <<",\"ordered_sha256\":\""<<digest<<"\",\"write_seconds\":"<<std::chrono::duration<double>(written-started).count()
                  <<",\"verify_seconds\":"<<std::chrono::duration<double>(verified-written).count()<<"}\n";
         return 0;

@@ -300,7 +300,7 @@ struct TemporalReader::Impl {
     StreamingStats stat;
     U total=0;
     bool verified=false,paged=false;
-    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata,const SectionPageVisitor& sections):path(p),options(o),reader(p) {
+    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata,const SectionPageVisitor& sections):path(p),options(o),reader(p,o.reuse_decoded_blocks) {
         check((!admission&&!addressed&&!metadata&&!sections)||!o.trust_embedded_index,"admission visitor requires full verification");
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
@@ -489,6 +489,7 @@ struct TemporalReader::Impl {
 TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata,const SectionPageVisitor& sections)
     :impl_(std::make_unique<Impl>(p,o,admission,addressed,metadata,sections)) {}
 TemporalReader::~TemporalReader()=default;
+DecodedWindowStats TemporalReader::decoded_window_stats() const noexcept{return impl_->reader.decoded_window_stats();}
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }
 std::size_t TemporalReader::blocks() const noexcept { return impl_->reader.blocks(); }
@@ -594,8 +595,8 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mo
         std::vector<std::future<Block>> jobs; jobs.reserve(n);
         for(std::size_t j=0;j<n;++j) {
             auto path=impl_->path; auto id=work[i+j]; auto budget=impl_->options.max_notes;
-            jobs.push_back(std::async(std::launch::async,[path,id,budget] {
-                Reader reader(path); return read_block(reader,id,budget);
+            jobs.push_back(std::async(std::launch::async,[path,id,budget,reuse=impl_->options.reuse_decoded_blocks] {
+                Reader reader(path,reuse); return read_block(reader,id,budget);
             }));
         }
         for(std::size_t j=0;j<n;++j) {
