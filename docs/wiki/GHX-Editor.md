@@ -41,3 +41,18 @@ index and metadata have separate budgets.
 This is an experimental editor engine and CLI, not yet the normal chart
 editor. All 20 native codec encoders are available through WriterOptions;
 the GUI and direct JSON import/export remain separate work.
+
+## Integrated desktop editor screen
+
+Selecting a GHX chart in the usual chart editor menu opens a dedicated
+paged record screen instead of the resident editor. It loads and validates
+asynchronously, shows 12 original records per page, permits 1-second
+window navigation and exact time lookup, and accepts exact JSON replacement,
+deletion, revert and append. F2 saves a new sibling archive asynchronously;
+the source is never overwritten. The view deliberately lists original records
+and original addresses even after edits. Reopen the saved chart to view the
+new temporal index. F8 discards the journal; Esc warns before discarding it.
+This initial tabular UI is not a full piano-roll editor, and does not play audio,
+edit events, support drag-and-drop or expose compression profile settings.
+The ordinary editor remains unchanged for other formats. Interactive UI
+validation remains outstanding.

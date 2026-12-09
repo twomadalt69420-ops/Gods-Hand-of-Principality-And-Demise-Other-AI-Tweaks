@@ -1,0 +1,179 @@
+#include "state_ghx_editor.hpp"
+#ifdef GH_ENABLE_GHX
+#include "ghx_editor.hpp"
+#include "gfx.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <future>
+#include <limits>
+#include <stdexcept>
+namespace gh {
+namespace {
+namespace fs=std::filesystem;
+using gfx::FontId;
+fs::path nativePath(const std::string& p){return fs::path(std::u8string(p.begin(),p.end()));}
+std::string display(const fs::path& p){auto s=p.u8string();return std::string(s.begin(),s.end());}
+std::string clipped(std::string s,size_t limit) {
+    for(char& c:s)if(static_cast<unsigned char>(c)<32)c=' ';
+    if(s.size()>limit){size_t n=limit;while(n&&((unsigned char)s[n]&0xc0)==0x80)--n;s.resize(n);s+="...";}
+    return s;
+}
+void appendChar(std::string& s,char32_t c){
+    if(c<32||c>0x10ffff||(c>=0xd800&&c<=0xdfff))return;
+    if(c<128)s+=char(c);
+    else if(c<2048){s+=char(0xc0|(c>>6));s+=char(0x80|(c&63));}
+    else if(c<65536){s+=char(0xe0|(c>>12));s+=char(0x80|((c>>6)&63));s+=char(0x80|(c&63));}
+    else{s+=char(0xf0|(c>>18));s+=char(0x80|((c>>12)&63));s+=char(0x80|((c>>6)&63));s+=char(0x80|(c&63));}
+}
+class GhxEditorState final:public State {
+    fs::path source_;
+    std::future<std::unique_ptr<GhxEditor>> loading_;
+    struct Saved{std::unique_ptr<GhxEditor> editor;std::string message;};
+    std::future<Saved> saving_;
+    std::unique_ptr<GhxEditor> editor_;
+    GhxPage page_;
+    size_t selected_=0,pageNumber_=0;
+    int64_t begin_=0;
+    enum class Mode{none,replace,appendSection,appendNote,seek};
+    Mode mode_=Mode::none;
+    std::string field_,status_="Verifying GHX archive...",error_;
+    uint32_t section_=0;
+    bool confirmExit_=false,confirmClear_=false;
+    void reload(){
+        editor_->reset(std::to_string(begin_),std::to_string(begin_+1000));
+        pageNumber_=0;next();
+    }
+    void next(){page_=editor_->next(12);selected_=0;++pageNumber_;}
+    GhxEditAddress selected()const{
+        if(selected_>=page_.records.size())throw std::runtime_error("select an original record");
+        const auto& r=page_.records[selected_];return {r.block,r.row};
+    }
+    void field(Mode mode,std::string initial){mode_=mode;field_=std::move(initial);}
+    void submit(){
+        switch(mode_){
+            case Mode::replace:editor_->replace(selected(),field_);status_="Replacement queued";break;
+            case Mode::appendSection:{
+                size_t used=0;auto n=std::stoull(field_,&used);
+                if(used!=field_.size()||n>UINT32_MAX)throw std::runtime_error("invalid section");
+                section_=uint32_t(n);field(Mode::appendNote,"["+std::to_string(begin_)+",0,0]");return;
+            }
+            case Mode::appendNote:editor_->append(section_,field_);status_="Explicit note appended to section";break;
+            case Mode::seek:{
+                size_t used=0;auto n=std::stoll(field_,&used);
+                if(used!=field_.size()||n<-1000000000000LL||n>1000000000000LL)throw std::runtime_error("invalid window start");
+                begin_=n;reload();status_="Window changed";break;
+            }
+            case Mode::none:break;
+        }
+        mode_=Mode::none;
+    }
+    void save(){
+        auto base=source_.parent_path()/source_.stem();
+        fs::path dest=base;dest+="-edited.ghx";
+        for(unsigned n=2;fs::exists(fs::symlink_status(dest));++n){
+            if(n>10000)throw std::runtime_error("too many edited copies");
+            dest=base;dest+="-edited-"+std::to_string(n)+".ghx";
+        }
+        // Move exclusive ownership to worker; no concurrent edits.
+        saving_=std::async(std::launch::async,[e=std::move(editor_),dest]() mutable {
+            std::string msg;
+            try {
+                ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+                auto r=e->save(dest,options);
+                msg="Saved "+std::to_string(r.written)+" records: "+display(dest);
+            }catch(const std::exception& ex){msg=std::string("Save failed: ")+ex.what();}
+            return Saved{std::move(e),std::move(msg)};
+        });
+        status_="Saving and independently verifying new archive...";
+    }
+public:
+    explicit GhxEditorState(std::string path):source_(nativePath(path)){}
+    void enter()override{
+        loading_=std::async(std::launch::async,[p=source_]{return std::make_unique<GhxEditor>(p);});
+    }
+    bool wantsMenuMusic()const override{return false;}
+    bool keyReserved(int)const override{return true;}
+    void update(double)override{
+        auto& a=app();auto& in=a.input;
+        if(loading_.valid()){
+            if(loading_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            try{editor_=loading_.get();reload();status_="Ready - original addresses remain stable";}
+            catch(const std::exception& e){error_=e.what();}
+        }
+        if(saving_.valid()){
+            if(saving_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+            auto result=saving_.get();editor_=std::move(result.editor);status_=std::move(result.message);return;
+        }
+        if(!editor_){if(in.back())a.change(makeFreeplay());return;}
+        try{
+            if(mode_!=Mode::none){
+                if(in.back()){mode_=Mode::none;return;}
+                if(in.enter()){submit();return;}
+                if(in.pressed(KEY_BACKSPACE)&&!field_.empty()){
+                    size_t n=field_.size()-1;while(n&&((unsigned char)field_[n]&0xc0)==0x80)--n;field_.resize(n);
+                }
+                if(in.isDown(KEY_LEFT_CONTROL)&&in.pressed(KEY_A))field_.clear();
+                else for(auto c:in.typed())if(field_.size()<((1u<<20)-4))appendChar(field_,c);
+                return;
+            }
+            if(in.back()){
+                if(editor_->edits()&&!confirmExit_){confirmExit_=true;status_="ESC again to leave and discard pending edits";return;}
+                a.change(makeFreeplay());return;
+            }
+            confirmExit_=false;
+            if(in.arrowUp()&&selected_)--selected_;
+            if(in.arrowDown()&&selected_+1<page_.records.size())++selected_;
+            if(in.arrowLeft()){begin_=std::max<int64_t>(-1000000000000LL,begin_-1000);reload();}
+            if(in.arrowRight()){begin_=std::min<int64_t>(1000000000000LL,begin_+1000);reload();}
+            if(in.mousePressed(MOUSE_BUTTON_LEFT)){
+                auto m=gfx::toCanvas(GetMousePosition());int i=int((m.y-174)/34);
+                if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())selected_=size_t(i);
+            }
+            if(in.pressed(KEY_F2))save();
+            else if(in.pressed(KEY_F3)&&!page_.done)next();
+            else if(in.pressed(KEY_F4)){auto n=editor_->effective(selected());field(Mode::replace,n?*n:page_.records[selected_].json);}
+            else if(in.pressed(KEY_F5)){editor_->erase(selected());status_="Deletion queued";}
+            else if(in.pressed(KEY_F6)){editor_->revert(selected());status_="Original record restored";}
+            else if(in.pressed(KEY_F7))field(Mode::appendSection,page_.records.empty()?"0":std::to_string(page_.records[selected_].section));
+            else if(in.pressed(KEY_F8)){
+                if(confirmClear_){editor_->clear();status_="All pending edits discarded";confirmClear_=false;}
+                else {confirmClear_=true;status_="F8 again to discard all pending edits";}
+            }else if(in.pressed(KEY_F9))field(Mode::seek,std::to_string(begin_));
+            else confirmClear_=false;
+        }catch(const std::exception& e){status_=e.what();}
+    }
+    void draw()override{
+        gfx::beginCanvas();
+        DrawRectangle(0,0,int(gfx::W),int(gfx::H),gfx::rgb(0x141923));
+        auto text=[](std::string_view s,float x,float y,float size=20,Color c=RAYWHITE){gfx::text(FontId::Ui,s,x,y,size,c);};
+        text("GHX - paged record editor",32,22,32);
+        text(clipped(display(source_),112),32,66,18,LIGHTGRAY);
+        if(!error_.empty())text(clipped(error_,120),32,124,20,ORANGE);
+        if(editor_){
+            text("Original records: "+std::to_string(editor_->count())+"   Pending edits: "+std::to_string(editor_->edits()),32,99);
+            text("Original window ["+std::to_string(begin_)+", "+std::to_string(begin_+1000)+") ms   Page "+std::to_string(pageNumber_)+(page_.done?" / last":""),32,132);
+            for(size_t i=0;i<page_.records.size();++i){
+                const auto& r=page_.records[i];float y=174+34*float(i);
+                DrawRectangle(32,int(y),1216,32,gfx::rgb(i==selected_?0x395b83:0x242d3b));
+                text(std::to_string(r.block)+":"+std::to_string(r.row)+"  sec "+std::to_string(r.section),42,y+5,17);
+                text(clipped(r.json,100),300,y+5,17);
+            }
+        }
+        text(clipped(status_,125),32,590,19,SKYBLUE);
+        text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
+        text("F7 Append to section    F8 Clear edits    F9 Go to time    Esc Exit   |   List shows original records",32,662,18);
+        if(mode_!=Mode::none){
+            DrawRectangle(80,220,1120,220,gfx::rgb(0x293449));DrawRectangleLines(80,220,1120,220,SKYBLUE);
+            const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":"Window start (ms)";
+            text(label,106,245,26);
+            text(clipped(field_,112),106,310,20);
+            text("Enter apply | Esc cancel | Ctrl+A clear | Backspace | raw UTF-8 JSON (long records: CLI)",106,388,18,LIGHTGRAY);
+        }
+        gfx::endCanvas();
+    }
+};
+}
+std::unique_ptr<State> makeGhxEditor(const std::string& path){return std::make_unique<GhxEditorState>(path);}
+}
+#endif

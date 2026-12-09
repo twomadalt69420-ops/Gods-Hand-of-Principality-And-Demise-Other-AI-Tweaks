@@ -40,6 +40,8 @@
 #include "scene.hpp"
 #include "song_scan.hpp"
 #include "state_play.hpp"
+#include "state_ghx_editor.hpp"
+#include "ghx_chart.hpp"
 
 #ifndef GH_VERSION
 #define GH_VERSION "dev"  // set by CMake from project(VERSION)
@@ -5926,6 +5928,12 @@ private:
 };
 
 std::unique_ptr<State> makeChartEditor(const std::string& songId, const std::string& diff) {
+#ifdef GH_ENABLE_GHX
+    if(const auto* song=app().library.find(songId))
+        for(size_t i=0;i<song->diffs.size()&&i<song->chartPaths.size();++i)
+            if(song->diffs[i]==diff&&hasGhxExtension(song->chartPaths[i]))
+                return makeGhxEditor(song->chartPaths[i]);
+#endif
     return std::make_unique<ChartEditorState>(songId, diff);
 }
 
