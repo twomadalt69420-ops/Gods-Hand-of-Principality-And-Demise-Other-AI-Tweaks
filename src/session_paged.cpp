@@ -15,12 +15,12 @@ void Session::initPaged(const Chart& metadata,const SessionConfig& cfg,const Cou
 }
 void Session::appendPaged(const Note& n,uint64_t id) {
     require(paged_&&!pagedInputComplete_,"paged input not open");
-    require(id<=UINT32_MAX && n.side<=1 && n.lane<keys_ && n.count32()==1 &&
+    require(n.side<=1 && n.lane<keys_ && n.count32()==1 &&
             !(n.flags&kFlagBigCount) && std::isfinite(n.time) && std::isfinite(n.length) && n.length>=0,
             "invalid individual paged note");
     auto& v=lanes_[n.side][n.lane];
     require(v.empty()||n.time>=v.back().t,"out-of-order paged note");
-    LaneNote ln;ln.t=n.time;ln.len=n.length;ln.id=uint32_t(id);ln.type=n.type;
+    LaneNote ln;ln.t=n.time;ln.len=n.length;ln.id=id;ln.type=n.type;
     ln.kind=n.kind;ln.flags=n.flags;ln.stack=1;
     v.push_back(ln);++pagedResident_;
     maxSus_[n.side][n.lane]=std::max(maxSus_[n.side][n.lane],double(n.length));

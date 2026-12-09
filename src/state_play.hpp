@@ -557,7 +557,7 @@ private:
     std::unique_ptr<ScriptHost> scripts_;
     SceneRenderer renderer_;
     std::vector<NoteRef> noteOrder_;  // every note in time order (script note ids)
-    std::map<uint32_t, NoteVis> noteVis_;
+    std::map<uint64_t, NoteVis> noteVis_;
     std::map<std::string, ScriptSound> sounds_;
     std::vector<Sound> oneShots_;
     Texture2D iconTex_[2] = {};

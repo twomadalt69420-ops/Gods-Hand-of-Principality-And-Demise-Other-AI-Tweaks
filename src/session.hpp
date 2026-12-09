@@ -35,7 +35,7 @@ enum NoteState : uint8_t { kPending = 0, kHit, kMissed, kHolding, kHeldDone, kDr
 struct LaneNote {
     double t = 0;
     double len = 0;
-    uint32_t id = 0;     // index of the note in the chart (script note id)
+    uint64_t id = 0;     // stable physical ordinal in paged GHX; chart index otherwise
     // The notes of the file it stands for (stacked ones); with kFlagBigCount
     // in flags, an index into the session's big counts instead.
     uint32_t stack = 1;
@@ -54,7 +54,7 @@ struct GameEvent {
     double length = 0;   // sustain length (ms)
     uint8_t flags = 0;
     uint16_t noteType = 0;
-    uint32_t id = 0;
+    uint64_t id = 0;
     uint32_t stack = 1;  // the notes hit at once (a stack): each one's hitsound sounds
 };
 

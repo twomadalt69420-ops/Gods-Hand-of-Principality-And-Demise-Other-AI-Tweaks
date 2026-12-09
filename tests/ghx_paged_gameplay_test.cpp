@@ -60,6 +60,17 @@ int main(int argc,char** argv) {
          check(refused&&s.failed()&&!s.allResolved(),"budget failure not fatal");}
         {GhxPagedSession s(path("indexed.ghx"));s.update(0);bool refused=false;
          try{s.update(-1);}catch(const std::runtime_error&){refused=true;}check(refused&&s.failed(),"backwards time");}
-        std::cout<<"Incremental gameplay equivalence passed\n";return 0;
+        // Synthetic physical identifiers above 32 bits: no huge fixture needed.
+        {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
+         Session s;s.initPaged(meta,cfg,Count(2),Count());
+         Note n;n.side=1;n.time=100;n.length=300;
+         uint64_t id=(uint64_t(1)<<40)+17;
+         s.appendPaged(n,id);n.time=200;n.length=0;s.appendPaged(n,id+1);s.finishPagedInput();
+         s.update(100);check(s.events.size()==1&&s.events[0].id==id,"64-bit hit ID truncated");
+         s.events.clear();s.update(200);check(s.events.size()==1&&s.events[0].id==id+1,"64-bit second ID truncated");
+         s.events.clear();s.compactPaged(250);check(s.pagedResidentNotes()==1,"64-bit sustain lost");
+         s.update(400);check(s.events.size()==1&&s.events[0].id==id,"64-bit hold ID truncated");
+         check(s.allResolved()&&s.judged()==Count(2),"64-bit judgement mismatch");}
+        std::cout<<"Incremental gameplay equivalence and 64-bit event IDs passed\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

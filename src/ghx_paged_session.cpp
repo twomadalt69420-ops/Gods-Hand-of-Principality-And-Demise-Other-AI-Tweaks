@@ -10,15 +10,13 @@ GhxPagingConfig checked(GhxPagingConfig p) {
     require(std::isfinite(p.lookAheadMs)&&p.lookAheadMs>=0&&std::isfinite(p.retentionMs)&&p.retentionMs>=0&&
             std::isfinite(p.compactIntervalMs)&&p.compactIntervalMs>0&&p.maxActiveNotes>0&&
             p.maxActiveNotes<=UINT32_MAX,"invalid GHX paging configuration");
-    require(p.sourceOptions.maxNotes>0 && p.sourceOptions.maxNotes<=uint64_t(UINT32_MAX)+1,
-            "paged judgement admission budget must fit the current 32-bit gameplay ID range");
+    require(p.sourceOptions.maxNotes>0,"invalid GHX admission budget");
     return p;
 }
 }
 GhxPagedSession::GhxPagedSession(const std::string& path,const SessionConfig& cfg,const GhxPagingConfig& paging)
     :options_(checked(paging)),source_(path,"Normal",options_.extraKeys,options_.sourceOptions,options_.maxPageNotes) {
     require(source_.chronological(),"paged judgement requires globally time-ordered GHX records");
-    require(source_.count()<=uint64_t(UINT32_MAX)+1,"paged judgement exceeds existing 32-bit gameplay ID range");
     double rate=cfg.rate>0?cfg.rate:1;
     double window=cfg.windows[kSinful]>0?cfg.windows[kSinful]:1;
     require(std::isfinite(rate)&&std::isfinite(window)&&std::isfinite(rate*window),"invalid judgement window");

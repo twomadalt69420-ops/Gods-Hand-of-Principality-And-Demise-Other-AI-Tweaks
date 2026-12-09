@@ -40,7 +40,7 @@ void Session::init(const Chart& chart, const SessionConfig& cfg) {
         if (n.lane >= keys_) continue;
         LaneNote ln;
         ln.type = n.type;
-        ln.id = uint32_t(i);
+        ln.id = uint64_t(i);
         ln.t = n.time;
         ln.len = n.length;
         ln.kind = n.kind;
