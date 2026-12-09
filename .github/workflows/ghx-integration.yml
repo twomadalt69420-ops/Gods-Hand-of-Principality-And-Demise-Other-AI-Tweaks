@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx_codec_test ghx_integration_test ghx_editor_test ghx-edit ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test gh_tests --parallel 2
+      - run: cmake --build build/ghx --target ghx-scale-generate ghx_codec_test ghx_integration_test ghx_editor_test ghx-edit ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test gh_tests --parallel 2
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
       - run: build/ghx/ghx_integration_test build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: build/ghx/ghx_page_test build/ghx/fixtures/indexed.ghx
@@ -43,6 +43,8 @@ jobs:
           build/ghx/ghx-pages build/ghx/fixtures/large.ghx 1000 1001 --page-records 511 > build/ghx/pages.json
           cat build/ghx/pages.json
           python3 -c "import json; d=json.load(open('build/ghx/pages.json')); assert d['matched']==d['verified_notes']==100000 and d['peak_page_records']<=511 and d['peak_page_raw_bytes']<=8*1024**2"
+      - name: Native explicit record generator smoke
+        run: build/ghx/ghx-scale-generate build/ghx/native-scale-smoke.ghx 100000
       - name: End-to-end scale smoke (100000 explicit records)
         run: python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes 100000
       - uses: actions/upload-artifact@v4

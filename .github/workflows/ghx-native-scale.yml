@@ -1,0 +1,45 @@
+name: GHX native extreme scale
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Explicit note records (no intermediate JSON)
+        type: choice
+        options:
+          - '10000000'
+          - '100000000'
+          - '1000000000'
+        default: '1000000000'
+permissions:
+  contents: read
+jobs:
+  native-scale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx-scale-generate ghx-paged-play --parallel 2
+      - name: Write and fully verify native explicit archive
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -o pipefail
+          mkdir -p build/native-scale
+          /usr/bin/time -v -o build/native-scale/write-time.txt build/ghx/ghx-scale-generate build/native-scale/chart.ghx "$NOTES" | tee build/native-scale/write.json
+          python3 -c 'import json,sys; assert json.load(open("build/native-scale/write.json"))["verified_notes"] == int(sys.argv[1])' "$NOTES"
+      - name: Full gameplay admission with disk-backed index
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: |
+          set -o pipefail
+          /usr/bin/time -v -o build/native-scale/admission-time.txt build/ghx/ghx-paged-play build/native-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 | tee build/native-scale/admission.json
+          python3 -c 'import json,sys; x=json.load(open("build/native-scale/admission.json")); assert x["verified_notes"] == int(sys.argv[1]) and x["disk_backed"]' "$NOTES"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-native-scale-results
+          path: |
+            build/native-scale/*.json
+            build/native-scale/*-time.txt

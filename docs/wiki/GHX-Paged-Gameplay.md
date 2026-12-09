@@ -194,3 +194,13 @@ unloaded record and retries later. Dense required notes still fail explicitly.
 The default graphical gameplay remains strict because adaptive lookahead may
 shorten the visible/script window. Checkpoints retain the diagnostic counter;
 pressure-triggered compaction runs at most once per prepare call.
+
+Native extreme-scale benchmark (manual Actions workflow): `ghx-scale-generate
+NEW.ghx 1000000000` writes every note through Writer::append, with no massive
+intermediate JSON. It verifies all records and the exact ordered SHA-256,
+then atomically publishes the archive. `ghx-paged-play --admission-only`
+can measure gameplay admission separately. The workflow offers 10M, 100M,
+and 1B synthetic records; it uploads metrics only, not the archive. The
+1B run is not automatic, and this test does not certify JSON conversion
+or real-time gameplay at that scale. The generator is capped at 1B for
+this benchmark and checks free disk space periodically.
