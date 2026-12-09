@@ -1931,8 +1931,26 @@ void PlayState::drawLanes() {
                         return it == noteVis_.end() ? nullptr : &it->second;
                     };
                     const float offY = (gfx::H + size) * 0.5f;
-                    for (auto it = lo; (pass == -1 || !holdsUnder) && it != hi; ++it) {
-                        const LaneNote& n = *it;
+                    auto nextTrailCandidate = [&](size_t index) {
+#ifdef GH_ENABLE_GHX
+                        // With per-note visual modifiers, retain the original
+                        // search. Otherwise use a deliberately conservative
+                        // time bound (twice the actual offscreen margin).
+                        if (pagedMode() && !anyVis && pxPerMs > 0 && std::isfinite(pxPerMs) &&
+                            std::isfinite(offY) && offY > 0) {
+                            const double from = songMs_ - 2.0 * double(offY) / double(pxPerMs);
+                            // The old exact pixel test below remains authoritative.
+                            // Clamp to hi: the index can skip past the viewport.
+                            return std::min(size_t(hi-v.begin()),
+                                session_.nextOverlapCandidate(side,lane,index,from));
+                        }
+#endif
+                        return index;
+                    };
+                    for (size_t i = nextTrailCandidate(size_t(lo-v.begin()));
+                         (pass == -1 || !holdsUnder) && i < size_t(hi-v.begin());
+                         i = nextTrailCandidate(i+1)) {
+                        const LaneNote& n = v[i];
                         if (n.len <= 0) continue;
                         if (n.state == kHeldDone || n.state == kHit || n.state == kMineHit || n.state == kMinePassed) continue;
                         const NoteVis* nv = visOf(n);

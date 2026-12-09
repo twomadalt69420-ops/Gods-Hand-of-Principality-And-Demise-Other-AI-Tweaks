@@ -238,3 +238,10 @@ Mutable lane access disables the optimization for that lane for the rest
 of the session, preventing stale endpoint metadata from hiding records.
 The ordinary resident renderer is unchanged by this index. Regression
 compares indexed and unindexed view/script results before/after compaction.
+
+The graphical sustain pass also skips wholly expired endpoint groups when
+no per-note visual modifier is present. It uses twice the normal offscreen
+margin as a conservative threshold, retains the original per-note pixel
+checks and clamps the skip to the original viewport boundary. Head drawing
+and modified-note rendering are unchanged. Changes to the native-scale
+workflow itself now trigger its 1B run on main; manual runs remain available.
