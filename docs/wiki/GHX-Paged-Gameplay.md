@@ -204,3 +204,12 @@ and 1B synthetic records; it uploads metrics only, not the archive. The
 1B run is not automatic, and this test does not certify JSON conversion
 or real-time gameplay at that scale. The generator is capped at 1B for
 this benchmark and checks free disk space periodically.
+
+Overlapping sustain completion and manual release use stable linear
+compaction of background holds instead of repeated vector erasure. Each
+hold still receives its individual health effect and event in the original
+order; no sort, aggregation or multiplicity is introduced. This also applies
+to resident charts through the shared Session implementation. A regression
+fixture exercises 20,000 coincident sustains with 64-bit physical IDs in
+both bot completion and manual release. This removes quadratic element
+movement on mass completion, not the linear per-hold work of each frame.

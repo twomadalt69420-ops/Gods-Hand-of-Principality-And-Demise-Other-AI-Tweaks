@@ -198,15 +198,18 @@ void Session::release(int lane, double songMs) {
     if (lane < 0 || lane >= keys_) return;
     held_[lane] = false;
     if (cfg_.botplay || botLane(lane)) return;
-    for (size_t i = 0; i < bgHolds_.size();) {  // the key lets go of every hold of its lane
+    // Stable linear compaction: retain the original event order while
+    // avoiding a vector shift for every released overlapping sustain.
+    size_t kept = 0;
+    for (size_t i = 0; i < bgHolds_.size(); ++i) {
         const BgHold b = bgHolds_[i];
         if (b.side == 1 && b.lane == lane) {
-            bgHolds_.erase(bgHolds_.begin() + long(i));
             letGo(lane, b.idx, songMs);
         } else {
-            ++i;
+            bgHolds_[kept++] = b;
         }
     }
+    bgHolds_.resize(kept);
     long long& h = activeHold_[1][lane];
     if (h < 0) return;
     const size_t idx = size_t(h);
@@ -339,19 +342,21 @@ void Session::update(double songMs) {
         }
     }
     // Holds overlapped by a later one in their lane, each to its own end.
-    for (size_t i = 0; i < bgHolds_.size();) {
+    // Each surviving hold is copied at most once. Do not sort by end
+    // time or combine health increments: both would alter frame semantics.
+    size_t kept = 0;
+    for (size_t i = 0; i < bgHolds_.size(); ++i) {
         const BgHold b = bgHolds_[i];
         LaneNote& n = lanes_[b.side][b.lane][b.idx];
-        if (n.state != kHolding) {
-            bgHolds_.erase(bgHolds_.begin() + long(i));
-        } else if (songMs >= n.t + n.len) {
-            bgHolds_.erase(bgHolds_.begin() + long(i));
+        if (n.state != kHolding) continue;
+        if (songMs >= n.t + n.len) {
             finishHold(b.side, b.lane, b.idx);
         } else {
             if (b.side == 1) addHealth(0.00018 * dt / cfg_.rate);
-            ++i;
+            bgHolds_[kept++] = b;
         }
     }
+    bgHolds_.resize(kept);
 }
 
 void Session::rewindTo(double songMs) {

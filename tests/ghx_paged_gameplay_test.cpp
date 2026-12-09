@@ -161,6 +161,27 @@ int main(int argc,char** argv) {
          for(double t=1005;t<=25000;t+=5){s.update(t);s.clearEvents();}
          same(*expected,s.session());s.clearCheckpoint();check(!s.hasCheckpoint(),"checkpoint release");
          std::cout<<"GHX seek and checkpoint replay passed\n";}
+        // Dense sustain completion and manual release must emit each
+        // physical identity once, in the engine's original stable order.
+        {constexpr uint64_t n=20000,base=(uint64_t(1)<<40);
+         Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;cfg.practice=true;
+         Session s;s.initPaged(meta,cfg,Count(n),Count());
+         Note note;note.side=1;note.time=100;note.length=1000;
+         for(uint64_t i=0;i<n;++i)s.appendPaged(note,base+i);
+         s.finishPagedInput();s.update(100);
+         check(s.events.size()==n&&s.judged()==Count(n),"dense sustain hits");
+         for(uint64_t i=0;i<n;++i)check(s.events[i].id==base+i&&s.events[i].type==GameEvent::PlayerHit&&s.events[i].stack==1,"dense sustain hit identities");
+         s.events.clear();s.update(1100);
+         check(s.events.size()==n&&s.events[0].id==base+n-1,"active sustain completes first");
+         for(uint64_t i=1;i<n;++i)check(s.events[i].id==base+i-1&&s.events[i].type==GameEvent::HoldDone,"dense background completion order");
+         s.events.clear();s.compactPaged(1101);check(s.allResolved()&&s.pagedResidentNotes()==0,"dense completion compaction");
+         cfg.botplay=false;cfg.ezSpam=true;s.initPaged(meta,cfg,Count(n),Count());
+         for(uint64_t i=0;i<n;++i)s.appendPaged(note,base+i);
+         s.finishPagedInput();s.press(0,100);check(s.events.size()==n,"dense manual hits");s.events.clear();
+         s.release(0,200);check(s.events.size()==n&&s.misses==Count(n),"dense manual release count");
+         for(uint64_t i=0;i<n;++i)check(s.events[i].id==base+i&&s.events[i].type==GameEvent::HoldDrop,"dense manual release order");
+         s.events.clear();s.update(1101);check(s.events.empty()&&s.allResolved(),"released sustain double completion");
+         std::cout<<"dense sustain completion/release: "<<n<<" individual records passed\n";}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());
