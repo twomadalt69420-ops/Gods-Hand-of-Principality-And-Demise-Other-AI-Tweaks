@@ -213,3 +213,11 @@ to resident charts through the shared Session implementation. A regression
 fixture exercises 20,000 coincident sustains with 64-bit physical IDs in
 both bot completion and manual release. This removes quadratic element
 movement on mass completion, not the linear per-hold work of each frame.
+
+Paged manual input advances its cursor past an already resolved prefix and
+uses a lower bound to find the start of the hit window. Overdue pending
+notes are not removed from the judgment cursor and still generate misses.
+Repeated inputs on coincident heads retain one event per individual note.
+A regression exercises 20,000 such inputs without intermediate updates,
+plus an overdue pending note that must still miss on the next frame.
+This is not a reduction in the number of input or judgment events.

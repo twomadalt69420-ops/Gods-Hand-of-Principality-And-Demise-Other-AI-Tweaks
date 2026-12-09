@@ -153,7 +153,18 @@ void Session::press(int lane, double songMs) {
     const double mineWin = cfg_.windows[kDivine] * cfg_.rate;
     long long best = -1, mine = -1;
     size_t reach = 0;  // More Spammable Inputs: the notes in reach, up to 3
-    for (size_t j = cursor_[1][lane]; j < v.size() && v[j].t <= songMs + win; ++j) {
+    size_t first = cursor_[1][lane];
+    if (paged_) {
+        // GHX keeps each coincident note individually. Do not rescan a
+        // judged prefix for every input before the next update. Pending
+        // expired notes stay at the judgement cursor for the miss pass.
+        while (first < v.size() && v[first].state != kPending) ++first;
+        cursor_[1][lane] = first;
+        const double lower = songMs - win;
+        first = size_t(std::lower_bound(v.begin() + first, v.end(), lower,
+            [](const LaneNote& n, double t) { return n.t < t; }) - v.begin());
+    }
+    for (size_t j = first; j < v.size() && v[j].t <= songMs + win; ++j) {
         const LaneNote& n = v[j];
         if (n.state != kPending || n.t < songMs - win) continue;
         if (n.kind == kMine) {

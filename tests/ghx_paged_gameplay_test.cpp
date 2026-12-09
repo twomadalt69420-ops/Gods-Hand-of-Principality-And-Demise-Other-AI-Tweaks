@@ -182,6 +182,25 @@ int main(int argc,char** argv) {
          for(uint64_t i=0;i<n;++i)check(s.events[i].id==base+i&&s.events[i].type==GameEvent::HoldDrop,"dense manual release order");
          s.events.clear();s.update(1101);check(s.events.empty()&&s.allResolved(),"released sustain double completion");
          std::cout<<"dense sustain completion/release: "<<n<<" individual records passed\n";}
+        // Repeated manual presses of coincident physical records without
+        // a frame update: each press finds the next pending identity.
+        {constexpr uint64_t n=20000,base=(uint64_t(1)<<40);
+         Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.practice=true;
+         Session s;s.initPaged(meta,cfg,Count(n+1),Count());
+         Note note;note.side=1;note.time=-1000;s.appendPaged(note,base);
+         note.time=100;for(uint64_t i=1;i<=n;++i)s.appendPaged(note,base+i);
+         s.finishPagedInput();
+         // The expired pending prefix is not discarded by input search.
+         s.press(0,100);check(s.events.size()==1&&s.events[0].id==base+1,"manual expired prefix");
+         s.events.clear();s.update(100);check(s.events.size()==1&&s.events[0].id==base&&s.events[0].type==GameEvent::PlayerMiss,"expired note not missed");
+         s.events.clear();
+         for(uint64_t i=2;i<=n;++i){
+             s.press(0,100);check(s.events.size()==1&&s.events[0].id==base+i&&s.events[0].stack==1,"manual distinct duplicate");
+             s.events.clear();
+         }
+         s.update(100);check(s.events.empty()&&s.allResolved()&&s.misses==Count(1),"manual duplicates resolved");
+         s.compactPaged(101);check(s.pagedResidentNotes()==0,"manual duplicates compacted");
+         std::cout<<"dense repeated input: "<<n<<" individual presses passed\n";}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());
