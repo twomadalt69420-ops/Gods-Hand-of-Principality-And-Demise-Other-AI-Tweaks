@@ -149,18 +149,18 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     U size=static_cast<U>(static_cast<std::streamoff>(end));
     seek(file_,0); auto header=read(file_,8);
     auto revision=le(header,4,4);
-    check(V(header).substr(0,4)=="GHX1" && (revision==1 || revision==2 || revision==3),"unsupported GHX header");
+    check(V(header).substr(0,4)=="GHX1" && (revision>=1 && revision<=5),"unsupported GHX header");
     revision_=static_cast<unsigned>(revision);
     seek(file_,size-52); auto footer=read(file_,52);
     auto tag=V(footer).substr(0,4);
-    check(revision_==3?tag=="GHP3":(tag=="GHXE" || tag=="GHXZ"),"invalid GHX footer");
+    check(revision_>=3?tag==(revision_==5?"GHP5":revision_==4?"GHP4":"GHP3"):(tag=="GHXE" || tag=="GHXZ"),"invalid GHX footer");
     manifest_offset_=le(footer,4,8); U length=le(footer,12,8);
     check(manifest_offset_>=8 && manifest_offset_<=size-52 && length>0 &&
-          length<=limits::manifest_bytes()+(revision_==3?9u:0u) && length==size-52-manifest_offset_,"invalid manifest bounds");
+          length<=limits::manifest_bytes()+(revision_>=3?9u:0u) && length==size-52-manifest_offset_,"invalid manifest bounds");
     seek(file_,manifest_offset_); manifest_=read(file_,static_cast<std::size_t>(length));
     hash(manifest_,V(footer).substr(20,32));
     bool root_compressed=false;
-    if(revision_==3) {
+    if(revision_>=3) {
         check(manifest_.size()>9,"truncated root envelope");
         auto mode=static_cast<unsigned char>(manifest_[0]);auto n=le(manifest_,1,8);
         check(mode<=1 && n>0 && n<=limits::manifest_bytes() &&
@@ -200,9 +200,22 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         raw.resize(std::size_t(n));manifest_=std::move(raw);
     }
     auto root=parse(manifest_,limits::manifest_nodes());
-    check(root.type==Node::Object && root.object.size()==(revision_==3?8u:revision_==2?4u:3u),"invalid manifest schema");
+    check(root.type==Node::Object && root.object.size()==(revision_==5?9u:revision_>=3?8u:revision_==2?4u:3u),"invalid manifest schema");
     total_=unsigned_number(root.at("notes"));
-    if(revision_==3) {
+    if(revision_==5){
+        const auto& bank=root.at("models");
+        check(bank.type==Node::Array&&bank.array.size()==5,"invalid model bank");
+        for(unsigned i=0;i<5;++i){
+            const auto& model=bank.array[i];U sum=0;
+            check(model.type==Node::Array&&model.array.size()==256,"invalid model table");
+            for(unsigned b=0;b<256;++b){
+                auto n=unsigned_number(model.array[b]);check(n>0&&n<=4096-sum,"invalid model frequency");
+                sum+=n;models_[i][b]=static_cast<unsigned>(n);
+            }
+            check(sum==4096,"invalid model sum");
+        }
+    }
+    if(revision_>=3) {
         auto root_pos=manifest_offset_;
         auto block_count=unsigned_number(root.at("blocks"));
         auto rows=unsigned_number(root.at("page_rows"));
@@ -213,7 +226,7 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         paged_indexed_=indexed.text=="true";
         check(rows>=1 && rows<=4096 && block_count<=std::numeric_limits<std::size_t>::max() &&
               manifest_offset_>=8 && manifest_offset_<=directory_ && directory_<=root_pos &&
-              block_count<=(manifest_offset_-8)/53 && block_count<=total_ &&
+              block_count<=(manifest_offset_-8)/(revision_>=4?36:53) && block_count<=total_ &&
               (block_count || (manifest_offset_==8 && total_==0)),"invalid paged layout");
         paged_blocks_=static_cast<std::size_t>(block_count);page_rows_=static_cast<std::size_t>(rows);
         page_count_=paged_blocks_/page_rows_+(paged_blocks_%page_rows_!=0);
@@ -274,7 +287,7 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     }
 }
 void Reader::load_page(std::size_t page) {
-    check(revision_==3 && page<page_count_,"page index out of range");
+    check(revision_>=3 && page<page_count_,"page index out of range");
     if(page==cached_page_)return;
     seek(file_,directory_+U(page)*56);auto entry=read(file_,56);
     auto pos=le(entry,0,8),first=le(entry,8,8),stored=le(entry,16,4),raw=le(entry,20,4);
@@ -341,7 +354,7 @@ void Reader::load_page(std::size_t page) {
 }
 U Reader::block_offset(std::size_t i) {
     check(i<blocks(),"block index out of range");
-    if(revision_!=3)return offsets_[i];
+    if(revision_<3)return offsets_[i];
     load_page(i/page_rows_);return page_cache_[i%page_rows_].offset;
 }
 std::array<std::string,3> Reader::block_bounds(std::size_t i) {
@@ -369,15 +382,30 @@ void VerifiedBlock::visit(const NoteVisitor& visitor) const {
 U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,VerifiedBlock* result) {
     check(index<blocks(),"block index out of range");
     U start=block_offset(index), end=index+1<blocks()?block_offset(index+1):manifest_offset_;
-    check(end>=start && end-start>=52,"truncated block");
-    seek(file_,start); auto header=read(file_,52); V h(header);
-    check(h.substr(0,4)=="BLK1" && h.substr(5,3)==V("\0\0\0",3),"invalid block header");
-    U count=le(h,8,4), raw=le(h,12,4), stored=le(h,16,4);
-    check(raw>0 && raw<=max_block && stored>0 && stored<=max_block &&
-          count>0 && count<=raw/8 && count<=budget && stored==end-start-52,"invalid block sizes or budget");
+    check(end>=start&&end-start>=(revision_>=4?36u:53u),"truncated block");
+    seek(file_,start);U count=0,raw=0,stored=0;
+    unsigned codec=0;std::string checksum,header;
+    if(revision_>=4){
+        U consumed=0;
+        auto byte=[&](){check(consumed<end-start-32,"truncated compact block integer");
+            ++consumed;return unsigned(static_cast<unsigned char>(read(file_,1)[0]));};
+        auto var=[&](){U n=0;for(unsigned i=0;i<4;++i){
+            auto b=byte();n|=U(b&127)<<(7*i);
+            if(b<128){check(!i||b,"noncanonical compact block integer");return n;}}
+            throw std::runtime_error("oversized compact block integer");};
+        codec=byte();count=var();raw=var();checksum=read(file_,32);stored=end-start-consumed-32;
+    }else{
+        header=read(file_,52);V h(header);
+        check(h.substr(0,4)=="BLK1"&&h.substr(5,3)==V("\0\0\0",3),"invalid block header");
+        codec=static_cast<unsigned char>(h[4]);count=le(h,8,4);raw=le(h,12,4);stored=le(h,16,4);
+        checksum=h.substr(20,32);check(stored==end-start-52,"invalid block extent");
+    }
+    check(raw>0&&raw<=max_block&&stored>0&&stored<=max_block&&
+          count>0&&count<=raw/8&&count<=budget,"invalid block sizes or budget");
     auto packed=read(file_,static_cast<std::size_t>(stored));
-    auto bytes=decode_block(static_cast<unsigned char>(h[4]),packed,static_cast<std::size_t>(raw));
-    hash(bytes,h.substr(20,32));
+    check(codec!=27||revision_==5,"trained codec requires revision 5");
+    auto bytes=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
+    hash(bytes,checksum);
     V data(bytes); std::size_t pos=0; U found=0,previous=0;
     while(pos<data.size()) {
         check(data.size()-pos>=8,"truncated note record");
@@ -393,9 +421,19 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
         previous=section;
     }
     check(found==count,"actual block count differs from declaration");
-    if(revision_==3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(bytes));
+    if(revision_>=3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(bytes));
     if(result){
-        result->encoded_=std::move(header);result->encoded_+=packed;
+        // Standalone payloads can be reused in our legacy writer by
+        // reframing only the header. Trained payloads depend on the bank
+        // and must be decoded/re-encoded for a revision 1–3 destination.
+        if(codec!=27){
+            if(revision_>=4){
+                header="BLK1";header.push_back(char(codec));header.append(3,'\0');
+                for(auto n:{count,raw,stored})for(unsigned i=0;i<4;++i)header.push_back(char((n>>(8*i))&255));
+                header+=checksum;
+            }
+            result->encoded_=std::move(header);result->encoded_+=packed;
+        }
         result->raw_=std::move(bytes);result->count_=found;
         result->last_=static_cast<std::uint32_t>(previous);
     }

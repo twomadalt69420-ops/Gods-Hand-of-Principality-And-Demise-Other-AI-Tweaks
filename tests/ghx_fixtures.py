@@ -75,15 +75,35 @@ def archive(path, notes, indexed=False, compact=False, corrupt=False, chunk=0, w
     out+=struct.pack("<4sQQ32s",b"GHXZ" if compact else b"GHXE",offset,len(data),hashlib.sha256(data).digest())
     path.write_bytes(out)
 
-def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False):
+def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revision=3, trained=False, bad_bank=False):
     # Independent rev3 directory construction from a flat rev2 fixture.
     data=source.read_bytes()
     tag,offset,length,_=struct.unpack("<4sQQ32s",data[-52:])
     meta=data[offset:offset+length]
     if tag==b"GHXZ":meta=zlib.decompress(meta[4:])
     root=json.loads(meta)
-    out=bytearray(data[:offset])
-    struct.pack_into("<I",out,4,3)
+    out=bytearray(data[:8])
+    struct.pack_into("<I",out,4,revision)
+    new_offsets=[]
+    for i, start in enumerate(root["blocks"]):
+        end=root["blocks"][i+1] if i+1<len(root["blocks"]) else offset
+        new_offsets.append(len(out))
+        if revision==3:
+            out+=data[start:end]
+        else:
+            _,codec,count,raw,stored,checksum=struct.unpack_from("<4sB3xIII32s",data,start)
+            packed=data[start+52:end]
+            assert len(packed)==stored
+            if trained:
+                # Single explicit [0,0,0], section zero per block.
+                # Codec 27 with independent raw column substreams.
+                assert count==1 and raw==15
+                cols=[b"\0",b"\0\0",b"\0\0",b"\0\0",b"\0"]
+                packed=var(1)+b"".join(b"\0"+var(len(x)) for x in cols)+b"".join(cols)
+                codec=27
+            out+=bytes([codec])+var(count)+var(raw)+checksum+packed
+    offset=len(out)
+    root["blocks"]=new_offsets
     entries=[]
     for start in range(0,len(root["blocks"]),rows):
         block_offsets=root["blocks"][start:start+rows]
@@ -104,10 +124,11 @@ def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False):
     manifest={"chart":root["chart"],"notes":root["notes"],"blocks":len(root["blocks"]),
               "page_rows":rows,"block_end":offset,"directory":directory,
               "directory_sha256":hashlib.sha256(directory_bytes).hexdigest(),"indexed":indexed}
+    if revision==5:manifest["models"]=[[1 if bad_bank else 16]*256 for _ in range(5)]
     raw=json.dumps(manifest,separators=(",",":")).encode()
     envelope=b"\0"+struct.pack("<Q",len(raw))+raw
     pos=len(out);out+=envelope
-    out+=struct.pack("<4sQQ32s",b"GHP3",pos,len(envelope),hashlib.sha256(envelope).digest())
+    out+=struct.pack("<4sQQ32s",f"GHP{revision}".encode(),pos,len(envelope),hashlib.sha256(envelope).digest())
     dest.write_bytes(out)
 
 def main():
@@ -119,6 +140,11 @@ def main():
     archive(root/"spanning.ghx",notes,True,True,chunk=5)
     archive(root/"rev3-source.ghx",notes,True,True,chunk=1)
     paged_archive(root/"rev3-source.ghx",root/"rev3.ghx")
+    paged_archive(root/"rev3-source.ghx",root/"rev4.ghx",revision=4)
+    paged_archive(root/"rev3-source.ghx",root/"rev5.ghx",revision=5)
+    paged_archive(root/"rev3-source.ghx",root/"rev5-bad-bank.ghx",revision=5,bad_bank=True)
+    archive(root/"trained-source.ghx",[(0,[0,0,0])]*3,True,True,chunk=1)
+    paged_archive(root/"trained-source.ghx",root/"rev5-trained.ghx",revision=5,trained=True)
     paged_archive(root/"rev3-source.ghx",root/"rev3-wrong-bounds.ghx",corrupt_bounds=True)
     paged_archive(root/"rev3-source.ghx",root/"rev3-unindexed.ghx",indexed=False)
     archive(root/"corrupt.ghx",notes,corrupt=True)

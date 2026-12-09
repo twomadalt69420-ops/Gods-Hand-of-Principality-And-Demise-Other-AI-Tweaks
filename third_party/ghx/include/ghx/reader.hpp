@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include "ghx/codec.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -32,6 +33,7 @@ public:
     std::uint32_t first_section() const noexcept {return first_;}
     std::uint32_t last_section() const noexcept {return last_;}
     void visit(const NoteVisitor&) const;
+    bool reusable() const noexcept {return !encoded_.empty();}
 private:
     VerifiedBlock()=default;
     friend class Reader;
@@ -49,8 +51,8 @@ public:
     unsigned revision() const noexcept { return revision_; }
     const std::vector<std::array<std::string,3>>& temporal_index() const noexcept { return temporal_; }
     std::uint64_t declared_notes() const noexcept { return total_; }
-    std::size_t blocks() const noexcept { return revision_==3?paged_blocks_:offsets_.size(); }
-    bool indexed() const noexcept { return revision_==2 || (revision_==3 && paged_indexed_); }
+    std::size_t blocks() const noexcept { return revision_>=3?paged_blocks_:offsets_.size(); }
+    bool indexed() const noexcept { return revision_==2 || (revision_>=3 && paged_indexed_); }
     // Returns a copy, independent of the page cache lifetime.
     std::array<std::string,3> block_bounds(std::size_t index);
     std::size_t directory_pages() const noexcept { return page_count_; }
@@ -80,6 +82,7 @@ private:
     std::size_t paged_blocks_=0,page_rows_=0,page_count_=0,cached_page_=static_cast<std::size_t>(-1);
     std::uint64_t directory_=0;
     bool paged_indexed_=false;
+    ModelBank models_{};
     void load_page(std::size_t page);
     std::uint64_t block_offset(std::size_t index);
 };

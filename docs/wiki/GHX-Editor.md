@@ -247,3 +247,13 @@ archive and temporal directory. Import and incremental save compute the
 candidate digest in that same pass rather than decoding all records twice.
 The visitor is provisional until successful construction, and cannot be
 used with the opt-in trusted-index mode. No verification is omitted.
+
+Revision 4 and 5 archives can now be read, queried, edited and exported.
+The reader validates compact headers, model bank shape/frequency sums,
+and every raw block digest. When saving to revision 1–3, non-trained
+payloads can be reused with a reconstructed legacy header. Codec 27
+payloads are re-encoded because their shared model bank is not portable
+into a legacy archive. This is read compatibility only: writer output
+remains revision 1–3. The independent Python fixtures include rev4,
+rev5, invalid banks and codec 27 with raw column substreams; trained
+entropy substreams still need dedicated interop tests.

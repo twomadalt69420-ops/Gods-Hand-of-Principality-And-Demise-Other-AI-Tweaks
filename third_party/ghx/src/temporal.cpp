@@ -261,7 +261,7 @@ struct TemporalReader::Impl {
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
         auto count=reader.blocks();
-        paged=reader.revision()==3;
+        paged=reader.revision()>=3;
         if(paged) {
             if(o.trust_embedded_index && reader.indexed())total=reader.declared_notes();
             else {

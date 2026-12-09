@@ -248,6 +248,18 @@ int main(int argc,char** argv){
             auto trust=ghx::StreamingOptions{};trust.trust_embedded_index=true;
             rejects([&]{ghx::TemporalReader invalid(path,trust,[](const ghx::NoteRecord&){});});
         }
+        for(const auto* name:{"rev4.ghx","rev5.ghx","rev5-trained.ghx"}){
+            auto path=dir/name;ghx::Reader direct(path);
+            auto count=direct.visit_all();check(count==(std::string(name)=="rev5-trained.ghx"?3:5),"compact archive record count");
+            GhxEditor editor(path);editor.reset("0","1000");
+            check(editor.next().records.size()==count,"compact archive query");
+            auto dest=dir/(std::string(name)+".copy.ghx");fs::remove(dest);
+            ghx::WriterOptions options;options.indexed=true;options.page_rows=2;
+            auto report=editor.save(dest,options,true);ghx::Reader copy(dest);
+            check(copy.revision()==3&&copy.visit_all()==count&&report.written==count,"compact archive save");
+            check(report.reusedBlocks==(std::string(name)=="rev5-trained.ghx"?0:5),"trained payload must be rewritten");
+        }
+        rejects([&]{GhxEditor invalid(dir/"rev5-bad-bank.ghx");});
         GhxEditor rev3(dir/"rev3.ghx");
         rev3.resetEffective("0","1000");
         size_t count3=0;for(;;){auto pg=rev3.nextEffective(1);count3+=pg.records.size();if(pg.done)break;}

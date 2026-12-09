@@ -612,7 +612,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
                 flush(original.first_section());
                 // An insertion before the final section must appear between
                 // original rows, so this block cannot be reused intact.
-                if(add==ordered.end()||add->second->section>=original.last_section()){
+                if(original.reusable()&&(add==ordered.end()||add->second->section>=original.last_section())){
                     writer.append_verified_block(original);
                     original.visit([&](const ghx::NoteRecord& n){
                         account(n);recordHash(expected,n);++report.written;
