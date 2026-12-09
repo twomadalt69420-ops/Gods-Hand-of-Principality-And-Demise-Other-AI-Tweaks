@@ -19,6 +19,7 @@ public:
     // New practice attempt: skip earlier heads unjudged, no synthetic sustain hit.
     void seekPractice(double songMs,const SessionConfig& config);
     uint64_t skippedNotes() const {return skipped_;}
+    std::vector<GhxPageNote> crossingAt(double target,size_t maxRecords=65536) {return source_->crossingAt(target,maxRecords);}
     // One in-memory checkpoint. Save after consuming events; restores exact
     // Session state, not graphics/audio/scripts. Replaces previous checkpoint.
     void saveCheckpoint();

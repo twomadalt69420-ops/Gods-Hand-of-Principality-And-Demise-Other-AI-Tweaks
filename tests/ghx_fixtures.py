@@ -103,11 +103,17 @@ def main():
     shutil.copyfile(song/"Inst.wav",psych/"Inst.wav")
     (psych/"events.json").write_text(json.dumps({"events":[[300,[["Change Song Name","GHX changed",""]]]]}))
     (psych/"paged.lua").write_text("""local checked = false
+local diagnosed = false
 function onCreate()
     if ghxPaged and ghxTotalRecords == '5' then debugPrint('GHX_LUA_ADMITTED') end
 end
 function onUpdate(elapsed)
-    if checked or getProperty('notes.length') < 2 then return end
+    local n = getProperty('notes.length')
+    if not diagnosed and n ~= nil and n > 0 then
+        debugPrint('GHX_LUA_WINDOW_COUNT:', tostring(n), ':', tostring(getPropertyFromGroup('notes', 0, 'ghxRecordId')))
+        diagnosed = true
+    end
+    if checked or n == nil or n < 2 then return end
     local first, second = nil, nil
     for i = 0, getProperty('notes.length') - 1 do
         local id = getPropertyFromGroup('notes', i, 'ghxRecordId')

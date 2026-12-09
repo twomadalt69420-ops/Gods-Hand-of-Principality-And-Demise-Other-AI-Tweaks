@@ -93,6 +93,8 @@ int main(int argc,char** argv) {
          s.seekPractice(100,cfg);check(s.skippedNotes()==0,"seek omitted duplicate boundary");
          s.update(100);check(s.session().judged()==Count(2),"seek duplicate judgment");
          s.clearEvents();s.seekPractice(201,cfg);check(s.skippedNotes()==3,"seek prefix count");
+         auto crossing=s.crossingAt(201);check(crossing.size()==1&&crossing[0].id==2,"crossing sustain lost");
+         check(s.crossingAt(200).empty()&&s.crossingAt(225).empty(),"crossing boundary");
          check(s.session().judged().isZero(),"seek did not reset score");
          s.update(1000);check(s.allResolved()&&s.loadedNotes()==2&&s.session().judged()==Count(1),"seek suffix judgment");
          s.seekPractice(10000,cfg);s.update(10000);check(s.allResolved()&&s.skippedNotes()==5&&s.loadedNotes()==0,"seek beyond end");}
@@ -104,6 +106,7 @@ int main(int argc,char** argv) {
          for(double t=-1000;t<=1000;t+=5){s.update(t);s.clearEvents();}
          check(s.session().isHolding(1,0),"checkpoint fixture lacks active hold");
          s.saveCheckpoint();auto id=s.loadedNotes();auto score=s.session().score;
+         auto crossing=s.crossingAt(15000);check(!crossing.empty()&&crossing.front().id==0,"long crossing sustain");
          for(double t=1005;t<=25000;t+=5){s.update(t);s.clearEvents();}
          auto expected=std::make_unique<Session>(s.session());
          check(s.restoreCheckpoint()==1000&&s.loadedNotes()==id&&s.session().score==score&&s.session().isHolding(1,0),"checkpoint state mismatch");

@@ -130,3 +130,16 @@ notes, timing samples and bookkeeping), not a copy of the complete chart.
 Not a persistent save format. A checkpoint does not restore mixer, scene,
 script, or renderer state; normal Freeplay still disallows arbitrary seek
 and rewind. No ranking or replay submission is enabled.
+
+The read-only crossingAt(target) query uses the prefix maximum sustain end
+and verifies each selected page. It returns physical IDs of sustains with
+head < target < end (strict boundaries), in archive order, with a default
+65,536-record budget. It restores the source continuation and current page
+on return, so a query does not consume gameplay records. The query may
+scan many pages if a very long sustain crosses them. It does not create
+judgment state or assign synthetic hits. The headless CLI exposes practice
+seek and crossing sustain count with:
+
+```sh
+ghx-paged-play chart.ghx --seek-ms 30000
+```

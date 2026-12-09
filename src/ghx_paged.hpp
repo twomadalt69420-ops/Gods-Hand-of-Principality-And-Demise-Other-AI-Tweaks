@@ -26,6 +26,8 @@ public:
     size_t seek(double target);
     const std::vector<GhxPageNote>& currentPage() const;
     uint64_t currentOrdinal() const;
+    // Read-only crossing sustains (head < target < end). Does not move the gameplay cursor.
+    std::vector<GhxPageNote> crossingAt(double target,size_t maxRecords=65536);
     size_t cachedNotes() const;
     GhxPageStats stats() const;
 private:

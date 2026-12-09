@@ -13,10 +13,16 @@ static uint64_t number(std::string_view text) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N]\n";return 2;}
+        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N]\n";return 2;}
         GhxPagingConfig p;uint64_t step=4,maxSteps=10000000;
+        double begin=-1000;bool seek=false;
         for(int i=2;i<argc;++i) {
             std::string_view opt=argv[i];if(i+1==argc)throw std::runtime_error("missing option value");
+            if(opt=="--seek-ms") {
+                std::string v=argv[++i];size_t pos=0;begin=std::stod(v,&pos);
+                if(pos!=v.size()||!std::isfinite(begin))throw std::runtime_error("invalid seek time");
+                seek=true;continue;
+            }
             auto n=number(argv[++i]);
             if(opt=="--step-ms"&&n<=1000)step=n;
             else if(opt=="--max-active"&&n<=UINT32_MAX)p.maxActiveNotes=size_t(n);
@@ -25,20 +31,23 @@ int main(int argc,char** argv) {
             else if(opt=="--max-steps")maxSteps=n;
             else throw std::runtime_error("unknown option or invalid limit");
         }
-        SessionConfig cfg;cfg.botplay=true;
+        SessionConfig cfg;cfg.botplay=true;cfg.practice=seek;
         auto t0=std::chrono::steady_clock::now();GhxPagedSession session(argv[1],cfg,p);
         auto t1=std::chrono::steady_clock::now();
-        double end=session.metadata().lengthMs+1000;
-        if(!std::isfinite(end)||end>double(maxSteps)*double(step)-1000)throw std::runtime_error("simulation step budget exceeded");
+        size_t crossing=0;
+        if(seek){session.seekPractice(begin,cfg);crossing=session.crossingAt(begin).size();}
+        double end=std::max(begin,session.metadata().lengthMs+1000);
+        if(!std::isfinite(end)||end-begin>double(maxSteps-1)*double(step))throw std::runtime_error("simulation step budget exceeded");
         uint64_t steps=0;
-        for(double t=-1000;t<=end;t+=double(step)) {
+        for(double t=begin;t<=end;t+=double(step)) {
             if(++steps>maxSteps)throw std::runtime_error("simulation step budget exceeded");
             session.update(t);session.clearEvents();
         }
-        if(!session.allResolved()||session.loadedNotes()!=session.metadata().rawNoteCount.sat64())
+        if(!session.allResolved()||session.loadedNotes()+session.skippedNotes()!=session.metadata().rawNoteCount.sat64())
             throw std::runtime_error("simulation incomplete");
         auto t2=std::chrono::steady_clock::now();auto& s=session.session();
-        std::cout<<"{\"verified_notes\":"<<session.loadedNotes()<<",\"peak_active_notes\":"<<session.peakActiveNotes()
+        std::cout<<"{\"verified_notes\":"<<session.metadata().rawNoteCount.sat64()<<",\"loaded_notes\":"<<session.loadedNotes()
+                 <<",\"skipped_notes\":"<<session.skippedNotes()<<",\"crossing_sustains\":"<<crossing<<",\"peak_active_notes\":"<<session.peakActiveNotes()
                  <<",\"page_record_limit\":"<<p.maxPageNotes<<",\"score\":\""<<s.score.str()<<"\",\"judged\":\""<<s.judged().str()
                  <<"\",\"misses\":\""<<s.misses.str()<<"\",\"opponent_hits\":\""<<s.opponentHits.str()
                  <<"\",\"index_seconds\":"<<std::chrono::duration<double>(t1-t0).count()

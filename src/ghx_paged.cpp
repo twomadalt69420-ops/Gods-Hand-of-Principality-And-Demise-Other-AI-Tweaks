@@ -47,7 +47,7 @@ struct GhxGameplaySource::Impl {
     Chart chart;
     GhxPageOptions options;
     size_t rows;
-    struct PageIndex {GhxPageCursor cursor;uint64_t first;double maxStart;std::array<uint8_t,32> hash;};
+    struct PageIndex {GhxPageCursor cursor;uint64_t first;double maxStart,prefixEnd;std::array<uint8_t,32> hash;};
     std::vector<PageIndex> fingerprints;
     std::vector<GhxPageNote> cache;
     size_t current=0;
@@ -74,6 +74,7 @@ struct GhxGameplaySource::Impl {
         for(;;) {
             auto cursor=source.cursor();uint64_t firstId=total;
             double maxStart=-std::numeric_limits<double>::infinity();
+            double prefixEnd=fingerprints.empty()?maxStart:fingerprints.back().prefixEnd;
             auto page=source.next(rows);Sha256 hash;
             require(page.done||!page.records.empty(),"GHX pagination stalled");
             for(const auto& record:page.records) {
@@ -81,12 +82,13 @@ struct GhxGameplaySource::Impl {
                 auto r=parseRecord(record);
                 if(!first && r.time<previous)sorted=false;
                 first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
+                prefixEnd=std::max(prefixEnd,r.time+double(float(r.length)));
                 ++stats.dataCount[size_t(r.lane)];
                 if(!r.type.empty())require(stats.typeIndex(r.type)!=0,"too many GHX types");
                 fingerprint(hash,record);++total;
             }
             require(fingerprints.size()<options.indexBytes/(2*sizeof(fingerprints[0])),"GHX gameplay fingerprint index exceeds budget");
-            fingerprints.push_back({cursor,firstId,maxStart,hash.finish()});
+            fingerprints.push_back({cursor,firstId,maxStart,prefixEnd,hash.finish()});
             if(page.done)break;
         }
         require(total==source.notes(),"GHX timestamps outside finite gameplay range or count mismatch");
@@ -167,6 +169,33 @@ size_t GhxGameplaySource::seek(double target) {
 }
 const std::vector<GhxPageNote>& GhxGameplaySource::currentPage() const{return impl_->cache;}
 uint64_t GhxGameplaySource::currentOrdinal() const{return impl_->ordinal-impl_->cache.size();}
+std::vector<GhxPageNote> GhxGameplaySource::crossingAt(double target,size_t maxRecords) {
+    require(impl_->sorted&&std::isfinite(target)&&maxRecords>0&&maxRecords<=65536,"invalid GHX crossing query");
+    auto first=std::upper_bound(impl_->fingerprints.begin(),impl_->fingerprints.end(),target,
+        [](double t,const auto& p){return t<p.prefixEnd;});
+    auto cursor=impl_->source.cursor();auto index=impl_->current;auto ordinal=impl_->ordinal;
+    bool done=impl_->finished;auto saved=std::move(impl_->cache);
+    auto restore=[&] {
+        impl_->source.resume(cursor);impl_->current=index;impl_->ordinal=ordinal;
+        impl_->finished=done;impl_->cache=std::move(saved);
+    };
+    std::vector<GhxPageNote> result;
+    try {
+        for(size_t i=size_t(first-impl_->fingerprints.begin());i<impl_->fingerprints.size();++i) {
+            const auto& page=restorePage(i);
+            bool past=false;
+            for(const auto& item:page) {
+                if(item.note.time>=target){past=true;break;}
+                if(item.note.length>0&&item.note.time+double(item.note.length)>target) {
+                    require(result.size()<maxRecords,"GHX crossing sustain budget exceeded");
+                    result.push_back(item);
+                }
+            }
+            if(past)break;
+        }
+    }catch(...){restore();throw;}
+    restore();return result;
+}
 size_t GhxGameplaySource::cachedNotes() const{return impl_->cache.size();}
 GhxPageStats GhxGameplaySource::stats() const{return impl_->source.stats();}
 }

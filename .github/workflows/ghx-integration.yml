@@ -27,6 +27,7 @@ jobs:
       - run: python3 tests/ghx_paged_gameplay_fixtures.py build/ghx/fixtures
       - run: build/ghx/ghx_paged_gameplay_test build/ghx/fixtures
       - run: build/ghx/ghx-paged-play build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
+      - run: build/ghx/ghx-paged-play build/ghx/fixtures/indexed.ghx --seek-ms 201 --page-records 1
       - name: Paged query benchmark (100000 explicit records)
         run: |
           build/ghx/ghx-pages build/ghx/fixtures/large.ghx 1000 1001 --page-records 511 > build/ghx/pages.json
@@ -54,6 +55,7 @@ jobs:
       - run: python tests/ghx_paged_gameplay_fixtures.py build/ghx/fixtures
       - run: build/ghx/Release/ghx_paged_gameplay_test.exe build/ghx/fixtures
       - run: build/ghx/Release/ghx-paged-play.exe build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
+      - run: build/ghx/Release/ghx-paged-play.exe build/ghx/fixtures/indexed.ghx --seek-ms 201 --page-records 1
       - run: build/ghx/Release/ghx-pages.exe build/ghx/fixtures/large.ghx 1000 1001 --page-records 511
       - run: cmake --install build/ghx --config Release --prefix dist/GodsHand-GHX --component game
       - run: Copy-Item build/ghx/Release/ghx-pages.exe dist/GodsHand-GHX/
