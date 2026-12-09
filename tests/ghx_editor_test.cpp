@@ -289,6 +289,27 @@ int main(int argc,char** argv){
          ghx::Reader rd(forced);check(rd.revision()==5&&rd.visit_all()==384,"native trained archive");
          GhxEditor reopened(forced);reopened.reset("0","1000");
          check(reopened.next().records.size()==384,"trained import temporal query");}
+        // Train directly from an edited GHX, with a precise replacement,
+        // deletion and insertion. No intermediate JSON is involved.
+        {GhxEditor editor(dir/"rev5-entropy.ghx");
+         const std::string replacement="[0.00000000000000000001,0,0]";
+         editor.replace({0,0},replacement);editor.erase({0,1});
+         editor.append(0,"[999,0,0]");
+         auto base=dir/"edited-train-base.ghx",best=dir/"edited-train-best.ghx",forced=dir/"edited-train-force.ghx";
+         fs::remove(base);fs::remove(best);fs::remove(forced);
+         ghx::WriterOptions o;o.indexed=true;o.page_rows=2;o.compact_blocks=true;o.block_size=1920;
+         auto a=editor.save(base,o,true),b=editor.save(best,o,true,true),c=editor.save(forced,o,true,true,true);
+         check(a.revision==4&&c.revision==5&&a.written==384&&b.written==384&&c.written==384,"trained edited count/revision");
+         check(b.replaced==1&&b.removed==1&&b.added==1&&fs::file_size(best)<=fs::file_size(base),"trained edited selection");
+         for(const auto& file:{base,best,forced}){
+             ghx::Reader rd(file);uint64_t count=0;
+             rd.visit_all([&](const ghx::NoteRecord& n){
+                 check(n.section==0&&n.json==(count==0?replacement:count==383?"[999,0,0]":"[0,0,0]"),"trained edited record");
+                 ++count;
+             });
+             check(count==384,"trained edited record count");
+         }
+         rejects([&]{editor.save(forced,o,true,true,true);});}
         // Native revision 4 write, exact payload reuse and conversion of
         // trained records into standalone compressed blocks.
         for(const auto* name:{"rev3.ghx","rev4.ghx","rev5-trained.ghx"}){

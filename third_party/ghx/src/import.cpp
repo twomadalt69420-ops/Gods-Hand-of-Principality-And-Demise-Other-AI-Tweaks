@@ -167,6 +167,26 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
     Parser parser(in,visitor,budget);auto skeleton=parser.parse();
     validate_json_value(skeleton);return {parser.count(),std::move(skeleton)};
 }
+U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,V skeleton,WriterOptions options){
+    check(options.compact_blocks&&options.page_rows&&!options.models,"training requires compact paged baseline");
+    Reader baseline(source);
+    check(baseline.revision()==4&&baseline.declared_notes()<=options.max_notes,"invalid training baseline");
+    check(baseline.manifest_json().starts_with("{\"chart\":"+S(skeleton)+",\"notes\":"),"training skeleton mismatch");
+    ModelHistogram histogram{};U count=0;
+    for(std::size_t b=0;b<baseline.blocks();++b){
+        auto block=baseline.read_verified_block(b,options.max_notes-count);
+        collect_models(block.raw_records(),histogram);count+=block.notes();
+    }
+    check(count==baseline.declared_notes(),"training record count mismatch");
+    options.models=std::make_shared<const ModelBank>(normalize_models(histogram));
+    Writer writer(out,options);count=0;
+    for(std::size_t b=0;b<baseline.blocks();++b){
+        auto block=baseline.read_verified_block(b,options.max_notes-count);
+        writer.append_verified_block(block);count+=block.notes();
+    }
+    check(count==baseline.declared_notes()&&writer.finish(skeleton)==count,"trained writer count mismatch");
+    return count;
+}
 U pack_json(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,
             std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models) {
     check(!force_models||train_models,"force models requires training");
@@ -204,23 +224,8 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     if(train_models){
         auto trained=temp.dir/"trained.ghx";
         {
-            Reader baseline(candidate);
-            ModelHistogram histogram{};
-            U count=0;
-            for(std::size_t b=0;b<baseline.blocks();++b){
-                auto block=baseline.read_verified_block(b,options.max_notes-count);
-                collect_models(block.raw_records(),histogram);count+=block.notes();
-            }
-            check(count==total,"training record count mismatch");
-            auto trained_options=options;
-            trained_options.models=std::make_shared<const ModelBank>(normalize_models(histogram));
             std::ofstream out(trained,std::ios::binary);check(bool(out),"cannot create trained candidate");
-            Writer writer(out,trained_options);count=0;
-            for(std::size_t b=0;b<baseline.blocks();++b){
-                auto block=baseline.read_verified_block(b,options.max_notes-count);
-                writer.append_verified_block(block);count+=block.notes();
-            }
-            check(count==total&&writer.finish(expectedSkeleton)==total,"trained writer count mismatch");
+            check(write_trained_candidate(candidate,out,expectedSkeleton,options)==total,"trained writer count mismatch");
             out.close();check(bool(out),"could not close trained candidate");
         }
         verify(trained);

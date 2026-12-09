@@ -39,7 +39,7 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--train-models|--force-models]\n"
-                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--page-rows N] [--compact-blocks]\n";return 2;
+                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--page-rows N] [--compact-blocks] [--train-models|--force-models]\n";return 2;
         }
         std::string command=argv[2];
         if(command=="import-json"&&argc>=4){
@@ -100,9 +100,9 @@ int main(int argc,char** argv){
             }
             if(!ops.eof())throw std::runtime_error("operation read failed");
             ghx::WriterOptions options;options.max_notes=admission.reader.maxNotes;options.workers=2;
-            bool reuse=false;
+            bool reuse=false,train=false,force=false;
             for(int i=5;i<argc;++i){
-                std::string option=argv[i];if(option=="--reuse-blocks"){reuse=true;continue;}if(option=="--compact-blocks"){options.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
+                std::string option=argv[i];if(option=="--reuse-blocks"){reuse=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";continue;}if(option=="--compact-blocks"){options.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")options.profile=ghx::CompressionProfile::fast;
@@ -120,10 +120,12 @@ int main(int argc,char** argv){
                     options.block_size=size_t(n);
                 }else throw std::runtime_error("unknown option: "+option);
             }
-            auto r=std::filesystem::path(argv[4]).extension()==".json"?editor.exportJson(argv[4]):editor.save(argv[4],options,reuse);
+            const bool json=std::filesystem::path(argv[4]).extension()==".json";
+            if(json&&train)throw std::runtime_error("model training requires GHX output");
+            auto r=json?editor.exportJson(argv[4]):editor.save(argv[4],options,reuse,train,force);
             std::cout<<"{\"original\":"<<r.original<<",\"removed\":"<<r.removed<<",\"added\":"<<r.added
                      <<",\"replaced\":"<<r.replaced<<",\"written\":"<<r.written
-                     <<",\"reused_blocks\":"<<r.reusedBlocks<<",\"reused_records\":"<<r.reusedRecords<<"}\n";
+                     <<",\"revision\":"<<r.revision<<",\"reused_blocks\":"<<r.reusedBlocks<<",\"reused_records\":"<<r.reusedRecords<<"}\n";
         }else throw std::runtime_error("invalid command");
         return 0;
     }catch(const std::exception& e){std::cerr<<"GHX edit: "<<e.what()<<'\n';return 1;}

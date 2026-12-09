@@ -30,6 +30,7 @@ struct GhxEditOptions {
 struct GhxEditReport {
     uint64_t original=0,removed=0,added=0,replaced=0,written=0;
     uint64_t reusedBlocks=0,reusedRecords=0;
+    unsigned revision=0; // 0 for JSON; reuse counters refer to baseline pass
 };
 // Thread-confined transactional editor. Source must stay immutable.
 // Original addresses remain stable; inserted addresses use {SIZE_MAX,id}.
@@ -89,7 +90,7 @@ public:
     // Fresh destination only. Stream, verify, then publish by no-overwrite link.
     // Optional reuse preserves compressed bytes of unmodified source blocks,
     // rather than applying the requested compression profile to those blocks.
-    GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={},bool reuseUnchanged=false);
+    GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={},bool reuseUnchanged=false,bool trainModels=false,bool forceModels=false);
     GhxEditReport exportJson(const std::filesystem::path&);
 private:
     struct Impl;

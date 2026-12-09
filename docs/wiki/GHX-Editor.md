@@ -286,3 +286,14 @@ conformance option, not a size guarantee. Both candidates are independently
 checked against the original ordered source digest and skeleton; temporary
 files are removed on exit. This is native JSON import training, not yet
 training directly from edited archive overlays or an existing GHX source.
+
+Direct edited GHX training uses the same bounded candidate writer as JSON
+import: `ghx-edit SOURCE.ghx apply OPS.txt DEST.ghx --train-models` (or
+`--force-models` for conformance). The baseline is built from the edit
+journal, independently checked against the exact intended record stream,
+then trained and checked against the same digest and skeleton. The smaller
+complete candidate is atomically published unless forced; source integrity
+is checked before publication. GUI F10 cycles balanced, absolute, and
+absolute + trained selection. Reuse counters describe the baseline pass,
+not the number of unchanged payloads in the final trained archive. The
+CLI reports the published revision. JSON export rejects training options.

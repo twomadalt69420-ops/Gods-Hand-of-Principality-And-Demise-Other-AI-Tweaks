@@ -46,6 +46,11 @@ JsonScanResult scan_json(const std::filesystem::path&,const NoteVisitor&,
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={},
                         std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,
                         bool train_models=false,bool force_models=false);
+// Write a candidate using histograms from an independently verified rev4
+// baseline. Caller owns the private temporary stream and must verify the
+// output against the intended ordered records before publication.
+std::uint64_t write_trained_candidate(const std::filesystem::path& baseline,
+                                      std::ostream&,std::string_view skeleton,WriterOptions);
 struct OptimizationResult {
     std::uint64_t notes;
     std::size_t block_size;

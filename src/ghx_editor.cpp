@@ -562,13 +562,19 @@ void GhxEditor::clear(){
     auto& p=*impl_;p.invalidateView();p.changes.clear();p.additions.clear();p.editedChart.reset();p.bytes=0;
     p.undos.clear();p.redos.clear();p.historyUsed=0;
 }
-GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bool reuseUnchanged) {
+GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bool reuseUnchanged,bool trainModels,bool forceModels) {
     auto& p=*impl_;
     require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
     require(fileHash(p.path)==p.sourceHash,"source changed before save");
     GhxEditReport report;report.original=count();
     options.max_notes=std::min(options.max_notes,p.opts.reader.maxNotes);
     options.indexed=true;
+    require(!forceModels||trainModels,"force models requires training");
+    if(trainModels){
+        require(!options.models,"training requires standalone baseline");
+        options.compact_blocks=true;
+        if(!options.page_rows)options.page_rows=p.reader.directory_page_rows()?p.reader.directory_page_rows():32;
+    }
     Temp tmp(dest.has_parent_path()?dest.parent_path():fs::path("."));
     auto candidate=tmp.dir/"candidate.ghx";
     Sha256 expected;
@@ -628,13 +634,28 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         out.close();require(bool(out),"candidate close failed");
     }
     require(report.written==report.original-report.removed+report.added,"edit count mismatch");
-    {
+    const auto intended=expected.finish();
+    auto verify=[&](const fs::path& file){
         Sha256 actual;
-        ghx::TemporalReader temporal(candidate,{options.max_notes,p.opts.reader.cacheBytes,p.opts.reader.indexBytes,false,p.opts.reader.workers},
+        ghx::TemporalReader temporal(file,{options.max_notes,p.opts.reader.cacheBytes,p.opts.reader.indexBytes,false,p.opts.reader.workers},
             [&](const ghx::NoteRecord& n){recordHash(actual,n);});
         require(temporal.fully_verified()&&temporal.notes()==report.written,"candidate index or count mismatch");
         require(skeleton(temporal.manifest_json())==p.currentChart(),"candidate metadata mismatch");
-        require(actual.finish()==expected.finish(),"candidate record digest mismatch");
+        require(actual.finish()==intended,"candidate record digest mismatch");
+    };
+    verify(candidate);
+    report.revision=options.models?5:options.compact_blocks?4:options.page_rows?3:2;
+    if(trainModels){
+        auto trained=tmp.dir/"trained.ghx";
+        {
+            std::ofstream out(trained,std::ios::binary);require(bool(out),"cannot write trained candidate");
+            require(ghx::write_trained_candidate(candidate,out,p.currentChart(),options)==report.written,"trained count mismatch");
+            out.close();require(bool(out),"trained close failed");
+        }
+        verify(trained);
+        if(forceModels||fs::file_size(trained)<fs::file_size(candidate)){
+            candidate=std::move(trained);report.revision=5;
+        }
     }
     require(fileHash(p.path)==p.sourceHash,"source changed during save");
     fs::create_hard_link(candidate,dest); // atomic no-overwrite publication, same filesystem

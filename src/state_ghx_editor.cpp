@@ -56,7 +56,7 @@ class GhxEditorState final:public State {
     Mode mode_=Mode::none;
     std::string field_,status_="Verifying GHX archive...",error_;
     uint32_t section_=0;
-    bool confirmExit_=false,confirmClear_=false,absolute_=false,effective_=true,timeline_=false;
+    bool confirmExit_=false,confirmClear_=false,absolute_=false,train_=false,effective_=true,timeline_=false;
     std::vector<GhxTimelineRow> timelineRows_;
     bool piano_=false,marquee_=false;
     bool eventView_=false;
@@ -282,14 +282,14 @@ class GhxEditorState final:public State {
             }
         }
         // Move exclusive ownership to worker; no concurrent edits.
-        saving_=std::async(std::launch::async,[e=std::move(editor_),dest,absolute=absolute_]() mutable {
+        saving_=std::async(std::launch::async,[e=std::move(editor_),dest,absolute=absolute_,train=train_]() mutable {
             std::string msg;
             try {
                 ghx::WriterOptions options;options.max_notes=e->admissionLimit();options.workers=2;
                 options.page_rows=e->sourcePageRows();
                 options.compact_blocks=e->sourceRevision()>=4;
                 if(absolute)options.profile=ghx::CompressionProfile::absolute;
-                auto r=dest.extension()==".json"?e->exportJson(dest):e->save(dest,options,!absolute);
+                auto r=dest.extension()==".json"?e->exportJson(dest):e->save(dest,options,!absolute,train);
                 msg="Saved "+std::to_string(r.written)+" records: "+display(dest)+" (reused "+std::to_string(r.reusedBlocks)+" blocks)";
             }catch(const std::exception& ex){msg=std::string("Save failed: ")+ex.what();}
             return Saved{std::move(e),std::move(msg)};
@@ -452,7 +452,10 @@ public:
             else if(in.pressed(KEY_F8)){
                 confirmClear_=true;status_="F8 again: discard all pending edits | Esc: cancel";
             }else if(in.pressed(KEY_F9))field(Mode::seek,std::to_string(begin_));
-            else if(in.pressed(KEY_F10)){absolute_=!absolute_;status_=absolute_?"Compression: absolute":"Compression: balanced";}
+            else if(in.pressed(KEY_F10)){
+                if(train_){train_=false;absolute_=false;}else if(absolute_)train_=true;else absolute_=true;
+                status_=train_?"Compression: absolute + trained selection":absolute_?"Compression: absolute":"Compression: balanced";
+            }
             else if(in.pressed(KEY_F11)){effective_=!effective_;if(!effective_){timeline_=false;piano_=false;}reload();status_=effective_?"Effective notes":"Original notes with edit overlays";}
             else if(in.pressed(KEY_P)){
                 piano_=!piano_;timeline_=piano_;if(piano_)effective_=true;
@@ -588,7 +591,7 @@ public:
         else text("G: events | B: song metadata | P: piano roll",32,690,15,LIGHTGRAY);
         text("Ctrl+Z Undo   Ctrl+Y Redo   PgUp/PgDn Pages   F11 View   Tab Timeline   M Shift   Ctrl+A Select page",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save GHX    F12 JSON    F3 Next    F4 Replace    F5 Delete    F6 Revert",32,633,18);
-        text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
+        text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(train_?"trained":absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){
             DrawRectangle(80,220,1120,220,gfx::rgb(0x293449));DrawRectangleLines(80,220,1120,220,SKYBLUE);
             const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":mode_==Mode::shift?"Shift selected records (integer ms)":mode_==Mode::lane?"Raw lane delta (integer)":mode_==Mode::sustain?"Sustain delta (integer ms)":mode_==Mode::eventReplace?"Replace exact event group JSON":mode_==Mode::eventAppend?"Append exact event group JSON":mode_==Mode::metadataKey?"Song field name (notes reserved)":mode_==Mode::metadataValue?"Exact JSON value":"Window start (ms)";
