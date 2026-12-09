@@ -1008,7 +1008,7 @@ void PlayState::psychMiss(const GameEvent& ev, bool ghost) {
                                     Value(ev.type == GameEvent::HoldDrop)});
 }
 
-void PlayState::psychBeat(int b) {
+void PlayState::psychBeat(int64_t b) {
     App& a = app();
     scene::Scene& sc = *scene_;
     // Psych's beatHit: the icons grow to 1.2 (updateHudObjects eases them
@@ -1578,8 +1578,8 @@ bool PlayState::handleJsEngineEvent(const psych::ChartEvent& e) {
     }
     if (n == "Rainbow Eyesore") {
         const double speed = numOr(v2, 1) <= 0 ? 1.0 : numOr(v2, 1);
-        if (!sc || !a.settings.flashing || !a.settings.shaders || lastStep_ >= int(numOr(v1, 0))) return true;
-        rainbowEndStep_ = int(numOr(v1, 0));
+        if (!sc || !a.settings.flashing || !a.settings.shaders || lastStep_ >= clockIndex(std::trunc(numOr(v1, 0)))) return true;
+        rainbowEndStep_ = clockIndex(std::trunc(numOr(v1, 0)));
         if (!rainbow_) {
             rainbow_ = fx::make(*sc, "__fx_pulse", true);
             if (rainbow_) sc->camGame.filters.push_back(rainbow_);
@@ -1604,7 +1604,7 @@ bool PlayState::handleJsEngineEvent(const psych::ChartEvent& e) {
             return true;
         }
         if (!a.settings.flashing || !a.settings.shaders) return true;
-        rainbowEndStep_ = std::numeric_limits<int>::max();
+        rainbowEndStep_ = std::numeric_limits<int64_t>::max();
         if (!rainbow_) {
             rainbow_ = fx::make(*sc, "__fx_pulse", true);
             if (rainbow_) sc->camGame.filters.push_back(rainbow_);
@@ -2340,7 +2340,7 @@ bool PlayState::getGameProp(std::string_view path, Value& out) {
     if (path == "songLength") return num(songEndMs());
     if (path == "curBeat") return num(lastBeat_);
     if (path == "curStep") return num(lastStep_);
-    if (path == "curSection") return num(std::max(0, lastSection_));
+    if (path == "curSection") return num(std::max<int64_t>(0, lastSection_));
     if (path == "isStoryMode") return flag(req_.story);
     if (path == "notes.length") return num(noteCount("notes"));
     if (path == "unspawnNotes.length") return num(noteCount("unspawnNotes"));
@@ -2905,13 +2905,13 @@ void PlayState::loopSong(double ms) {
     ms = clampv(ms, 0.0, std::max(0.0, chart_.lengthMs));
     mixer().play((ms - chart_.songOffsetMs) / 1000.0);  // the audio's time
     songMs_ = ms;
-    lastCount_ = int(std::floor(chart_.beatAt(ms - countdownToMs())));
+    lastCount_ = clockIndex(chart_.beatAt(ms - countdownToMs()));
     session_.rewindTo(ms);
     eventIdx_ = size_t(std::lower_bound(chart_.events.begin(), chart_.events.end(), ms,
                                         [](const psych::ChartEvent& e, double t) { return e.timeMs < t; }) -
                        chart_.events.begin());
-    lastBeat_ = int(std::floor(chart_.beatAt(ms))) - 1;
-    lastStep_ = int(std::floor(chart_.beatAt(ms) * 4.0)) - 1;
+    lastBeat_ = clockIndex(chart_.beatAt(ms)) - 1;
+    lastStep_ = clockIndex(chart_.beatAt(ms) * 4.0) - 1;
     if (!chart_.sections.empty()) lastSection_ = std::max(0, chart_.sectionAt(ms) - 1);
     if (phase_ == Phase::Ending) phase_ = Phase::Playing;
     finished_ = endRequested_ = false;

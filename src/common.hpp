@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -106,11 +107,21 @@ inline std::string prettyName(std::string_view s) {
     }
     return r;
 }
+// Keep clock counters in the exact consecutive-integer range of double,
+// with headroom for countdown/catch-up arithmetic. Never narrow unchecked.
+inline constexpr double kClockIndexLimit=9007199254740992.0-1024.0;
+inline int64_t clockIndex(double value){
+    if(!std::isfinite(value)||std::abs(value)>kClockIndexLimit)
+        throw std::runtime_error("clock counter outside exact numeric range");
+    return static_cast<int64_t>(std::floor(value));
+}
 inline std::string fmtTime(double sec) {
-    if (sec < 0) sec = 0;
-    int s = int(sec);
+    if(!std::isfinite(sec))return "--:--";
+    if(sec<0)sec=0;
+    if(sec>kClockIndexLimit)return "--:--";
+    const auto s=clockIndex(sec);
     char buf[32];
-    std::snprintf(buf, sizeof buf, "%d:%02d", s / 60, s % 60);
+    std::snprintf(buf,sizeof buf,"%lld:%02lld",static_cast<long long>(s/60),static_cast<long long>(s%60));
     return buf;
 }
 // Counts for the screen: every digit up to 80 of them, the first digits and

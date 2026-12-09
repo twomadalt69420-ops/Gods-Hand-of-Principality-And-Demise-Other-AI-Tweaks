@@ -292,3 +292,12 @@ explicitly checked, rather than allowing overflowing conversions. Native
 note IDs are uint64; opted-in Lua numeric callbacks refuse counts whose
 last ordinal exceeds 2^53. These checks do not raise the graphical time
 range itself and do not imply support for all uint64-sized archives.
+
+Beat, step, countdown and synthetic section counters in PlayState now use
+signed 64-bit values, as do stage/icon/Psych beat callbacks. Duration labels
+format 64-bit seconds. Clock conversion rejects non-finite/out-of-exact-double
+values; the upper clock index remains 2^53 minus safety headroom, not the
+full int64 range. Actual chart section lookups still use int and are guarded.
+Stage's decorative hash reduces the beat to its bounded local input. Native
+note identity and page budgets are unaffected. This does not certify
+extremely long audio streams or real-time playback beyond existing limits.

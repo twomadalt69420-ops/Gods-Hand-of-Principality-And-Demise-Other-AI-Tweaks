@@ -159,7 +159,7 @@ void Stage::update(float dt, double now) {
     (void)now;
 }
 
-void Stage::onBeat(int beat) {
+void Stage::onBeat(int64_t beat) {
     pulse_ = 1.0f;
     beat_ = beat;
     if (kind_ == 2 && flashing_ && beat % 16 == 8) flash_ = 0.45f;
@@ -507,7 +507,7 @@ void Stage::drawFront(double now) const {
             const float x = -220 + float(i) * 112.0f + float(i % 2) * 30;
             const float y = 716 + float(i % 3) * 12 - 14 * pulse_ * ((i + beat_) % 2 ? 1.0f : 0.35f);
             const Color body{14, 8, 26, 255};
-            if (hash3(i, beat_ / 2, 1) % 3 == 0) gfx::thickLine({x + 30, y + 40}, {x + 56, y - 56}, 18, body);
+            if (hash3(i, static_cast<int>((beat_ / 2) % 2147483648LL), 1) % 3 == 0) gfx::thickLine({x + 30, y + 40}, {x + 56, y - 56}, 18, body);
             DrawRectangleRounded({x - 46, y + 28, 92, 140}, 0.5f, 8, body);
             DrawCircleV({x, y}, 34, body);
             DrawRing({x, y}, 31, 35, 200, 340, 12, fade(i % 2 ? Color{255, 80, 200, 255} : Color{60, 220, 255, 255}, 0.6f));

@@ -275,7 +275,11 @@ int main(int argc,char** argv) {
             check(rejected,"invalid admission accepted");
         }
         {Chart c;ghxCheckGraphicalClock(c,781250000.0); // 10B generator's final timestamp
-         bool rejected=false;try{ghxCheckGraphicalClock(c,1e15);}catch(const std::runtime_error&){rejected=true;}
+         ghxCheckGraphicalClock(c,3e12);
+         check(clockIndex(4294967297.75)==4294967297LL&&clockIndex(-4294967297.25)==-4294967298LL,"64-bit clock floor");
+         check(fmtTime(4294967297.0)=="71582788:17","64-bit duration label");
+         check(fmtTime(1e30)=="--:--","duration overflow label");
+         bool rejected=false;try{ghxCheckGraphicalClock(c,1e20);}catch(const std::runtime_error&){rejected=true;}
          check(rejected,"graphical step overflow accepted");
          ghxCheckScriptIdentityRange(c,UINT64_MAX);}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
