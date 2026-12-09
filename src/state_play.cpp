@@ -896,6 +896,7 @@ void PlayState::handleInput() {
         if (e.code <= 0 || e.code >= Input::kMaxCodes || replaying_) continue;
         const int lane = keyLane_[size_t(e.code)];
         if (lane < 0) continue;
+        if(phase_!=Phase::Playing)return;
         const double t = std::min(songMs_, songMs_ - (a.now - e.t) * 1000.0 * rate_);
         if (e.down) {
             if (heldCount_[lane]++ == 0) laneDown(lane, t);
@@ -1618,6 +1619,12 @@ void PlayState::finish() {
             a.scores.submit(Scores::key("week:ascension", req_.diff), w);
         }
     }
+#ifdef GH_ENABLE_GHX
+    if(paged_ && a.autoRun.enabled)
+        std::printf("[ghx-paged] complete=%d loaded=%llu resident_chart=%zu peak_active=%zu score=%s misses=%s\n",
+                    int(paged_->allResolved()),static_cast<unsigned long long>(paged_->loadedNotes()),
+                    chart_.notes.size(),paged_->peakActiveNotes(),session_.score.str().c_str(),session_.misses.str().c_str());
+#endif
     if (a.autoRun.enabled)
         std::printf("[auto] %s (%s): score %s, accuracy %.2f%%, misses %s, max combo %s, notes %s%s\n", r.title.c_str(),
                     r.diff.c_str(), r.score.shown(80, 0).c_str(), r.acc * 100.0, r.misses.shown(80, 0).c_str(), r.maxCombo.shown(80, 0).c_str(),

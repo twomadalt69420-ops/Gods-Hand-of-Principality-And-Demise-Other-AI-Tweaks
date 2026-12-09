@@ -61,6 +61,17 @@ int main(int argc,char** argv) {
          check(refused&&s.failed()&&!s.allResolved(),"budget failure not fatal");}
         {GhxPagedSession s(path("indexed.ghx"));s.update(0);bool refused=false;
          try{s.update(-1);}catch(const std::runtime_error&){refused=true;}check(refused&&s.failed(),"backwards time");}
+        // Same Session instance as the renderer, adopted from a prepared source.
+        {Session target;SessionConfig cfg;cfg.practice=true;
+         GhxPagingConfig p;p.maxPageNotes=1;p.lookAheadMs=500;p.retentionMs=500;
+         auto source=std::make_unique<GhxGameplaySource>(path("indexed.ghx"),"Hard",true,p.sourceOptions,p.maxPageNotes);
+         GhxPagedSession page(std::move(source),target,cfg,p);
+         check(&page.session()==&target && page.metadata().notes.empty(),"adoption retained full chart or wrong Session");
+         page.update(95);page.pressAt(0,100,105);page.pressAt(0,100,105);page.releaseAt(0,105,105);
+         check(target.judged()==Count(2),"timestamped duplicate input failed");
+         page.restart(cfg);check(target.judged().isZero() && page.loadedNotes()==0,"restart retains old judgement");
+         page.update(95);page.pressAt(0,100,105);
+         check(target.events.size()==1&&target.events[0].id==0,"restart changed physical identity");}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());

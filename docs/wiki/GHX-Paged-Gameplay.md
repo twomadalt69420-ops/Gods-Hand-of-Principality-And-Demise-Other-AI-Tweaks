@@ -57,3 +57,9 @@ No scripts, chart events, replay, menu integration, record submission,
 mirror or editor support in this frontend. Ordinary game behavior stays
 resident; it shares the widened internal note ID representation, which
 may increase memory per active note.
+
+## Classic Freeplay integration
+
+In GHX-enabled desktop builds, ordinary Freeplay automatically uses verified temporal pages for GHX charts. The library prepares metadata and the verified source asynchronously; PlayState adopts it into its existing Session, mixer, renderer and controls. The resident Chart.notes vector remains empty. The viewport determines the lookahead and retention, limited to a 30-second lookahead. Restart resets the page cursor and verifies record fingerprints on consumption; it does not accumulate old judgment. Timestamped input uses the frame's monotonic paging clock and the original event timestamp for judgment. Resolved sustains remain until their end leaves the retention window.
+
+This mode is experimental practice with classic presentation: no Psych scripts, chart events, mirror, saved scores or replays. Incompatible mirror or event charts are rejected; editor previews, story, render mode and replay retain the conventional loader. Note rendering reuses existing lane drawing, including its visual density reduction. The original data and judgment are not aggregated. The admission limit remains one billion records by default and the active cap two million; very dense charts may exceed the cap and fail explicitly. A full real-chart stress test and scripting integration remain outstanding.

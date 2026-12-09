@@ -70,9 +70,18 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx-graphical-play --parallel 2
+      - run: cmake --build build/ghx --target ghx-graphical-play godshand --parallel 2
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
       - run: |
           xvfb-run -a build/ghx/ghx-graphical-play build/ghx/fixtures/indexed.ghx --smoke > build/ghx/graphical.log
           cat build/ghx/graphical.log
           python3 -c "import json; d=json.loads(open('build/ghx/graphical.log').read().splitlines()[-1]); assert d['complete'] and d['loaded_notes']==5 and d['score']=='1400' and d['visible_submissions']>0"
+
+      - name: Freeplay through normal library, mixer and PlayState
+        run: |
+          mkdir -p build/ghx/fixtures/mods
+          ln -s "$PWD/assets" build/ghx/fixtures/assets
+          touch build/ghx/fixtures/portable.txt
+          xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-fixture Normal --quit-after 18 > build/ghx/freeplay.log 2>&1
+          cat build/ghx/freeplay.log
+          grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/freeplay.log
