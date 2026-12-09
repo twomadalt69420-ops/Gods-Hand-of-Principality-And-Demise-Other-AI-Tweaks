@@ -109,6 +109,11 @@ jobs:
           build/ghx/ghx-edit build/ghx/editor-copy.ghx list 0 1000 > build/ghx/editor-copy.txt
           test "$(wc -l < build/ghx/editor-copy.txt)" -eq 5
 
+      - name: GHX timeline displays individual records
+        run: |
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --press 2:tab --quit-after 5 > build/ghx/timeline.log 2>&1
+          cat build/ghx/timeline.log
+          grep -F '[ghx-editor] timeline=1 rows=5 page=5' build/ghx/timeline.log
       - name: Paged Psych opt-in script and native/external events
         run: |
           ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-psych Normal --automation-wall-clock --quit-after 18 > build/ghx/psych.log 2>&1

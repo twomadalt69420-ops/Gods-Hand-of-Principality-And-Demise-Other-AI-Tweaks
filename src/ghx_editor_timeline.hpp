@@ -1,0 +1,56 @@
+#pragma once
+#include "ghx_pages.hpp"
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+namespace gh {
+// Display-only projection of an exact record. Never use these doubles to
+// rewrite a note: visual coordinates are deliberately approximate.
+struct GhxTimelineRow {
+    size_t index=0;
+    int64_t lane=0;
+    double left=0,right=0; // fractions of the current time window
+    bool sustain=false;
+};
+inline std::vector<GhxTimelineRow> ghxTimelineRows(const GhxPage& page,double begin,double end) {
+    std::vector<GhxTimelineRow> result;
+    if(!std::isfinite(begin)||!std::isfinite(end)||!(end>begin))return result;
+    for(size_t i=0;i<page.records.size();++i){
+        std::string_view s=page.records[i].json;
+        size_t pos=0;
+        auto ws=[&]{while(pos<s.size()&&(s[pos]==' '||s[pos]=='\t'||s[pos]=='\r'||s[pos]=='\n'))++pos;};
+        auto token=[&]{
+            ws();auto start=pos;
+            while(pos<s.size()&&s[pos]!=','&&s[pos]!=']'&&s[pos]!=' '&&s[pos]!='\t'&&s[pos]!='\r'&&s[pos]!='\n')++pos;
+            auto v=s.substr(start,pos-start);ws();return v;
+        };
+        ws();if(pos==s.size()||s[pos++]!='[')continue;
+        auto a=token();if(pos==s.size()||s[pos++]!=',')continue;
+        auto b=token();if(pos==s.size()||s[pos++]!=',')continue;
+        auto c=token();
+        if(a.empty()||b.empty()||c.empty())continue;
+        double start=0,length=0;int64_t lane=0;
+        auto ra=std::from_chars(a.data(),a.data()+a.size(),start);
+        auto rb=std::from_chars(b.data(),b.data()+b.size(),lane);
+        auto rc=std::from_chars(c.data(),c.data()+c.size(),length);
+        if(ra.ec!=std::errc{}||ra.ptr!=a.data()+a.size()||
+           rb.ec!=std::errc{}||rb.ptr!=b.data()+b.size()||
+           rc.ec!=std::errc{}||rc.ptr!=c.data()+c.size()||
+           !std::isfinite(start)||!std::isfinite(length))continue;
+        double finish=start+std::max(0.0,length);
+        if(!std::isfinite(finish))continue;
+        // Exact inclusion was decided by the effective query, not these
+        // rounded values. Clamp display-only positions to the viewport.
+        auto fraction=[&](double value){return std::clamp((value-begin)/(end-begin),0.0,1.0);};
+        result.push_back({i,lane,fraction(start),fraction(finish),length>0});
+    }
+    std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){
+        return a.lane<b.lane||(a.lane==b.lane&&a.index<b.index);
+    });
+    return result;
+}
+}

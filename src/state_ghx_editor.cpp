@@ -1,6 +1,7 @@
 #include "state_ghx_editor.hpp"
 #ifdef GH_ENABLE_GHX
 #include "ghx_editor.hpp"
+#include "ghx_editor_timeline.hpp"
 #include "gfx.hpp"
 #include <algorithm>
 #include <chrono>
@@ -44,7 +45,10 @@ class GhxEditorState final:public State {
     Mode mode_=Mode::none;
     std::string field_,status_="Verifying GHX archive...",error_;
     uint32_t section_=0;
-    bool confirmExit_=false,confirmClear_=false,absolute_=false,effective_=true;
+    bool confirmExit_=false,confirmClear_=false,absolute_=false,effective_=true,timeline_=false;
+    std::vector<GhxTimelineRow> timelineRows_;
+    static constexpr float timeLeft_=270,timeRight_=1226,rowTop_=190,rowHeight_=30;
+    void rebuildTimeline(){timelineRows_=ghxTimelineRows(page_,double(begin_),double(begin_+1000));}
     GhxEditViewCursor position()const{
         return effective_?editor_->effectiveCursor():GhxEditViewCursor{editor_->cursor()};
     }
@@ -63,14 +67,14 @@ class GhxEditorState final:public State {
         if(pageNumber_)previous_.push_back(pageStart_);
         try{page_=readPage();}catch(...){if(pageNumber_)previous_.pop_back();throw;}
         if(previous_.size()>maxPrevious_)previous_.pop_front();
-        pageStart_=start;selected_=0;++pageNumber_;
+        pageStart_=start;selected_=0;++pageNumber_;rebuildTimeline();
     }
     void previous(){
         if(previous_.empty()){status_="No previous page in navigation history";return;}
         auto end=position(),start=previous_.back();
         restore(start);
         try{page_=readPage();}catch(...){restore(end);throw;}
-        previous_.pop_back();pageStart_=start;selected_=0;--pageNumber_;
+        previous_.pop_back();pageStart_=start;selected_=0;--pageNumber_;rebuildTimeline();
     }
     GhxEditAddress selected()const{
         if(selected_>=page_.records.size())throw std::runtime_error("select a record");
@@ -183,8 +187,15 @@ public:
             if(in.arrowLeft()){begin_=std::max<int64_t>(-1000000000000LL,begin_-1000);reload();}
             if(in.arrowRight()){begin_=std::min<int64_t>(1000000000000LL,begin_+1000);reload();}
             if(in.mousePressed(MOUSE_BUTTON_LEFT)){
-                auto m=gfx::toCanvas(GetMousePosition());int i=int((m.y-174)/34);
-                if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())selected_=size_t(i);
+                auto m=gfx::toCanvas(GetMousePosition());
+                if(timeline_){
+                    int i=int((m.y-rowTop_)/rowHeight_);
+                    if(m.y>=rowTop_&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<timelineRows_.size())
+                        selected_=timelineRows_[size_t(i)].index;
+                }else{
+                    int i=int((m.y-174)/34);
+                    if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())selected_=size_t(i);
+                }
             }
             const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
             if(ctrl&&in.pressed(KEY_Z)){bool ok=editor_->undo();if(ok)refreshEdits();status_=ok?"Edit undone":"Nothing to undo";}
@@ -200,20 +211,49 @@ public:
                 confirmClear_=true;status_="F8 again: discard all pending edits | Esc: cancel";
             }else if(in.pressed(KEY_F9))field(Mode::seek,std::to_string(begin_));
             else if(in.pressed(KEY_F10)){absolute_=!absolute_;status_=absolute_?"Compression: absolute":"Compression: balanced";}
-            else if(in.pressed(KEY_F11)){effective_=!effective_;reload();status_=effective_?"Effective notes":"Original notes with edit overlays";}
+            else if(in.pressed(KEY_F11)){effective_=!effective_;if(!effective_)timeline_=false;reload();status_=effective_?"Effective notes":"Original notes with edit overlays";}
+            else if(in.pressed(KEY_TAB)){
+                timeline_=!timeline_;
+                if(timeline_&&!effective_){effective_=true;reload();}
+                status_=timeline_?"Timeline: click a row, F4 exact edit, F5 delete":"Record table";
+                if(a.autoRun.enabled)std::printf("[ghx-editor] timeline=%d rows=%zu page=%zu\n",int(timeline_),timelineRows_.size(),page_.records.size());
+            }
         }catch(const std::exception& e){status_=e.what();}
     }
     void draw()override{
         gfx::beginCanvas();
         DrawRectangle(0,0,int(gfx::W),int(gfx::H),gfx::rgb(0x141923));
         auto text=[](std::string_view s,float x,float y,float size=20,Color c=RAYWHITE){gfx::text(FontId::Ui,s,x,y,size,c);};
-        text("GHX - paged record editor",32,22,32);
+        text(timeline_?"GHX - paged timeline":"GHX - paged record editor",32,22,32);
         text(clipped(display(source_),112),32,66,18,LIGHTGRAY);
         if(!error_.empty())text(clipped(error_,120),32,124,20,ORANGE);
         if(editor_){
             text("Original records: "+std::to_string(editor_->count())+"   Pending edits: "+std::to_string(editor_->edits())+"   Undo/redo: "+std::to_string(editor_->undoSteps())+"/"+std::to_string(editor_->redoSteps()),32,99);
             text(std::string(effective_?"Effective window [":"Original window [")+std::to_string(begin_)+", "+std::to_string(begin_+1000)+") ms   Page "+std::to_string(pageNumber_)+(page_.done?" / last":""),32,132);
-            for(size_t i=0;i<page_.records.size();++i){
+            if(timeline_){
+                text("Raw lane / identity",42,161,16,LIGHTGRAY);
+                for(int tick=0;tick<=4;++tick){
+                    float x=timeLeft_+(timeRight_-timeLeft_)*float(tick)/4;
+                    DrawLine(int(x),185,int(x),550,gfx::rgb(0x465269));
+                    text(std::to_string(begin_+250*tick),x-24,161,14,LIGHTGRAY);
+                }
+                for(size_t j=0;j<timelineRows_.size();++j){
+                    const auto& v=timelineRows_[j];const auto& r=page_.records[v.index];
+                    float y=rowTop_+rowHeight_*float(j);
+                    DrawRectangle(32,int(y),1216,28,Fade(gfx::rgb(v.index==selected_?0x395b83:0x242d3b),0.7f));
+                    auto id=r.appended?"new #"+std::to_string(r.row):std::to_string(r.block)+":"+std::to_string(r.row);
+                    text("L"+std::to_string(v.lane)+"  "+id,42,y+5,16);
+                    float x=timeLeft_+float(v.left)*(timeRight_-timeLeft_);
+                    float xEnd=timeLeft_+float(v.right)*(timeRight_-timeLeft_);
+                    Color color=r.appended?GREEN:r.replacement?SKYBLUE:RAYWHITE;
+                    if(v.sustain)DrawRectangle(int(x),int(y+12),std::max(1,int(xEnd-x)),5,Fade(color,0.65f));
+                    DrawCircle(int(x),int(y+14),6,color);
+                    if(v.index==selected_)DrawCircleLines(int(x),int(y+14),9,YELLOW);
+                }
+                if(timelineRows_.empty())text("No drawable records on this page",42,220,20,LIGHTGRAY);
+                if(timelineRows_.size()!=page_.records.size())text("Some records exceed display precision; Tab for exact table",42,555,16,ORANGE);
+                else text("Page only - each physical record has its own row; Tab returns to exact table",42,555,16,LIGHTGRAY);
+            }else for(size_t i=0;i<page_.records.size();++i){
                 const auto& r=page_.records[i];float y=174+34*float(i);
                 DrawRectangle(32,int(y),1216,32,gfx::rgb(i==selected_?0x395b83:0x242d3b));
                 auto id=r.appended?"new #"+std::to_string(r.row):std::to_string(r.block)+":"+std::to_string(r.row);
@@ -229,7 +269,7 @@ public:
             }
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
-        text("Ctrl+Z Undo    Ctrl+Y Redo    PgUp Previous page    PgDn Next page    F11 Toggle view",32,611,16,LIGHTGRAY);
+        text("Ctrl+Z Undo    Ctrl+Y Redo    PgUp Previous page    PgDn Next page    F11 Toggle view    Tab Timeline",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){

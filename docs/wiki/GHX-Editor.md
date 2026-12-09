@@ -103,3 +103,13 @@ the same ID. CLI operations refer to inserted notes as `new ID`, as above;
 IDs are assigned in order of successful appends within an apply invocation.
 Saving orders inserted notes by section and creation ID, preserves identical
 notes independently, and does not serialize editor IDs into the GHX format.
+
+Tab toggles a page-local horizontal timeline in the effective view. Raw
+lane numbers are grouped and each physical record has its own selectable
+row, even for coincident duplicates. Sustains are clipped to the window.
+Click a row to select its exact identity; F4/F5 edit/delete it through the
+same transactional journal. Display coordinates use doubles only for drawing;
+no JSON is reserialized. Records outside display numeric limits remain
+accessible in the exact table. The timeline intentionally shows one page
+(up to 12 records), not a whole dense window, and is a first step toward a
+full piano roll. Zoom, direct drag, multi-selection and audio remain separate.

@@ -1,4 +1,5 @@
 #include "ghx_editor.hpp"
+#include "ghx_editor_timeline.hpp"
 #include "ghx/reader.hpp"
 #include "sha256.hpp"
 #include <filesystem>
@@ -93,6 +94,15 @@ int main(int argc,char** argv){
         rejects([&]{view.resumeEffective(beforeUndo);});
         view.resetEffective("99","101",false);check(view.nextEffective().records.size()==1,"undo restores original phase");
         check(view.nextEffective().records.size()==1,"overlay phase after undo");
+        GhxPage visual;
+        visual.records={{0,0,0,"[100,2,0]"},{0,1,0,"[100,2,0]"},
+                        {0,2,0,"[90,1,30]"},{0,3,0,"[150,0,100]"},
+                        {0,4,0,"[125,999999999999999999999999,0]"}};
+        auto layout=ghxTimelineRows(visual,100,200);
+        check(layout.size()==4&&layout[0].index==3&&layout[0].left==0.5&&layout[0].right==1,"timeline clipped sustain");
+        check(layout[1].index==2&&layout[1].left==0&&layout[1].right==0.2,"timeline crossing sustain");
+        check(layout[2].index==0&&layout[3].index==1&&layout[2].left==layout[3].left,"timeline duplicate rows");
+        check(ghxTimelineRows(visual,100,100).empty(),"invalid visual window");
         GhxEditor inserted(src);
         auto ia=inserted.append(2,"[600,1,0]");
         auto ib=inserted.append(0,"[600,1,0]");
