@@ -105,6 +105,9 @@ int main(int argc,char** argv){
         check(ghxTimelineRows(visual,100,100).empty(),"invalid visual window");
         check(ghxTimelineDelta(239,956,1000)==250&&ghxTimelineDelta(-239,956,1000)==-250,"signed drag delta");
         check(ghxTimelineDelta(10000,956,1000)==1000&&ghxTimelineDelta(1,0,1000)==0,"bounded drag delta");
+        check(ghxTimelineLaneDelta(30,30)==1&&ghxTimelineLaneDelta(-61,30)==-2&&ghxTimelineLaneDelta(999,30)==12,"lane drag delta");
+        check(ghxTimelineZoom(1000,true)==500&&ghxTimelineZoom(1000,false)==2000&&ghxTimelineZoom(125,true)==125&&ghxTimelineZoom(64000,false)==64000,"zoom bounds");
+        check(!layout[0].tailVisible&&layout[1].tailVisible,"clipped sustain tail handle");
         GhxEditor inserted(src);
         auto ia=inserted.append(2,"[600,1,0]");
         auto ib=inserted.append(0,"[600,1,0]");

@@ -17,11 +17,19 @@ inline int64_t ghxTimelineDelta(double pixels,double width,int64_t windowMs) {
     auto fraction=std::clamp(pixels/width,-1.0,1.0);
     return static_cast<int64_t>(std::llround(fraction*double(std::min<int64_t>(windowMs,1000000000))));
 }
+inline int64_t ghxTimelineLaneDelta(double pixels,double rowHeight) {
+    if(!std::isfinite(pixels)||!std::isfinite(rowHeight)||rowHeight<=0)return 0;
+    return static_cast<int64_t>(std::llround(std::clamp(pixels/rowHeight,-12.0,12.0)));
+}
+inline int64_t ghxTimelineZoom(int64_t windowMs,bool zoomIn) {
+    windowMs=std::clamp<int64_t>(windowMs,125,64000);
+    return zoomIn?std::max<int64_t>(125,windowMs/2):std::min<int64_t>(64000,windowMs*2);
+}
 struct GhxTimelineRow {
     size_t index=0;
     int64_t lane=0;
     double left=0,right=0; // fractions of the current time window
-    bool sustain=false;
+    bool sustain=false,tailVisible=false;
 };
 inline std::vector<GhxTimelineRow> ghxTimelineRows(const GhxPage& page,double begin,double end) {
     std::vector<GhxTimelineRow> result;
@@ -53,7 +61,7 @@ inline std::vector<GhxTimelineRow> ghxTimelineRows(const GhxPage& page,double be
         // Exact inclusion was decided by the effective query, not these
         // rounded values. Clamp display-only positions to the viewport.
         auto fraction=[&](double value){return std::clamp((value-begin)/(end-begin),0.0,1.0);};
-        result.push_back({i,lane,fraction(start),fraction(finish),length>0});
+        result.push_back({i,lane,fraction(start),fraction(finish),length>0,length>0&&finish>=begin&&finish<=end});
     }
     std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){
         return a.lane<b.lane||(a.lane==b.lane&&a.index<b.index);

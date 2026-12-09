@@ -136,3 +136,13 @@ as one atomic undo step. Only modified numeric tokens are rewritten. Lane
 arithmetic is checked signed 64-bit integer arithmetic; a negative resulting
 lane or duration, overflow or exact decimal span failure rejects the entire
 transaction. No automatic lane wrapping or section relocation is performed.
+
+Timeline zoom: mouse wheel or Q/E halves/doubles the window width (125 to
+64000 ms), anchored at its left edge. Arrow keys move one current window.
+Dragging a head also applies a relative raw-lane delta (one lane per 30
+canvas pixels vertically, bounded to +/-12 per gesture); the row remains a
+physical-record row, not a fixed lane track. Drag a visible, sufficiently
+long sustain tail to resize it. The entire selection is transformed in one
+transaction. M/L/S enter signed integer time/lane/duration deltas directly,
+including creating sustains from taps. Negative final lane/duration rejects
+all changes; gameplay lane count and section semantics are not inferred.
