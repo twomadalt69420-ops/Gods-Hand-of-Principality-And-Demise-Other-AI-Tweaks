@@ -658,14 +658,14 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
     // its own hash, count, record structure, section IDs and temporal bounds.
     // Local shared ownership protects the visitor against reentrant reads.
     std::string expanded;
-    std::shared_ptr<const S> owned;
+    std::shared_ptr<const std::string> owned;
     const bool hit=reuse_decoded_blocks_&&decoded_window_&&codec==decoded_codec_&&
                    raw==decoded_size_&&packed==decoded_packed_;
     if(hit){owned=decoded_window_;++decoded_stats_.hits;}
     else{
         ++decoded_stats_.misses;
         expanded=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
-        if(reuse_decoded_blocks_)owned=std::make_shared<const S>(std::move(expanded));
+        if(reuse_decoded_blocks_)owned=std::make_shared<const std::string>(std::move(expanded));
     }
     V data=owned?V(*owned):V(expanded);
     hash(data,checksum);
@@ -710,10 +710,10 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
             if(!snapshot_models_)snapshot_models_=std::make_shared<const ModelBank>(models_);
             result->source_models_=snapshot_models_;
         }
-        result->raw_=owned?S(data):std::move(expanded);result->count_=found;
+        result->raw_=owned?std::string(data):std::move(expanded);result->count_=found;
         result->last_=static_cast<std::uint32_t>(previous);
     }
-    if(raw_result)*raw_result=owned?S(data):std::move(expanded);
+    if(raw_result)*raw_result=owned?std::string(data):std::move(expanded);
     return found;
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {

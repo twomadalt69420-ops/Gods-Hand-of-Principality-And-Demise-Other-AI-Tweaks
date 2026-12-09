@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'tools/ghx_scale_generate_main.cpp'
+      - 'third_party/ghx/src/reader.cpp'
       - '.github/workflows/ghx-grouped-scale.yml'
   workflow_dispatch:
     inputs:
