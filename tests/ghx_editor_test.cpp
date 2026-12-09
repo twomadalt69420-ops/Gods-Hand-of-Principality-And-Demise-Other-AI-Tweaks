@@ -439,6 +439,14 @@ int main(int argc,char** argv){
             auto best=ghx::optimize_json(json,dest,o,s);
             check(best.notes==3&&best.candidates==20&&best.bytes==fs::file_size(dest),"global enumeration count");
             check(best.compression_passes==2&&best.reused_layouts==10&&best.training_passes==2&&best.reused_trained_layouts==2,"global compression and training reuse count");
+            check(best.source_parse_passes==3&&best.source_hash_passes==3,"source snapshot scan count");
+            auto uncached=dir/"global-no-source-cache.ghx";fs::remove(uncached);
+            s.cache_source_metadata=false;
+            auto noCache=ghx::optimize_json(json,uncached,o,s);
+            check(noCache.candidates==20&&noCache.source_parse_passes==12&&noCache.source_hash_passes==35,"uncached scan count");
+            std::string hcache,huncached;
+            check(sha256File(dest.string(),hcache)&&sha256File(uncached.string(),huncached)&&hcache==huncached,"source snapshot changed winner");
+            s.cache_source_metadata=true;
             auto reference=dir/"global-no-reuse.ghx";fs::remove(reference);
             s.reuse_compressed_blocks=false;
             auto independent=ghx::optimize_json(json,reference,o,s);
@@ -468,6 +476,7 @@ int main(int argc,char** argv){
                 }
             }
             check(enumerated==20&&best.bytes==minimum,"global winner differs from exact enumeration");
+            check(independent.source_parse_passes==12&&independent.source_hash_passes==35,"reference source scan count");
             ghx::Reader rd(dest);check(rd.visit_all()==3&&rd.revision()==best.revision,"global winner count/revision");
             rejects([&]{ghx::optimize_json(json,dest,o,s);});
             auto second=dir/"global-profiles.ghx";fs::remove(second);
@@ -475,6 +484,17 @@ int main(int argc,char** argv){
             p.profiles={ghx::CompressionProfile::fast,ghx::CompressionProfile::balanced};p.compare_segments=true;p.compare_manifests=true;
             auto profileResult=ghx::optimize_json(json,second,o,p);
             check(profileResult.candidates==8&&profileResult.compression_passes==4&&profileResult.reused_layouts==4,"profile/segment/manifest enumeration");
+            // Exact lexical root reconstruction, empty sections, note whitespace,
+            // escaped field names and unrelated nested notes members.
+            auto rich=dir/"global-rich.json",richA=dir/"global-rich-a.ghx",richB=dir/"global-rich-b.ghx";
+            {std::ofstream out(rich);out<<R"({"song":{"notes":[{"sectionNotes":[[0, 0, 0],[0, 0, 0]],"foo":{"notes":[1,2]}},{"mustHitSection":false},{"sectionNotes":[]}],"bpm":120,"custom":1.00000000000000001},"notes":[1,2]})";}
+            fs::remove(richA);fs::remove(richB);
+            ghx::OptimizationSearch richSearch;richSearch.block_sizes={32};richSearch.page_targets={1,2};
+            richSearch.section_targets={0,1};richSearch.group_targets={0,16};richSearch.train=true;
+            auto a=ghx::optimize_json(rich,richA,o,richSearch);richSearch.cache_source_metadata=false;
+            auto b=ghx::optimize_json(rich,richB,o,richSearch);
+            check(a.notes==2&&a.candidates==b.candidates&&sha256File(richA.string(),h1)&&sha256File(richB.string(),h2)&&h1==h2,
+                  "rich source snapshot exact equivalence");
             auto invalid=dir/"global-invalid.ghx";fs::remove(invalid);p.group_targets={16};
             rejects([&]{ghx::optimize_json(json,invalid,o,p);});check(!fs::exists(invalid),"invalid grid published");
         }

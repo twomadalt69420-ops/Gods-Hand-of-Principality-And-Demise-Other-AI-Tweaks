@@ -59,7 +59,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--workers N]\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--workers N]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
@@ -100,6 +100,7 @@ int main(int argc,char** argv){
             ghx::OptimizationSearch s;s.verify_index_bytes=admission.reader.indexBytes;s.verify_cache_bytes=admission.reader.cacheBytes;
             for(int i=4;i<argc;++i){
                 std::string opt=argv[i];
+                if(opt=="--no-source-cache"){s.cache_source_metadata=false;continue;}
                 if(opt=="--no-reuse"){s.reuse_compressed_blocks=false;continue;}
                 if(opt=="--compare-adaptive"){s.compare_segments=true;continue;}
                 if(opt=="--compare-headers"){s.compare_headers=true;continue;}
@@ -119,6 +120,7 @@ int main(int argc,char** argv){
             std::cout<<"{\"notes\":"<<r.notes<<",\"bytes\":"<<r.bytes<<",\"candidates\":"<<r.candidates
                      <<",\"compression_passes\":"<<r.compression_passes<<",\"reused_layouts\":"<<r.reused_layouts
                      <<",\"training_passes\":"<<r.training_passes<<",\"reused_trained_layouts\":"<<r.reused_trained_layouts
+                     <<",\"source_parse_passes\":"<<r.source_parse_passes<<",\"source_hash_passes\":"<<r.source_hash_passes
                      <<",\"block_size\":"<<r.block_size<<",\"page_rows\":"<<r.page_rows<<",\"section_rows\":"<<r.section_rows
                      <<",\"directory_groups\":"<<r.directory_groups<<",\"revision\":"<<r.revision<<",\"base_revision\":"<<r.base_revision
                      <<",\"profile\":\""<<profileName(r.profile)<<"\",\"adaptive\":"<<(r.adaptive?"true":"false")

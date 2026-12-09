@@ -80,12 +80,14 @@ struct OptimizationResult {
     bool adaptive=false,compressed_manifest=false;
     std::uint64_t candidates=0,compression_passes=0,reused_layouts=0;
     std::uint64_t training_passes=0,reused_trained_layouts=0;
+    std::uint64_t source_parse_passes=0,source_hash_passes=0;
 };
 struct OptimizationSearch {
     std::vector<std::size_t> block_sizes,page_targets,section_targets,group_targets;
     std::vector<CompressionProfile> profiles;
     bool compare_segments=false,compare_headers=false,compare_manifests=false,train=false;
     bool reuse_compressed_blocks=true; // false: independent full packs for regression/reference
+    bool cache_source_metadata=true; // one verified metadata spool, no uncompressed note spool
     std::size_t verify_index_bytes=64u<<20,verify_cache_bytes=32u<<20;
 };
 // Finite exhaustive search of compatible configurations; empty vectors use

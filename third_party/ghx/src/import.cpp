@@ -50,6 +50,8 @@ class Parser {
     SectionVisitor sectionVisitor;
     U firstSection=0;
     U budget,total=0;
+    bool wide_sections=false;
+    const S* replacement_sections=nullptr;
     const std::size_t meta_limit=limits::manifest_bytes();
     int peek() {while(ws(in.peek())) in.get();return in.peek();}
     void expect(char c) {check(peek()==c,"unexpected JSON token");in.get();}
@@ -125,8 +127,9 @@ class Parser {
     }
     S sections() {
         expect('[');S out="[";U section=firstSection;
-        if(peek()==']') {in.get();return "[]";}
-        const auto limit=sectionVisitor?std::min(meta_limit,max_block):meta_limit;
+        if(peek()==']') {in.get();return replacement_sections?*replacement_sections:"[]";}
+        check(!replacement_sections,"metadata root must have an empty section list");
+        const auto limit=sectionVisitor&&!wide_sections?std::min(meta_limit,max_block):meta_limit;
         while(true) {
             check(section<=0xffffffffu,"section index overflow");
             auto item=object([&](const S& key){
@@ -140,7 +143,9 @@ class Parser {
         }
     }
 public:
-    Parser(std::istream& input,const NoteVisitor& v,U max,SectionVisitor sections={},U first=0):in(input),visitor(v),sectionVisitor(std::move(sections)),firstSection(first),budget(max){}
+    Parser(std::istream& input,const NoteVisitor& v,U max,SectionVisitor sections={},U first=0,
+           bool wide=false,const S* replacement=nullptr):in(input),visitor(v),sectionVisitor(std::move(sections)),
+           firstSection(first),budget(max),wide_sections(wide),replacement_sections(replacement){}
     void parse_section_page(){sections();check(peek()==EOF&&in.eof()&&!in.bad(),"trailing section page data");}
     U count()const{return total;}
     S parse() {
@@ -161,6 +166,55 @@ void scan_section_page(V bytes,U first,const SectionVisitor& visitor){
     std::istringstream in{S(bytes)};const NoteVisitor noNotes;
     Parser parser(in,noNotes,0,visitor,first);parser.parse_section_page();
 }
+// A private, bounded-memory snapshot of metadata and source record digests.
+// The large note stream is not copied. Replaying sections independently
+// checks their exact ordered digest before the candidate can be published.
+struct SourceSnapshot {
+    std::filesystem::path path;
+    S root,flat;
+    U notes=0,section_count=0;
+    std::array<unsigned char,32> records{},sections{};
+    explicit SourceSnapshot(const std::filesystem::path& source,const std::filesystem::path& spool,U budget,bool need_flat):path(spool){
+        std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open snapshot source");
+        std::ofstream out(path,std::ios::binary);check(bool(out),"cannot create section snapshot");
+        RecordDigest record_hash,section_hash;
+        const NoteVisitor nv=[&](const NoteRecord& n){record_hash.add(n.section,n.json);};
+        SectionVisitor sv=[&](uint32_t id,V sec){
+            check(id==section_count,"snapshot section order mismatch");
+            validate_json_value(sec);
+            section_hash.add(id,sec);++section_count;
+            U n=sec.size();for(unsigned i=0;i<8;++i)out.put(char(n>>(8*i)));
+            out.write(sec.data(),static_cast<std::streamsize>(sec.size()));check(bool(out),"snapshot section write failed");
+        };
+        Parser parser(in,nv,budget,sv,0,true);
+        root=parser.parse();validate_json_value(root);notes=parser.count();
+        records=record_hash.finish();sections=section_hash.finish();
+        out.close();check(bool(out),"snapshot close failed");
+        if(need_flat){
+            S array="[";
+            replay([&](uint32_t id,V sec){
+                if(id)append(array,",",limits::manifest_bytes());
+                append(array,sec,limits::manifest_bytes());
+            });
+            append(array,"]",limits::manifest_bytes());
+            std::istringstream input(root);const NoteVisitor no_notes;
+            Parser flat_parser(input,no_notes,0,{},0,false,&array);
+            flat=flat_parser.parse();validate_json_value(flat);
+        }
+    }
+    void replay(const SectionVisitor& visitor) const{
+        std::ifstream in(path,std::ios::binary);check(bool(in),"cannot read section snapshot");
+        RecordDigest digest;
+        for(U i=0;i<section_count;++i){
+            U n=0;for(unsigned j=0;j<8;++j){auto c=in.get();check(c!=EOF,"truncated snapshot header");n|=U(static_cast<unsigned char>(c))<<(8*j);}
+            check(n>0&&n<=limits::manifest_bytes()&&n<=U(std::numeric_limits<std::streamsize>::max()),"invalid snapshot length");
+            S sec(static_cast<size_t>(n),'\0');check(bool(in.read(sec.data(),static_cast<std::streamsize>(n))),"truncated snapshot section");
+            check(i<=UINT32_MAX,"snapshot ordinal overflow");digest.add(static_cast<uint32_t>(i),sec);
+            if(visitor)visitor(static_cast<uint32_t>(i),sec);
+        }
+        check(in.peek()==EOF&&in.eof()&&!in.bad()&&digest.finish()==sections,"snapshot section digest mismatch");
+    }
+};
 // Hash the exact source bytes, optionally only the note/page prefix.
 std::array<unsigned char,32> source_digest(const std::filesystem::path& path,U start=0,U length=UINT64_MAX){
     std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open archive for hashing");
@@ -224,7 +278,7 @@ U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,
 }
 static U pack_json_impl(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,
             std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,
-            const std::filesystem::path* reuse,bool preserve_trained=false) {
+            const std::filesystem::path* reuse,bool preserve_trained=false,const SourceSnapshot* snapshot=nullptr) {
     check(!force_models||train_models,"force models requires training");
     check(!train_models||(options.compact_blocks&&options.page_rows&&!options.models),"training requires compact paged baseline");
     check(!preserve_trained||(reuse&&!train_models&&!options.models&&options.compact_blocks&&options.page_rows),
@@ -243,10 +297,9 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
     {
         std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create temporary GHX");
         Writer writer(out,options);
-        std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
-        // Layout-only candidates retain the exact block segmentation and
-        // encoded payloads of a verified baseline. The source is
-        // still parsed independently for the note digest and section metadata.
+        // Layout-only candidates retain exact verified compressed blocks.
+        // A private source snapshot supplies independent expected digests
+        // and metadata without another full parse of the original JSON.
         U reused_count=0;
         if(baseline){
             for(std::size_t b=0;b<baseline->blocks();++b){
@@ -263,14 +316,31 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
         if(options.section_rows)sections=[&](std::uint32_t id,V sec){
             writer.append_section(id,sec);source_sections.add(id,sec);++sectionCount;
         };
-        Parser parser(in,notes,options.max_notes,sections);
-        expectedSkeleton=parser.parse();validate_json_value(expectedSkeleton);
-        total=writer.finish(expectedSkeleton);check(total==parser.count()&&(!reuse||total==reused_count),"writer count mismatch");
+        U parsed=0;
+        if(snapshot&&reuse){
+            expectedSkeleton=options.section_rows?snapshot->root:snapshot->flat;
+            check(!expectedSkeleton.empty(),"missing cached skeleton");
+            if(options.section_rows)snapshot->replay(sections);
+            parsed=snapshot->notes;
+        }else{
+            std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
+            Parser parser(in,notes,options.max_notes,sections);
+            expectedSkeleton=parser.parse();validate_json_value(expectedSkeleton);parsed=parser.count();
+        }
+        total=writer.finish(expectedSkeleton);check(total==parsed&&(!reuse||total==reused_count),"writer count mismatch");
         out.close();check(bool(out),"could not close GHX");
     }
     // Each candidate is independently admitted against the source digest.
-    const auto expected=source_records.finish();
+    const auto scanned=source_records.finish();
+    const auto expected=snapshot?snapshot->records:scanned;
     const auto expectedSections=source_sections.finish();
+    if(snapshot){
+        check(total==snapshot->notes&&expectedSkeleton==(options.section_rows?snapshot->root:snapshot->flat),
+              "source snapshot root or count mismatch");
+        if(!reuse)check(scanned==expected,"source snapshot record digest mismatch");
+        if(options.section_rows)check(sectionCount==snapshot->section_count&&expectedSections==snapshot->sections,
+                                      "source snapshot section digest mismatch");
+    }
     const auto prefix="{\"chart\":"+expectedSkeleton+(options.page_rows?",\"notes\":":",\"blocks\":[");
     auto verify=[&](const std::filesystem::path& file){
         RecordDigest decoded,decodedSections;U seenSections=0;
@@ -382,8 +452,17 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     const auto strategies=search.compare_segments?std::vector<bool>{false,true}:std::vector<bool>{options.adaptive_blocks};
     const auto headers=search.compare_headers?std::vector<bool>{false,true}:std::vector<bool>{options.compact_blocks};
     const auto manifests=search.compare_manifests?std::vector<bool>{false,true}:std::vector<bool>{options.compressed_manifest};
-    const auto fingerprint=source_digest(source);
+    U source_hash_passes=0,source_parse_passes=0;
+    auto hash_source=[&](){++source_hash_passes;return source_digest(source);};
+    const auto fingerprint=hash_source();
     Temp temp(destination);auto candidate=temp.dir/"candidate.ghx",grouped=temp.dir/"grouped.ghx",winner=temp.dir/"winner.ghx";
+    std::unique_ptr<SourceSnapshot> snapshot;
+    if(search.reuse_compressed_blocks&&search.cache_source_metadata){
+        snapshot=std::make_unique<SourceSnapshot>(source,temp.dir/"source-sections.bin",options.max_notes,
+                    std::find(sections.begin(),sections.end(),0)!=sections.end());
+        ++source_parse_passes;
+        check(hash_source()==fingerprint,"source changed during snapshot creation");
+    }
     OptimizationResult best{};bool first=true;U tested=0,compression_passes=0,reused_layouts=0;
     auto baseline=temp.dir/"compression-baseline.ghx",trained_baseline=temp.dir/"trained-baseline.ghx";
     U training_passes=0,reused_trained_layouts=0;
@@ -395,7 +474,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
               reader.declared_notes()==count&&reader.directory_page_rows()==o.page_rows&&reader.section_page_rows()==o.section_rows,
               "optimized candidate layout mismatch");
         check(first||count==best.notes,"candidate count mismatch");
-        check(source_digest(source)==fingerprint,"source changed during optimization");
+        if(!snapshot)check(hash_source()==fingerprint,"source changed during optimization");
         check(tested!=UINT64_MAX,"candidate count overflow");++tested;
         OptimizationResult r{};
         r.notes=count;r.bytes=fs::file_size(path);r.block_size=o.block_size;r.page_rows=o.page_rows;
@@ -429,7 +508,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                     const bool reuse_trained=search.reuse_compressed_blocks&&trained&&have_trained;
                     const bool do_train=trained&&!reuse_trained;
                     const auto count=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,do_train,do_train,
-                                                    reuse_trained?&trained_baseline:use_baseline?&baseline:nullptr,reuse_trained);
+                                                    reuse_trained?&trained_baseline:use_baseline?&baseline:nullptr,reuse_trained,snapshot.get());
+                    if(!snapshot||!use_baseline)++source_parse_passes;
                     if(use_baseline)++reused_layouts;else ++compression_passes;
                     if(do_train)++training_passes;
                     if(reuse_trained)++reused_trained_layouts;
@@ -441,7 +521,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                         fs::create_hard_link(candidate,baseline);have_baseline=true;
                     }
                     const unsigned base=s?(trained?7:6):p?(compact?(trained?5:4):3):o.indexed?2:1;
-                    check(source_digest(source)==fingerprint,"source changed during candidate creation");
+                    if(!snapshot)check(hash_source()==fingerprint,"source changed during candidate creation");
                     for(auto g:group_widths){
                         if(!g){consider(candidate,count,o,0,base);continue;}
                         auto result=reframe_groups(candidate,grouped,{g},o.max_notes,true);
@@ -457,7 +537,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(have_trained)fs::remove(trained_baseline);
     }
     check(!first,"no compatible optimization candidates");
-    check(source_digest(source)==fingerprint,"source changed during optimization");
+    if(!snapshot)check(hash_source()==fingerprint,"source changed during optimization");
     {
         Reader r(winner);
         check(r.revision()==best.revision&&r.base_revision()==best.base_revision&&r.directory_group_width()==best.directory_groups&&
@@ -467,10 +547,11 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
             TemporalReader verified(winner,o);check(verified.fully_verified()&&verified.notes()==best.notes,"final temporal verification failed");
         }
     }
-    check(source_digest(source)==fingerprint,"source changed before publication");
+    check(hash_source()==fingerprint,"source changed before publication");
     fs::create_hard_link(winner,destination);best.candidates=tested;
     best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
-    best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;return best;
+    best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
+    best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes){
