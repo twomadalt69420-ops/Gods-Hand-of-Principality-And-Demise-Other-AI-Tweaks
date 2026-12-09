@@ -104,11 +104,19 @@ def main():
     (psych/"events.json").write_text(json.dumps({"events":[[300,[["Change Song Name","GHX changed",""]]]]}))
     (psych/"paged.lua").write_text("""local checked = false
 local diagnosed = false
+local updateEntered = false
 function onCreate()
+    luaDebugMode = true
     if ghxPaged and ghxTotalRecords == '5' then debugPrint('GHX_LUA_ADMITTED') end
+    assert(getProperty('notes.length') == 0, 'creation window must be empty')
 end
 function onUpdate(elapsed)
     local n = getProperty('notes.length')
+    if not updateEntered then
+        debugPrint('GHX_LUA_UPDATE_ENTER:', tostring(n))
+        updateEntered = true
+    end
+    assert(type(n) == 'number', 'notes.length must be numeric')
     if not diagnosed and n ~= nil and n > 0 then
         debugPrint('GHX_LUA_WINDOW_COUNT:', tostring(n), ':', tostring(getPropertyFromGroup('notes', 0, 'ghxRecordId')))
         diagnosed = true
@@ -132,7 +140,10 @@ function onUpdate(elapsed)
     end
 end
 function onEvent(name, v1, v2)
-    if name == 'Change Scroll Speed' then debugPrint('GHX_LUA_SPEED_EVENT') end
+    if name == 'Change Scroll Speed' then
+        debugPrint('GHX_LUA_SPEED_EVENT')
+        debugPrint('GHX_LUA_EVENT_WINDOW:', tostring(getProperty('notes.length')))
+    end
     if name == 'Change Song Name' then debugPrint('GHX_LUA_EXTERNAL_EVENT') end
 end
 """,encoding="utf-8")

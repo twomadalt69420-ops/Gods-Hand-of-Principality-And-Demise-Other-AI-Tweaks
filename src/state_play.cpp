@@ -324,6 +324,10 @@ void PlayState::update(double dt) {
     session_.update(songMs_);
     handleNoteEvents();
     processChartEvents();
+#ifdef GH_ENABLE_GHX
+    // Earlier note/event callbacks may have queried the pre-event scroll window.
+    if(paged_){pagedScriptDirty_=true;pagedScriptRefs_.clear();}
+#endif
     adaptNoteGap();
     if (a.settings.noteCounter > 0 || showcase_ != kShowcaseOff) {  // notes per second of each side
         npsWindow_.push_back({now, session_.judged(), session_.opponentHits});
@@ -655,6 +659,9 @@ void PlayState::setup() {
     psych_ = !entry_->builtin && (!pagedMode() || ghxNeedsPsych(chart_)) && setupPsych();
     if(pagedMode() && ghxNeedsPsych(chart_) && !psych_)throw std::runtime_error("Paged GHX: Psych scene unavailable");
     creating_ = false;
+#ifdef GH_ENABLE_GHX
+    if(paged_){pagedScriptDirty_=true;pagedScriptRefs_.clear();}
+#endif
     if (!splashReady_) setupSplashes();  // the built-in songs: Psych's splashes from the Psych copy
     updateDrain();  // Freeplay's Opponent Health Drain, or the opponent's health_drain
     if (!psych_) layoutStrums();  // Psych mode laid them out before its scripts ran

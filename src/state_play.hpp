@@ -327,6 +327,7 @@ private:
     std::unique_ptr<GhxPagedSession> paged_;
     double pagedClock_=0;
     bool pagedScriptDirty_=true, pagedScriptWarned_=false;
+    bool pagedScriptQueryLogged_=false, pagedScriptNonemptyLogged_=false;
     std::vector<GhxScriptNoteRef> pagedScriptRefs_;
     void refreshPagedScriptWindow();
     bool pagingCall(double eventMs,int lane=-1,int input=0);

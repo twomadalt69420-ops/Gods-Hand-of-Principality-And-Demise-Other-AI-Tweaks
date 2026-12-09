@@ -2674,7 +2674,9 @@ LaneNote* PlayState::noteRef(std::string_view group, int index, int* sideOut, in
         if(size_t(index)>=pagedScriptRefs_.size())return nullptr;
         const auto& r=pagedScriptRefs_[size_t(index)];auto& v=session_.laneMut(r.side,r.lane);
         if(r.index>=v.size()||v[r.index].id!=r.id)return nullptr;
-        if(sideOut)*sideOut=r.side;if(laneOut)*laneOut=r.lane;return &v[r.index];
+        if(sideOut)*sideOut=r.side;
+        if(laneOut)*laneOut=r.lane;
+        return &v[r.index];
     }
 #endif
     const double spawn = 2000.0 * rate_ / std::max(0.1, std::min(1.0, scrollSpeed()));
@@ -2704,11 +2706,20 @@ LaneNote* PlayState::noteRef(std::string_view group, int index, int* sideOut, in
 #ifdef GH_ENABLE_GHX
 void PlayState::refreshPagedScriptWindow() {
     if(!pagedScriptDirty_)return;
-    pagedScriptDirty_=false;pagedScriptRefs_.clear();
+    pagedScriptRefs_.clear();
+    // Do not cache an empty creation-time window as a live snapshot.
     if(creating_)return;
     const double reach=(gfx::H*1.5+noteSize())/(0.45*scrollSpeed()/rate_);
-    if(!std::isfinite(reach)||reach<=0||reach>30000)return;
-    pagedScriptRefs_=ghxScriptWindow(session_,songMs_-350,songMs_+reach);
+    const bool valid=std::isfinite(reach)&&reach>0&&reach<=30000;
+    if(valid)pagedScriptRefs_=ghxScriptWindow(session_,songMs_-350,songMs_+reach);
+    pagedScriptDirty_=false;
+    if(app().autoRun.enabled&&(!pagedScriptQueryLogged_||
+        (!pagedScriptNonemptyLogged_&&!pagedScriptRefs_.empty()))) {
+        std::printf("[ghx-script-window] time=%.3f reach=%.3f resident=%llu visible=%zu valid=%d\n",
+            songMs_,reach,static_cast<unsigned long long>(session_.pagedResidentNotes()),pagedScriptRefs_.size(),int(valid));
+        pagedScriptQueryLogged_=true;
+        if(!pagedScriptRefs_.empty())pagedScriptNonemptyLogged_=true;
+    }
 }
 #endif
 
