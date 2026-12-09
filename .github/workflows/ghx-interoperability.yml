@@ -1,0 +1,46 @@
+name: GHX cross implementation interoperability
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/ghx_cross_implementation.py'
+      - '.github/workflows/ghx-interoperability.yml'
+      - 'third_party/ghx/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  interoperability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart
+          ref: f456d458ec4798e3261368f45ecec54d5a7f5307
+          path: upstream-ghx
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/engine --target ghx-edit ghx-paged-play --parallel 2
+      - run: cmake -S upstream-ghx/native -B build/upstream -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/upstream --target ghx-native --parallel 2
+      - run: cmake --install build/upstream --prefix "$PWD/build/installed-native"
+      - run: |
+          python -m venv build/installed-python
+          build/installed-python/bin/python -m pip install ./upstream-ghx
+          build/installed-python/bin/ghx-tool --version
+      - name: Test installed distributions and fork
+        run: |
+          ROOT="$PWD"
+          cd "$RUNNER_TEMP"
+          python "$ROOT/tests/ghx_cross_implementation.py" --engine "$ROOT/build/engine" --native "$ROOT/build/installed-native/bin/ghx-native" --python-bin "$ROOT/build/installed-python/bin" --out "$ROOT/build/interoperability"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-cross-implementation
+          path: build/interoperability/report.json

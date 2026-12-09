@@ -1,0 +1,9 @@
+# GHX cross implementation interoperability
+
+The dedicated workflow pins standalone GHX at `f456d458ec4798e3261368f45ecec54d5a7f5307` (public repository `deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart`). It builds and installs its C++ executable and installs its Python package into a clean virtual environment, then runs the fork test from outside either checkout. No credentials or changes to the standalone repository are required.
+
+The matrix contains 56 actual archives: Python and standalone native producers each emit revisions 1–7 plus twelve grouped combinations; the engine emits indexed revisions 2–7 plus twelve direct grouped combinations. All three readers must accept each archive; the native record byte stream must equal an independently generated explicit record stream, both JSON exporters must preserve the chart metadata and every note, and the engine exporter must reproduce the canonical fixture bytes. The engine disk-backed gameplay admission is tested on indexed layouts. For each of 36 grouped archives, corruptions of the group table and payload are rejected by all readers, with no published engine JSON on failure.
+
+This covers a deliberately canonical ASCII fixture and 600 explicit notes per archive (including duplicates and empty sections); it does not claim that different Python/C++ lexical normalization policies preserve every possible source spelling. GHXI/GHXH envelopes and research-only codec proposals are not in the fork matrix. Results must be read from the completed workflow; merely creating the matrix does not certify interoperability.
+
+Optimizer benchmark evidence from run 48394251125: on a 100,000-note dense fixture, full reuse took 1.270 s versus 1.872 s with no reuse (3,409-byte winner); on the irregular fixture, 1.933 s versus 3.308 s (100,686-byte winner). Each mode produced the identical SHA-256 winner and exact source export. These are single-run Linux measurements, not extreme-scale guarantees.
