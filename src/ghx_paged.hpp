@@ -20,6 +20,12 @@ public:
     const std::vector<GhxPageNote>& next();
     bool done() const;
     void restart(); // retain verified metadata; reread and fingerprint pages
+    size_t nextPageIndex() const;
+    const std::vector<GhxPageNote>& restorePage(size_t pageIndex);
+    // Return page-local offset of first head >= target; original physical IDs retained.
+    size_t seek(double target);
+    const std::vector<GhxPageNote>& currentPage() const;
+    uint64_t currentOrdinal() const;
     size_t cachedNotes() const;
     GhxPageStats stats() const;
 private:

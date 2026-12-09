@@ -46,6 +46,14 @@ GhxPage GhxPageSource::next(size_t maxRecords,size_t maxRawBytes) {
     result.done=next.done;impl_->position=next;
     return result;
 }
+GhxPageCursor GhxPageSource::cursor() const {
+    if(!impl_->ready)throw std::runtime_error("GHX page source needs reset");
+    const auto& p=impl_->position;return {p.next.block,p.next.row,p.done,p.byte_offset};
+}
+void GhxPageSource::resume(GhxPageCursor p) {
+    if(!impl_->ready||p.block>blocks())throw std::runtime_error("invalid GHX continuation");
+    impl_->position={{p.block,p.row},p.done,p.byteOffset};
+}
 void GhxPageSource::prefetch(size_t maxBlocks) {
     if(!impl_->ready)throw std::runtime_error("GHX page source needs reset");
     if(maxBlocks>4)throw std::runtime_error("GHX prefetch limit is four blocks");
@@ -66,6 +74,8 @@ uint64_t GhxPageSource::notes() const{return 0;}
 size_t GhxPageSource::blocks() const{return 0;}
 void GhxPageSource::reset(std::string,std::string,bool){throw std::runtime_error("GHX support disabled");}
 GhxPage GhxPageSource::next(size_t,size_t){throw std::runtime_error("GHX support disabled");}
+GhxPageCursor GhxPageSource::cursor() const{throw std::runtime_error("GHX support disabled");}
+void GhxPageSource::resume(GhxPageCursor){throw std::runtime_error("GHX support disabled");}
 void GhxPageSource::prefetch(size_t){throw std::runtime_error("GHX support disabled");}
 GhxPageStats GhxPageSource::stats() const{return {};}
 void GhxPageSource::clearCache(){}

@@ -108,12 +108,17 @@ function onCreate()
 end
 function onUpdate(elapsed)
     if checked or getProperty('notes.length') < 2 then return end
-    local a = getPropertyFromGroup('notes', 0, 'ghxRecordId')
-    local b = getPropertyFromGroup('notes', 1, 'ghxRecordId')
-    if a == '0' and b == '1' then
-        local before = getPropertyFromGroup('notes', 0, 'hitCausesMiss')
-        setPropertyFromGroup('notes', 0, 'hitCausesMiss', true)
-        local after = getPropertyFromGroup('notes', 0, 'hitCausesMiss')
+    local first, second = nil, nil
+    for i = 0, getProperty('notes.length') - 1 do
+        local id = getPropertyFromGroup('notes', i, 'ghxRecordId')
+        if id == '0' then first = i end
+        if id == '1' then second = i end
+    end
+    if first ~= nil and second ~= nil then
+        local before = getPropertyFromGroup('notes', first, 'hitCausesMiss')
+        setPropertyFromGroup('notes', first, 'hitCausesMiss', true)
+        local after = getPropertyFromGroup('notes', first, 'hitCausesMiss')
+        debugPrint('GHX_LUA_WINDOW_VALUES:', tostring(before), ':', tostring(after))
         if before == false and after == false and getProperty('unspawnNotes.length') == 0 then
             debugPrint('GHX_LUA_WINDOW_OK')
             checked = true

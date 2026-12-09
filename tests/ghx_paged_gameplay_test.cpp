@@ -87,6 +87,29 @@ int main(int argc,char** argv) {
          e.name="Set Property";c.events.push_back(e);refused=false;
          try{ghxMinScrollMultiplier(c);}catch(const std::runtime_error&){refused=true;}
          check(refused,"arbitrary event not rejected");}
+        // Seek to a duplicated head (inclusive), then after the final head.
+        {SessionConfig cfg;cfg.botplay=true;cfg.practice=true;GhxPagingConfig p;p.maxPageNotes=1;p.lookAheadMs=0;
+         GhxPagedSession s(path("indexed.ghx"),cfg,p);
+         s.seekPractice(100,cfg);check(s.skippedNotes()==0,"seek omitted duplicate boundary");
+         s.update(100);check(s.session().judged()==Count(2),"seek duplicate judgment");
+         s.clearEvents();s.seekPractice(201,cfg);check(s.skippedNotes()==3,"seek prefix count");
+         check(s.session().judged().isZero(),"seek did not reset score");
+         s.update(1000);check(s.allResolved()&&s.loadedNotes()==2&&s.session().judged()==Count(1),"seek suffix judgment");
+         s.seekPractice(10000,cfg);s.update(10000);check(s.allResolved()&&s.skippedNotes()==5&&s.loadedNotes()==0,"seek beyond end");}
+        // Restore a long sustain and overlapping holds after compaction, then replay
+        // exactly the same frame sequence and compare the entire judgment trace.
+        {SessionConfig cfg;cfg.botplay=true;cfg.practice=true;GhxPagingConfig p;
+         p.maxPageNotes=127;p.lookAheadMs=1000;p.retentionMs=100;p.compactIntervalMs=50;
+         GhxPagedSession s(path("gameplay.ghx"),cfg,p);
+         for(double t=-1000;t<=1000;t+=5){s.update(t);s.clearEvents();}
+         check(s.session().isHolding(1,0),"checkpoint fixture lacks active hold");
+         s.saveCheckpoint();auto id=s.loadedNotes();auto score=s.session().score;
+         for(double t=1005;t<=25000;t+=5){s.update(t);s.clearEvents();}
+         auto expected=std::make_unique<Session>(s.session());
+         check(s.restoreCheckpoint()==1000&&s.loadedNotes()==id&&s.session().score==score&&s.session().isHolding(1,0),"checkpoint state mismatch");
+         for(double t=1005;t<=25000;t+=5){s.update(t);s.clearEvents();}
+         same(*expected,s.session());s.clearCheckpoint();check(!s.hasCheckpoint(),"checkpoint release");
+         std::cout<<"GHX seek and checkpoint replay passed\n";}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());

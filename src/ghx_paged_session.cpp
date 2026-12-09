@@ -14,6 +14,15 @@ GhxPagingConfig checked(GhxPagingConfig p) {
     return p;
 }
 }
+struct GhxPagedSession::Checkpoint {
+    Session session;
+    bool hasPage=false;
+    size_t pageIndex=0,row=0,peak=0;
+    uint64_t loaded=0,skipped=0;
+    double horizon=0,lastCall=0,lastCompact=0,lastJudged=0;
+    bool called=false,compacted=false,judged=false,finished=false;
+};
+GhxPagedSession::~GhxPagedSession()=default;
 GhxPagedSession::GhxPagedSession(const std::string& path,const SessionConfig& cfg,const GhxPagingConfig& paging)
     :options_(checked(paging)),source_(std::make_unique<GhxGameplaySource>(path,"Normal",options_.extraKeys,options_.sourceOptions,options_.maxPageNotes)),
      owned_(std::make_unique<Session>()),session_(*owned_) {
@@ -27,7 +36,7 @@ GhxPagedSession::GhxPagedSession(std::unique_ptr<GhxGameplaySource> source,Sessi
 }
 void GhxPagedSession::restart(const SessionConfig& cfg) {
     require(source_->count()<=options_.sourceOptions.maxNotes,"GHX admission budget exceeded");
-    source_->restart();page_=nullptr;row_=peak_=0;loaded_=0;
+    checkpoint_.reset();source_->restart();page_=nullptr;row_=peak_=0;loaded_=skipped_=0;
     called_=compacted_=judged_=failed_=finished_=false;
     lastCall_=lastCompact_=lastJudged_=0;
     require(source_->chronological(),"paged judgement requires globally time-ordered GHX records");
@@ -37,6 +46,45 @@ void GhxPagedSession::restart(const SessionConfig& cfg) {
     horizon_=std::max(options_.lookAheadMs,rate*window);
     session_.initPaged(source_->metadata(),cfg,source_->normalPlayerNotes(),source_->normalOpponentNotes());
 }
+void GhxPagedSession::seekPractice(double songMs,const SessionConfig& cfg) {
+    require(std::isfinite(songMs)&&cfg.practice,"GHX seek requires finite practice time");
+    restart(cfg);
+    try {
+        row_=source_->seek(songMs);page_=&source_->currentPage();
+        skipped_=source_->currentOrdinal()+row_;
+        prepare(songMs);
+        // No judgement until the next explicit update; previous heads (including
+        // sustains crossing the target) are skipped, not awarded or missed.
+    }catch(...){failed_=true;throw;}
+}
+void GhxPagedSession::saveCheckpoint() {
+    require(!failed_&&judged_&&lastCall_==lastJudged_&&session_.events.empty(),
+            "checkpoint requires a completed frame and consumed events");
+    // Discard the old snapshot before copying: at most one extra Session.
+    checkpoint_.reset();
+    auto cp=std::make_unique<Checkpoint>();
+    cp->session=session_;
+    cp->hasPage=page_!=nullptr;cp->pageIndex=cp->hasPage?source_->nextPageIndex()-1:0;
+    cp->row=row_;cp->peak=peak_;cp->loaded=loaded_;cp->skipped=skipped_;
+    cp->horizon=horizon_;cp->lastCall=lastCall_;cp->lastCompact=lastCompact_;cp->lastJudged=lastJudged_;
+    cp->called=called_;cp->compacted=compacted_;cp->judged=judged_;cp->finished=finished_;
+    checkpoint_=std::move(cp);
+}
+double GhxPagedSession::restoreCheckpoint() {
+    require(bool(checkpoint_),"no GHX checkpoint");
+    const auto& cp=*checkpoint_;
+    try {
+        if(cp.hasPage) {
+            page_=&source_->restorePage(cp.pageIndex);
+            require(cp.row<=page_->size(),"invalid checkpoint row");
+        } else {source_->restart();page_=nullptr;}
+        session_=cp.session;row_=cp.row;peak_=cp.peak;loaded_=cp.loaded;skipped_=cp.skipped;
+        horizon_=cp.horizon;lastCall_=cp.lastCall;lastCompact_=cp.lastCompact;lastJudged_=cp.lastJudged;
+        called_=cp.called;compacted_=cp.compacted;judged_=cp.judged;finished_=cp.finished;failed_=false;
+        return lastJudged_;
+    }catch(...){failed_=true;throw;}
+}
+void GhxPagedSession::clearCheckpoint(){checkpoint_.reset();}
 void GhxPagedSession::prepare(double songMs) {
     require(!failed_,"paged session invalid after an earlier failure");
     require(std::isfinite(songMs)&&(!called_||songMs>=lastCall_),"paged judgement is forward-only");
@@ -62,7 +110,7 @@ void GhxPagedSession::prepare(double songMs) {
         ++row_;++loaded_;peak_=std::max(peak_,session_.pagedResidentNotes());
     }
     if(!finished_&&source_->done()&&(!page_||row_==page_->size())) {
-        require(loaded_==source_->count(),"GHX incremental input count mismatch");
+        require(skipped_<=source_->count()&&loaded_==source_->count()-skipped_,"GHX incremental input count mismatch");
         session_.finishPagedInput();finished_=true;
     }
 }

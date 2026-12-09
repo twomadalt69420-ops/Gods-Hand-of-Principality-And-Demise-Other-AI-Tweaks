@@ -25,6 +25,8 @@ struct GhxPage {
     size_t rawBytes=0;
     bool done=false;
 };
+// Internal continuation for the same immutable query; never deserialize untrusted tokens.
+struct GhxPageCursor {size_t block=0;uint64_t row=0;bool done=false;size_t byteOffset=0;};
 struct GhxPageStats {
     uint64_t hits=0,misses=0,decodedBlocks=0,evictions=0;
     size_t cachedBytes=0,cachedBlocks=0;
@@ -42,6 +44,8 @@ public:
     size_t blocks() const;
     void reset(std::string begin,std::string end,bool overlaps=false);
     GhxPage next(size_t maxRecords=65536,size_t maxRawBytes=8u<<20);
+    GhxPageCursor cursor() const;
+    void resume(GhxPageCursor cursor);
     void prefetch(size_t maxBlocks=4);
     GhxPageStats stats() const;
     void clearCache();

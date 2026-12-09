@@ -14,7 +14,17 @@ public:
     // Adopt a background-prepared source and use the exact Session owned by PlayState.
     GhxPagedSession(std::unique_ptr<GhxGameplaySource> source,Session& target,
                     const SessionConfig& config,const GhxPagingConfig& paging);
+    ~GhxPagedSession();
     void restart(const SessionConfig& config);
+    // New practice attempt: skip earlier heads unjudged, no synthetic sustain hit.
+    void seekPractice(double songMs,const SessionConfig& config);
+    uint64_t skippedNotes() const {return skipped_;}
+    // One in-memory checkpoint. Save after consuming events; restores exact
+    // Session state, not graphics/audio/scripts. Replaces previous checkpoint.
+    void saveCheckpoint();
+    double restoreCheckpoint();
+    bool hasCheckpoint() const {return bool(checkpoint_);}
+    void clearCheckpoint();
     // Timestamped inputs may precede the already prepared frame clock.
     void pressAt(int lane,double eventMs,double frameMs);
     void releaseAt(int lane,double eventMs,double frameMs);
@@ -38,7 +48,9 @@ private:
     Session& session_;
     const std::vector<GhxPageNote>* page_=nullptr;
     size_t row_=0,peak_=0;
-    uint64_t loaded_=0;
+    uint64_t loaded_=0,skipped_=0;
+    struct Checkpoint;
+    std::unique_ptr<Checkpoint> checkpoint_;
     double horizon_=0,lastCall_=0,lastCompact_=0,lastJudged_=0;
     bool called_=false,compacted_=false,judged_=false,failed_=false,finished_=false;
 };

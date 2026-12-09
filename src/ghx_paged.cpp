@@ -47,7 +47,8 @@ struct GhxGameplaySource::Impl {
     Chart chart;
     GhxPageOptions options;
     size_t rows;
-    std::vector<std::array<uint8_t,32>> fingerprints;
+    struct PageIndex {GhxPageCursor cursor;uint64_t first;double maxStart;std::array<uint8_t,32> hash;};
+    std::vector<PageIndex> fingerprints;
     std::vector<GhxPageNote> cache;
     size_t current=0;
     uint64_t ordinal=0;
@@ -71,19 +72,21 @@ struct GhxGameplaySource::Impl {
         StreamedNotes stats;stats.preserveIndividualNotes=true;
         reset();uint64_t total=0;double previous=0;bool first=true;
         for(;;) {
+            auto cursor=source.cursor();uint64_t firstId=total;
+            double maxStart=-std::numeric_limits<double>::infinity();
             auto page=source.next(rows);Sha256 hash;
             require(page.done||!page.records.empty(),"GHX pagination stalled");
             for(const auto& record:page.records) {
                 require(total<source.notes(),"GHX count exceeds declaration");
                 auto r=parseRecord(record);
                 if(!first && r.time<previous)sorted=false;
-                first=false;previous=r.time;
+                first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
                 ++stats.dataCount[size_t(r.lane)];
                 if(!r.type.empty())require(stats.typeIndex(r.type)!=0,"too many GHX types");
                 fingerprint(hash,record);++total;
             }
             require(fingerprints.size()<options.indexBytes/(2*sizeof(fingerprints[0])),"GHX gameplay fingerprint index exceeds budget");
-            fingerprints.push_back(hash.finish());
+            fingerprints.push_back({cursor,firstId,maxStart,hash.finish()});
             if(page.done)break;
         }
         require(total==source.notes(),"GHX timestamps outside finite gameplay range or count mismatch");
@@ -128,7 +131,7 @@ struct GhxGameplaySource::Impl {
             for(const auto& r:raw.records) {
                 fingerprint(hash,r);cache.push_back({ordinal+cache.size(),map(parseRecord(r),r.section)});
             }
-            require(hash.finish()==fingerprints[current],"GHX page changed after validation");
+            require(hash.finish()==fingerprints[current].hash && ordinal==fingerprints[current].first,"GHX page changed after validation");
             require(raw.done==(current+1==fingerprints.size()),"GHX page boundary changed");
             if(raw.done)require(ordinal+cache.size()==source.notes(),"GHX count changed after validation");
         } catch(...) {cache.clear();throw;}
@@ -147,6 +150,23 @@ Count GhxGameplaySource::normalOpponentNotes() const{return impl_->normal[0];}
 const std::vector<GhxPageNote>& GhxGameplaySource::next(){return impl_->load();}
 bool GhxGameplaySource::done() const{return impl_->finished;}
 void GhxGameplaySource::restart(){impl_->reset();impl_->source.clearCache();}
+size_t GhxGameplaySource::nextPageIndex() const{return impl_->current;}
+const std::vector<GhxPageNote>& GhxGameplaySource::restorePage(size_t index) {
+    require(index<impl_->fingerprints.size(),"invalid GHX gameplay page");
+    const auto& p=impl_->fingerprints[index];
+    impl_->source.resume(p.cursor);impl_->current=index;impl_->ordinal=p.first;
+    impl_->finished=false;impl_->cache.clear();return impl_->load();
+}
+size_t GhxGameplaySource::seek(double target) {
+    require(impl_->sorted&&std::isfinite(target),"GHX seek requires finite time and ordered records");
+    auto it=std::lower_bound(impl_->fingerprints.begin(),impl_->fingerprints.end(),target,
+        [](const auto& page,double t){return page.maxStart<t;});
+    size_t index=it==impl_->fingerprints.end()?impl_->fingerprints.size()-1:size_t(it-impl_->fingerprints.begin());
+    const auto& v=restorePage(index);
+    return size_t(std::lower_bound(v.begin(),v.end(),target,[](const GhxPageNote& n,double t){return n.note.time<t;})-v.begin());
+}
+const std::vector<GhxPageNote>& GhxGameplaySource::currentPage() const{return impl_->cache;}
+uint64_t GhxGameplaySource::currentOrdinal() const{return impl_->ordinal-impl_->cache.size();}
 size_t GhxGameplaySource::cachedNotes() const{return impl_->cache.size();}
 GhxPageStats GhxGameplaySource::stats() const{return impl_->source.stats();}
 }

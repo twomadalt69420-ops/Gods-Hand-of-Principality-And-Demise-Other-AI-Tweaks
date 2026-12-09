@@ -103,3 +103,30 @@ to modify every unspawned note cannot yet be supported. Scene/script
 resource allocations are not bounded by the GHX cache budget. Script
 execution itself is not a security sandbox. No record submission is
 enabled, and the original GHX remains unchanged.
+
+## Temporal navigation API (headless)
+
+GhxGameplaySource now stores a verified continuation token, first physical
+ordinal, maximum start time and hash per gameplay page. For globally ordered
+charts seek uses binary search over page maxima, then reloads and verifies
+the selected page before choosing the first head at or after the target.
+Duplicate timestamps are not split by the seek boundary. Index memory is
+charged against the existing index budget. Internal continuation tokens are
+not a public serialized format and must not be supplied by untrusted inputs.
+
+GhxPagedSession::seekPractice resets judgment and skips all earlier heads
+unjudged, including sustains whose heads precede the target. It reports the
+skipped count separately from loaded notes. The original totals remain
+unchanged; no hit or miss is fabricated. This is intentionally different
+from checkpoint restoration, which preserves actual active sustains, score,
+held inputs, lane cursors, timing samples and all other Session state.
+
+saveCheckpoint requires a completed frame and an empty event queue. One
+in-memory checkpoint is retained; restoreCheckpoint reloads the verified
+source page and restores the Session and continuation state exactly, then
+returns the restored clock. Repeating the same inputs/frames reproduces
+the judgment. Memory cost includes one additional bounded Session (active
+notes, timing samples and bookkeeping), not a copy of the complete chart.
+Not a persistent save format. A checkpoint does not restore mixer, scene,
+script, or renderer state; normal Freeplay still disallows arbitrary seek
+and rewind. No ranking or replay submission is enabled.
