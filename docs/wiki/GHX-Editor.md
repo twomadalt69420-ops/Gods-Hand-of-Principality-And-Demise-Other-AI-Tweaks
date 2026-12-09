@@ -201,3 +201,22 @@ file from either note or event view. The existing background save worker
 performs verification before publication. Automated --editor-export now
 accepts either .ghx or .json. Whitespace outside the note's opening and
 closing brackets is treated as an array separator, not part of its identity.
+
+Scale benchmarking (Linux, GNU time):
+
+    python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes 100000 1000000
+
+The harness measures native process wall time/peak RSS, archive size, full
+verification/index time, bounded query time, direct edited JSON export and
+incremental save. It independently generates canonical expected JSON and
+compares whole-file SHA-256 digests, including duplicates. Results are not
+claims until the corresponding stages complete successfully. Manual Actions
+workflow offers 100k, 1M, 10M and 100M record sizes; larger local runs require
+adequate disk/time. These are synthetic data, not a claim about all charts.
+
+CLI admission budgets can be raised explicitly before SOURCE:
+`ghx-edit --max-notes N --index-mib N --cache-mib N SOURCE ...`.
+Import accepts `--profile`, `--workers`, and `--block-size` after destination.
+The default 1-billion-note admission limit remains for ordinary commands;
+raising it does not remove flat-manifest, parser, index or active gameplay
+limits. Import's internal index verification still uses its default budget.

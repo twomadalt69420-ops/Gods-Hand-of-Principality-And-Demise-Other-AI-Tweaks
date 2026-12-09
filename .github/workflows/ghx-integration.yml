@@ -41,6 +41,13 @@ jobs:
           build/ghx/ghx-pages build/ghx/fixtures/large.ghx 1000 1001 --page-records 511 > build/ghx/pages.json
           cat build/ghx/pages.json
           python3 -c "import json; d=json.load(open('build/ghx/pages.json')); assert d['matched']==d['verified_notes']==100000 and d['peak_page_records']<=511 and d['peak_page_raw_bytes']<=8*1024**2"
+      - name: End-to-end scale smoke (100000 explicit records)
+        run: python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes 100000
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-scale-smoke
+          path: build/scale/**/report.json
       - run: ctest --test-dir build/ghx --output-on-failure
 
   windows-x64:

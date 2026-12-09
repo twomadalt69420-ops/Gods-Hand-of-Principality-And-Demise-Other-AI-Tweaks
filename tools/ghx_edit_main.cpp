@@ -21,17 +21,47 @@ std::string tail(std::istringstream& in){std::string s;std::getline(in>>std::ws,
 }
 int main(int argc,char** argv){
     try{
+        GhxEditOptions admission;
+        int first=1;
+        while(first<argc&&std::string_view(argv[first]).starts_with("--")){
+            std::string option=argv[first++];
+            if(first>=argc)throw std::runtime_error("missing admission option value");
+            auto n=number(argv[first++]);if(!n)throw std::runtime_error("zero admission budget");
+            if(option=="--max-notes")admission.reader.maxNotes=n;
+            else if((option=="--index-mib"||option=="--cache-mib")&&n<=SIZE_MAX/(1u<<20)){
+                auto bytes=size_t(n)*(1u<<20);
+                if(option=="--index-mib")admission.reader.indexBytes=bytes;else admission.reader.cacheBytes=bytes;
+            }else throw std::runtime_error("invalid admission option");
+        }
+        argv+=first-1;argc-=first-1;
         if(argc<3){
-            std::cerr<<"usage: ghx-edit SOURCE list BEGIN END\n"
+            std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks]\n";return 2;
         }
         std::string command=argv[2];
-        if(command=="import-json"&&argc==4){ghx::WriterOptions o;o.indexed=true;o.max_notes=1000000000ULL;o.workers=2;
-            std::cout<<ghx::pack_json(argv[1],argv[3],o)<<" records imported\n";return 0;}
-        GhxEditor editor(argv[1]);
+        if(command=="import-json"&&argc>=4){
+            ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.workers=2;
+            for(int i=4;i<argc;++i){
+                std::string option=argv[i];if(++i>=argc)throw std::runtime_error("missing import option value");
+                std::string value=argv[i];
+                if(option=="--profile"){
+                    if(value=="fast")o.profile=ghx::CompressionProfile::fast;
+                    else if(value=="balanced")o.profile=ghx::CompressionProfile::balanced;
+                    else if(value=="max")o.profile=ghx::CompressionProfile::maximum;
+                    else if(value=="absolute")o.profile=ghx::CompressionProfile::absolute;
+                    else throw std::runtime_error("unknown compression profile");
+                }else if(option=="--workers"){
+                    auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);
+                }else if(option=="--block-size"){
+                    auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");o.block_size=size_t(n);
+                }else throw std::runtime_error("unknown import option");
+            }
+            std::cout<<ghx::pack_json(argv[1],argv[3],o)<<" records imported\n";return 0;
+        }
+        GhxEditor editor(argv[1],admission);
         if(command=="export-json"&&argc==4){std::cout<<editor.exportJson(argv[3]).written<<" records exported\n";return 0;}
         if(command=="list"&&argc==5){
             editor.reset(argv[3],argv[4]);
@@ -65,7 +95,7 @@ int main(int argc,char** argv){
                 }catch(const std::exception& e){throw std::runtime_error("line "+std::to_string(lineNo)+": "+e.what());}
             }
             if(!ops.eof())throw std::runtime_error("operation read failed");
-            ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+            ghx::WriterOptions options;options.max_notes=admission.reader.maxNotes;options.workers=2;
             bool reuse=false;
             for(int i=5;i<argc;++i){
                 std::string option=argv[i];if(option=="--reuse-blocks"){reuse=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
