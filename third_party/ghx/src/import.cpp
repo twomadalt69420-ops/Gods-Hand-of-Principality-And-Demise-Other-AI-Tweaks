@@ -182,18 +182,19 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     }
     // Compare the exact ordered record stream, not merely its count.
     RecordDigest decoded;
-    {
-        Reader reader(candidate);
-        // Writer embeds the compact validated skeleton verbatim at this prefix.
-        check(reader.manifest_json().starts_with("{\"chart\":"+expectedSkeleton+(options.page_rows?",\"notes\":":",\"blocks\":[")),"import metadata mismatch");
-        check(reader.visit_all([&](const NoteRecord& n){decoded.add(n.section,n.json);},options.max_notes)==total,"verification failed");
-    }
-    check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
-    // Indexed flat files also verify embedded bounds; paged Reader already does.
+    const auto prefix="{\"chart\":"+expectedSkeleton+(options.page_rows?",\"notes\":":",\"blocks\":[");
+    auto verify_record=[&](const NoteRecord& n){decoded.add(n.section,n.json);};
     if(options.indexed) {
         StreamingOptions o;o.max_notes=options.max_notes;o.index_bytes=verify_index_bytes;o.cache_bytes=verify_cache_bytes;o.workers=options.workers;
-        TemporalReader reader(candidate,o);check(reader.fully_verified() && reader.notes()==total,"index verification failed");
+        TemporalReader reader(candidate,o,verify_record);
+        check(reader.fully_verified() && reader.notes()==total,"index verification failed");
+        check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
+    }else{
+        Reader reader(candidate);
+        check(reader.manifest_json().starts_with(prefix),"import metadata mismatch");
+        check(reader.visit_all(verify_record,options.max_notes)==total,"verification failed");
     }
+    check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
     // Atomic no-overwrite publication on the same filesystem. Hard links must
     // be supported by the destination filesystem; no unsafe overwrite fallback.
     std::filesystem::create_hard_link(candidate,destination);

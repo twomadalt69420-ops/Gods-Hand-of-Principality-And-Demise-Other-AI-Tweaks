@@ -1,6 +1,7 @@
 #include "ghx_editor.hpp"
 #include "ghx_editor_timeline.hpp"
 #include "ghx/reader.hpp"
+#include "ghx/temporal.hpp"
 #include "sha256.hpp"
 #include <filesystem>
 #include <fstream>
@@ -236,6 +237,17 @@ int main(int argc,char** argv){
         auto malformed=dir/"invalid-import.json",badOut=dir/"invalid-import.ghx";fs::remove(badOut);
         {std::ofstream bad(malformed);bad<<"{\"song\":{\"notes\":[{\"sectionNotes\":[[1,0,0],[2,0]]}]}}";}
         rejects([&]{ghx::pack_json(malformed,badOut,imported);});check(!fs::exists(badOut),"invalid import not published");
+        // Full admission visitor must see exactly the physical record stream
+        // for every supported directory layout, never a trusted shortcut.
+        for(const auto* name:{"plain.ghx","indexed.ghx","rev3.ghx","rev3-unindexed.ghx"}){
+            auto path=dir/name;std::vector<std::pair<uint32_t,std::string>> expectedRecords,admitted;
+            ghx::Reader direct(path);
+            direct.visit_all([&](const ghx::NoteRecord& n){expectedRecords.emplace_back(n.section,n.json);});
+            ghx::TemporalReader verified(path,{},[&](const ghx::NoteRecord& n){admitted.emplace_back(n.section,n.json);});
+            check(verified.fully_verified()&&admitted==expectedRecords&&verified.manifest_json()==direct.manifest_json(),"fused admission exact records");
+            auto trust=ghx::StreamingOptions{};trust.trust_embedded_index=true;
+            rejects([&]{ghx::TemporalReader invalid(path,trust,[](const ghx::NoteRecord&){});});
+        }
         GhxEditor rev3(dir/"rev3.ghx");
         rev3.resetEffective("0","1000");
         size_t count3=0;for(;;){auto pg=rev3.nextEffective(1);count3+=pg.records.size();if(pg.done)break;}

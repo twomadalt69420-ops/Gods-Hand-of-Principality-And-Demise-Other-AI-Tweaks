@@ -43,13 +43,17 @@ class TemporalReader {
 public:
     // Builds and validates an in-memory index by scanning every original
     // record once. The archive must remain immutable for this object's life.
-    explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {});
+    // The optional visitor sees every record in physical order during full
+    // admission. Results are provisional until construction succeeds. It is
+    // incompatible with trust_embedded_index; it is not called on queries.
+    explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {}, const NoteVisitor& admission = {});
     ~TemporalReader();
     TemporalReader(const TemporalReader&) = delete;
     TemporalReader& operator=(const TemporalReader&) = delete;
     bool fully_verified() const noexcept;
     std::uint64_t notes() const noexcept; // declared count when not fully verified
     std::size_t blocks() const noexcept;
+    const std::string& manifest_json() const noexcept;
     // Exact decimal timestamp comparison, [begin,end), archive order.
     // Includes duplicates and unsorted notes; overlaps includes active positive sustains.
     std::uint64_t query(std::string_view begin, std::string_view end,

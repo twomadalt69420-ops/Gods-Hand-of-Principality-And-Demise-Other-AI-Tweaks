@@ -627,13 +627,12 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     }
     require(report.written==report.original-report.removed+report.added,"edit count mismatch");
     {
-        ghx::Reader verify(candidate);Sha256 actual;
-        require(skeleton(verify.manifest_json())==p.currentChart(),"candidate metadata mismatch");
-        require(verify.visit_all([&](const ghx::NoteRecord& n){recordHash(actual,n);},options.max_notes)==report.written,
-                "candidate count mismatch");
+        Sha256 actual;
+        ghx::TemporalReader temporal(candidate,{options.max_notes,p.opts.reader.cacheBytes,p.opts.reader.indexBytes,false,p.opts.reader.workers},
+            [&](const ghx::NoteRecord& n){recordHash(actual,n);});
+        require(temporal.fully_verified()&&temporal.notes()==report.written,"candidate index or count mismatch");
+        require(skeleton(temporal.manifest_json())==p.currentChart(),"candidate metadata mismatch");
         require(actual.finish()==expected.finish(),"candidate record digest mismatch");
-        ghx::TemporalReader temporal(candidate,{options.max_notes,p.opts.reader.cacheBytes,p.opts.reader.indexBytes,false,p.opts.reader.workers});
-        require(temporal.fully_verified()&&temporal.notes()==report.written,"candidate index mismatch");
     }
     require(fileHash(p.path)==p.sourceHash,"source changed during save");
     fs::create_hard_link(candidate,dest); // atomic no-overwrite publication, same filesystem

@@ -241,3 +241,9 @@ save (flat source files still produce flat indexed outputs). The benchmark
 accepts `--page-rows 32` for a paged archive and verifies the header revision.
 The scale workflow now runs 10M explicit records by default with 32 block
 entries per directory page. Existing flat benchmarks use --page-rows 0.
+
+Full admission can now feed an ordered-record visitor while checking the
+archive and temporal directory. Import and incremental save compute the
+candidate digest in that same pass rather than decoding all records twice.
+The visitor is provisional until successful construction, and cannot be
+used with the opt-in trusted-index mode. No verification is omitted.
