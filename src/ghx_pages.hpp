@@ -23,6 +23,8 @@ struct GhxPageOptions {
     // Logical charge for resident interpreted section metadata (rev6/7).
     size_t sectionMetadataBytes=64u<<20;
     bool diskSectionTimeline=false; // opt-in native-only rev6/7 timeline
+    unsigned validationWorkers=1;
+    size_t validationBufferBytes=64u<<20;
 };
 // Desktop opt-in only. CLI tools continue to use explicit flags and the
 // ordinary default. Reject malformed or zero limits, never silently wrap.

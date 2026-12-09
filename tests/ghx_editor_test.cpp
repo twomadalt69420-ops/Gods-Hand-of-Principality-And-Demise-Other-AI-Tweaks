@@ -2,6 +2,7 @@
 #include "ghx_editor_timeline.hpp"
 #include "ghx/reader.hpp"
 #include <sstream>
+#include <tuple>
 #include "ghx/temporal.hpp"
 #include "sha256.hpp"
 #include <filesystem>
@@ -127,6 +128,30 @@ int main(int argc,char** argv){
             ghx::Reader corrupted(bad);check(corrupted.visit_block(0)==16,"valid first repeated frame");
             rejects([&]{corrupted.visit_block(1);});rejects([&]{corrupted.visit_all();});
         }
+        // Ordered parallel validation must preserve physical identity and callbacks.
+        for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev4.ghx","rev5-entropy.ghx","rev6.ghx","rev7.ghx","rev8-base6-g16.ghx"}){
+            auto path=dir/name;ghx::Reader serial(path);
+            using Record=std::tuple<size_t,uint64_t,size_t,uint32_t,std::string>;
+            std::vector<Record> expected,actual;
+            auto gather=[&](auto& rows){return [&rows](size_t block,uint64_t row,size_t offset,const ghx::NoteRecord& note){
+                rows.emplace_back(block,row,offset,note.section,std::string(note.json));
+            };};
+            auto n=serial.visit_all_addressed(gather(expected));
+            for(unsigned workers:{1u,2u,4u}){
+                actual.clear();ghx::Reader parallel(path);
+                check(parallel.visit_all_addressed_parallel(gather(actual),n,workers,workers==2?16u<<20:64u<<20)==n&&actual==expected,"parallel ordered records");
+                if(serial.revision()>=3){
+                    ghx::StreamingOptions opts;opts.validation_workers=workers;
+                    actual.clear();ghx::TemporalReader temporal(path,opts,{},gather(actual));
+                    check(temporal.fully_verified()&&actual==expected,"parallel temporal admission");
+                }
+            }
+            rejects([&]{serial.visit_all_addressed_parallel({},n,0,64u<<20);});
+            rejects([&]{serial.visit_all_addressed_parallel({},n,4,15u<<20);});
+            if(n)rejects([&]{serial.visit_all_addressed_parallel({},n-1,4,64u<<20);});
+        }
+        for(auto name:{"rev3-wrong-bounds.ghx","rev7-corrupt-unused.ghx","rev8-many-corrupt.ghx"})
+            rejects([&]{ghx::Reader rd(dir/name);rd.visit_all_addressed_parallel({},10000000,4,64u<<20);});
         // Cache materialization uses the original verified byte buffer,
         // not reconstructed record strings. Compare every supported layout.
         for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev4.ghx","rev5-entropy.ghx"}){

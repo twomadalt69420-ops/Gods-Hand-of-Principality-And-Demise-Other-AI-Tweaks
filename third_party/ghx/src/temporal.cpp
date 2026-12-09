@@ -303,6 +303,8 @@ struct TemporalReader::Impl {
     Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata,const SectionPageVisitor& sections):path(p),options(o),reader(p,o.reuse_decoded_blocks) {
         check((!admission&&!addressed&&!metadata&&!sections)||!o.trust_embedded_index,"admission visitor requires full verification");
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
+        check(o.validation_workers>=1&&o.validation_workers<=4,"validation workers must be 1..4");
+        check(o.validation_buffer_bytes>=2*max_block&&o.validation_buffer_bytes<=256u*1024u*1024u,"validation buffer must be 16..256 MiB");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
         if(metadata)metadata(reader.manifest_json());
         auto count=reader.blocks();
@@ -310,14 +312,18 @@ struct TemporalReader::Impl {
         if(paged) {
             if(o.trust_embedded_index && reader.indexed())total=reader.declared_notes();
             else {
-                total=reader.visit_all_addressed([&](std::size_t block,U row,std::size_t offset,const NoteRecord& n){
+                AddressedVisitor visit=[&](std::size_t block,U row,std::size_t offset,const NoteRecord& n){
                     if(admission)admission(n);
                     if(addressed)addressed(block,row,offset,n);
-                },o.max_notes,sections);verified=true;
+                };
+                total=o.validation_workers>1?reader.visit_all_addressed_parallel(visit,o.max_notes,o.validation_workers,o.validation_buffer_bytes,sections):
+                    reader.visit_all_addressed(visit,o.max_notes,sections);
+                verified=true;
                 build_page_bounds();
             }
             return;
         }
+        check(o.validation_workers==1,"parallel temporal admission requires paged GHX");
         constexpr auto entry=sizeof(Bounds)+3*sizeof(std::size_t);
         check(count<=o.index_bytes/entry,"temporal index exceeds budget");
         bounds.reserve(count); order.reserve(count); prefix_max.reserve(count); prefix_end.reserve(count);

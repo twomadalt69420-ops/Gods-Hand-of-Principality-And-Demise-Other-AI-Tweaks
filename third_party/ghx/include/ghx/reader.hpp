@@ -94,7 +94,17 @@ public:
     std::uint64_t visit_all(const NoteVisitor& visitor = {},
                             std::uint64_t budget = default_note_budget);
     std::uint64_t visit_all_addressed(const AddressedVisitor&,std::uint64_t budget=default_note_budget,const SectionPageVisitor& sections={});
+    // Workers verify local frames; callbacks and global order are checked on caller thread.
+    std::uint64_t visit_all_addressed_parallel(const AddressedVisitor&,std::uint64_t budget,
+        unsigned workers,std::size_t byte_budget,const SectionPageVisitor& sections={});
 private:
+    struct Frame {
+        unsigned codec;
+        std::uint64_t count;
+        std::size_t raw_size;
+        std::string checksum,packed,header;
+    };
+    Frame read_frame(std::size_t,std::uint64_t);
     std::uint64_t read_block(std::size_t,const NoteVisitor&,std::uint64_t,VerifiedBlock*,std::string* raw_result=nullptr);
     std::ifstream file_;
     unsigned revision_ = 1,wire_revision_=1;

@@ -28,6 +28,8 @@ struct StreamingOptions {
     bool trust_embedded_index = false; // opt-in, not full validation
     unsigned workers = 2; // bounded to 1..4
     bool reuse_decoded_blocks = true; // one exact decoded window, separate from query LRU
+    unsigned validation_workers=1; // opt-in parallel paged admission
+    std::size_t validation_buffer_bytes=64u<<20;
 };
 enum class QueryMode { starts, overlaps };
 // Shift only the timestamp token, using bounded exact decimal arithmetic.

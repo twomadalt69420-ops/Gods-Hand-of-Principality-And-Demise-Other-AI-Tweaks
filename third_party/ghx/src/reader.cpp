@@ -4,6 +4,8 @@
 #include <openssl/evp.h>
 #include <memory>
 #include <algorithm>
+#include <deque>
+#include <future>
 #include "limits.hpp"
 #include <rapidjson/reader.h>
 #include <rapidjson/memorystream.h>
@@ -629,7 +631,7 @@ void VerifiedBlock::visit(const NoteVisitor& visitor) const {
         pos+=static_cast<std::size_t>(n);
     }
 }
-U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,VerifiedBlock* result,std::string* raw_result) {
+Reader::Frame Reader::read_frame(std::size_t index,U budget) {
     check(index<blocks(),"block index out of range");
     U start=block_offset(index), end=index+1<blocks()?block_offset(index+1):manifest_offset_;
     check(end>=start&&end-start>=(revision_>=4?36u:53u),"truncated block");
@@ -654,6 +656,13 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
           count>0&&count<=raw/8&&count<=budget,"invalid block sizes or budget");
     auto packed=read(file_,static_cast<std::size_t>(stored));
     check(codec!=27||revision_==5||revision_==7,"trained codec requires revision 5 or 7");
+    return Frame{codec,count,static_cast<std::size_t>(raw),std::move(checksum),std::move(packed),std::move(header)};
+}
+U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,VerifiedBlock* result,std::string* raw_result) {
+    auto frame=read_frame(index,budget);
+    const auto codec=frame.codec;const auto count=frame.count;const auto raw=frame.raw_size;
+    auto& packed=frame.packed;auto& checksum=frame.checksum;auto& header=frame.header;
+    const auto stored=packed.size();
     // A hit saves only the decompressor. Each physical frame still checks
     // its own hash, count, record structure, section IDs and temporal bounds.
     // Local shared ownership protects the visitor against reentrant reads.
@@ -735,4 +744,66 @@ U Reader::visit_all_addressed(const AddressedVisitor& visitor,U budget,const Sec
     }
     check(count==total_,"actual global count differs from declaration"); return count;
 }
+U Reader::visit_all_addressed_parallel(const AddressedVisitor& visitor,U budget,unsigned workers,
+                                       std::size_t byte_budget,const SectionPageVisitor& sections_visitor) {
+    check(workers>=1&&workers<=4,"validation workers must be 1..4");
+    check(byte_budget>=2*max_block&&byte_budget<=256u*1024u*1024u,"validation buffer must be 16..256 MiB");
+    check(total_<=budget,"declared note count exceeds budget");
+    validate_sections(sections_visitor);
+    struct Decoded {std::string bytes;U count;};
+    struct Pending {std::size_t block,charge;std::future<Decoded> task;};
+    std::deque<Pending> pending;
+    std::size_t inflight=0;
+    U scheduled=0,seen=0,previous=0;bool first=true;
+    auto drain=[&](){
+        const auto id=pending.front().block;
+        auto result=pending.front().task.get();
+        inflight-=pending.front().charge;pending.pop_front();
+        V raw(result.bytes);std::size_t pos=0;U row=0;
+        while(pos<raw.size()){
+            const auto offset=pos;
+            check(raw.size()-pos>=8,"truncated parallel record");
+            auto section=le(raw,pos,4),n=le(raw,pos+4,4);pos+=8;
+            check(n>0&&n<=max_note&&n<=raw.size()-pos&&section<sections()&&section_has_notes(section)&&
+                  (first||section>=previous)&&seen<total_&&seen<budget,"parallel global record mismatch");
+            const auto note=raw.substr(pos,static_cast<std::size_t>(n));pos+=static_cast<std::size_t>(n);
+            ++seen;first=false;previous=section;
+            if(visitor)visitor(id,row,offset,NoteRecord{static_cast<std::uint32_t>(section),note});
+            ++row;
+        }
+        check(row==result.count,"parallel result count mismatch");
+    };
+    for(std::size_t i=0;i<blocks();++i){
+        while(!pending.empty()&&(pending.size()>=workers||inflight>byte_budget-2*max_block))drain();
+        auto frame=read_frame(i,total_-scheduled);scheduled+=frame.count;
+        auto charge=frame.raw_size+frame.packed.size();
+        check(charge<=byte_budget-inflight,"validation buffer budget exceeded");
+        bool has_bounds=indexed();
+        auto expected=has_bounds?block_bounds(i):std::array<std::string,3>{};
+        auto task=std::async(std::launch::async,[frame=std::move(frame),has_bounds,expected=std::move(expected),this]() -> Decoded {
+            auto bytes=frame.codec==27?decode_trained(frame.packed,frame.raw_size,models_):decode_block(frame.codec,frame.packed,frame.raw_size);
+            hash(bytes,frame.checksum);
+            V raw(bytes);std::size_t pos=0;U count=0,previous=0;
+            rapidjson::Reader noteReader;
+            std::unique_ptr<TemporalBoundsAccumulator> bounds;
+            if(has_bounds)bounds=std::make_unique<TemporalBoundsAccumulator>();
+            while(pos<raw.size()){
+                check(raw.size()-pos>=8,"truncated parallel note");
+                auto section=le(raw,pos,4),n=le(raw,pos+4,4);pos+=8;
+                check(n>0&&n<=max_note&&n<=raw.size()-pos&&(!count||section>=previous)&&count<frame.count,"invalid parallel note");
+                auto note=raw.substr(pos,static_cast<std::size_t>(n));
+                note_shape(note,noteReader);if(bounds)bounds->add(note);
+                pos+=static_cast<std::size_t>(n);++count;previous=section;
+            }
+            check(count==frame.count,"parallel block count mismatch");
+            if(bounds)compare_temporal_bounds(expected,bounds->finish());
+            return Decoded{std::move(bytes),count};
+        });
+        inflight+=charge;pending.push_back(Pending{i,charge,std::move(task)});
+    }
+    while(!pending.empty())drain();
+    check(scheduled==total_&&seen==total_,"parallel global count mismatch");
+    return seen;
+}
+
 }

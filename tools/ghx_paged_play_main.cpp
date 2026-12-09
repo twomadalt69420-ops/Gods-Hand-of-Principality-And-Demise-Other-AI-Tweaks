@@ -17,7 +17,7 @@ static uint64_t number(std::string_view text) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--verify-timeline] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N] [--section-metadata-mib N] [--disk-sections]\n";return 2;}
+        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--verify-timeline] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N] [--section-metadata-mib N] [--disk-sections] [--validation-workers N] [--validation-buffer-mib N]\n";return 2;}
         GhxPagingConfig p;uint64_t step=4,maxSteps=10000000;
         double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false,eventDigest=false,verifyOrdinals=false,verifyTimeline=false;
         for(int i=2;i<argc;++i) {
@@ -44,6 +44,8 @@ int main(int argc,char** argv) {
             if(opt=="--step-ms"&&n<=1000)step=n;
             else if(opt=="--max-active"&&n<=UINT32_MAX)p.maxActiveNotes=size_t(n);
             else if(opt=="--max-notes")p.sourceOptions.maxNotes=n;
+            else if(opt=="--validation-workers"&&n>=1&&n<=4)p.sourceOptions.validationWorkers=unsigned(n);
+            else if(opt=="--validation-buffer-mib"&&n>=16&&n<=256)p.sourceOptions.validationBufferBytes=size_t(n)<<20;
             else if(opt=="--section-metadata-mib"&&n<=SIZE_MAX/(1u<<20))p.sourceOptions.sectionMetadataBytes=size_t(n)*(1u<<20);
             else if(opt=="--page-records"&&n<=65536)p.maxPageNotes=size_t(n);
             else if(opt=="--max-steps")maxSteps=n;
