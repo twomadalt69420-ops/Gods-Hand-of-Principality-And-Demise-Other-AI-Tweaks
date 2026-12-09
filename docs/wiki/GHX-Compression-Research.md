@@ -1,0 +1,11 @@
+# Experimental compression gate
+
+The fork uses the existing GHX revisions and codecs; it does not reserve or emit hypothetical codec tags 31–33. The upstream research snapshot is pinned at `16249aee9178775bde2ce2db7c3c98b03ffb75e1`.
+
+The cross-implementation run 48401153997 passed all 56 archives and 72 corruptions. The independent Python, native C++ and fork readers agree on explicit notes for the tested ordinary revisions.
+
+The new workflow evaluates upstream order-zero high-precision rANS, contextual rANS and exact shared-column partition search against **actual fork-generated** indexed revision 8 base-4 archives, across six deterministic explicit-note distributions. It compares Fast and Absolute on 1,500 notes, and Fast and Balanced on 20,000 notes at two block targets. The research inverse checks and complete counted container overhead are supplied by the pinned upstream code. Each original archive is independently validated and its canonical JSON export is compared byte-for-byte. No hypothetical codec archive is emitted.
+
+The GXR0 and GXS0 research envelopes are built privately, measured, restored and deleted. Restoration must reproduce the exact original GHX bytes and explicit-record digest; the fork must also export the restored chart exactly. GXS0 selective first/middle/last block results are compared with the inner ordinary GHX reader. The report separates actual supported GHX size, hypothetical entropy costs and real research envelope sizes, and does not declare any production candidate. Measurements do not establish large-scale or record-list eligibility.
+
+Upstream evidence before this comparison: the 100,000-note focused-vs-order-zero study found a 634-to-579-byte hypothetical result for identical notes, but did not beat grouped Absolute at 1,500 notes. The seekable envelope improved the focused identical case (634 to 605 bytes) but was larger for stacks, periodic and irregular data. Contextual models improved the 20,000-note irregular focused case (45,795 to 44,833 bytes). These are different source fixtures/layouts and must not be conflated with fork results. Native adoption requires measured gains against the strongest available ordinary GHX baseline, a finalized upstream wire definition, independent implementation, security tests and compatibility. No repeat/multiplicity instructions are introduced.
