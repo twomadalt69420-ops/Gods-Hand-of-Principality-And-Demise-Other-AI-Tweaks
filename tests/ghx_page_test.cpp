@@ -2,12 +2,14 @@
 #include <iostream>
 #include <stdexcept>
 #include <set>
+#include <filesystem>
 #include <utility>
 using namespace gh;
 static void check(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 int main(int argc,char** argv){
     try{
         check(argc==2,"expected paged fixture path");
+        auto dir=std::filesystem::path(argv[1]).parent_path();
         GhxPageOptions opts;opts.cacheBytes=1u<<20;
         GhxPageSource source(argv[1],opts);
         check(source.notes()==5,"incorrect verified total");
@@ -36,7 +38,47 @@ int main(int argc,char** argv){
         check(identities.size()==5,"incomplete scan");
         check(source.stats().cachedBytes<=opts.cacheBytes,"cache budget");
         source.clearCache();check(source.stats().cachedBytes==0,"cache clear");
-        std::cout<<"GHX page cursor, duplicate IDs, overlap, budgets and cache verified\n";
+        for(const auto* name:{"corrupt.ghx","wrong-index.ghx"}) {
+            bool refused=false;
+            try{GhxPageSource bad((dir/name).string(),opts);}catch(const std::runtime_error&){refused=true;}
+            check(refused,"corrupt archive/index admitted");
+        }
+        {
+            GhxPageOptions small;small.cacheBytes=8192;
+            GhxPageSource dense((dir/"dense.ghx").string(),small);
+            check(dense.notes()==10003,"dense total");
+            dense.reset("1000","1001");
+            uint64_t count=0;std::pair<size_t,uint64_t> previous{};bool first=true;
+            for(;;){
+                auto page=dense.next(73,2048);
+                check(page.records.size()<=73 && page.rawBytes<=2048,"dense page budget");
+                for(const auto& record:page.records){
+                    auto id=std::make_pair(record.block,record.row);
+                    check(first || previous<id,"dense physical order");
+                    first=false;previous=id;++count;
+                    check(record.json=="[1000,0,0]","unexpected dense note");
+                }
+                check(dense.stats().cachedBytes<=small.cacheBytes,"dense cache budget");
+                if(page.done)break;
+                check(!page.records.empty(),"empty nonterminal page");
+            }
+            check(count==10000,"dense duplicates omitted or repeated");
+            check(dense.stats().evictions>0,"LRU eviction was not exercised");
+            dense.reset("1000","1001",true);
+            count=0;for(;;){auto page=dense.next(71);count+=page.records.size();if(page.done)break;}
+            check(count==10002,"unsorted cross-block sustain overlap");
+            dense.reset("1100","1101",true);
+            auto page=dense.next();
+            check(page.done && page.records.size()==1,"exclusive end across blocks");
+            bool refused=false;try{dense.reset("2","1");}catch(const std::runtime_error&){refused=true;}
+            check(refused && dense.next().done,"invalid seek changed cursor");
+        }
+        {
+            GhxPageSource empty((dir/"empty.ghx").string(),opts);
+            empty.reset("0","1");
+            check(empty.notes()==0 && empty.next().done,"empty archive");
+        }
+        std::cout<<"GHX page cursor, duplicate IDs, overlap, budgets, corrupt index, dense paging and cache verified\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

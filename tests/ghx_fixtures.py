@@ -41,13 +41,14 @@ def cross_payload(group):
         header+=bytes([codec])+var(len(col))+var(len(packed));body+=packed
     return bytes(header+body)
 
-def archive(path, notes, indexed=False, compact=False, corrupt=False):
+def archive(path, notes, indexed=False, compact=False, corrupt=False, chunk=0, wrong_index=False):
     sections=[{"sectionNotes":[],"mustHitSection":True},
               {"sectionNotes":[],"mustHitSection":False},
               {"sectionNotes":[],"mustHitSection":True}]
     out=bytearray(struct.pack("<4sI",b"GHX1",2 if indexed else 1))
     offsets=[];temporal=[]
-    for group in (notes[:3],notes[3:]):
+    groups=(notes[i:i+chunk] for i in range(0,len(notes),chunk)) if chunk else (notes[:3],notes[3:])
+    for group in groups:
         if not group:continue
         raw=bytearray()
         for section,note in group:
@@ -63,7 +64,9 @@ def archive(path, notes, indexed=False, compact=False, corrupt=False):
                          str(max(n[0]+max(0,n[2]) for _,n in group))])
     manifest={"chart":{"song":{"song":"GHX fixture","bpm":120,"keyCount":4,"notes":sections}},
               "blocks":offsets,"notes":len(notes)}
-    if indexed:manifest["temporal"]=temporal
+    if indexed:
+        if wrong_index:temporal[0]=["9999","9999","9999"]
+        manifest["temporal"]=temporal
     data=json.dumps(manifest,separators=(",",":")).encode()
     if compact:data=struct.pack("<I",len(data))+zlib.compress(data)
     if corrupt:out[28]^=1
@@ -79,6 +82,10 @@ def main():
     archive(root/"indexed.ghx",notes,True,True)
     archive(root/"corrupt.ghx",notes,corrupt=True)
     archive(root/"unsupported.ghx",[(0,[100,0,0,"x",10])])
+    archive(root/"wrong-index.ghx",notes,True,True,wrong_index=True)
+    dense=[(0,[1000,0,0])]*10000+[(0,[999,1,100]),(0,[1100,2,0]),(2,[900,3,200])]
+    archive(root/"dense.ghx",dense,True,True,chunk=257)
+    archive(root/"empty.ghx",[],True,True)
     song=root/"songs"/"ghx-fixture";song.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(root/"indexed.ghx",song/"ghx-fixture.ghx")
     with wave.open(str(song/"Inst.wav"),"wb") as w:

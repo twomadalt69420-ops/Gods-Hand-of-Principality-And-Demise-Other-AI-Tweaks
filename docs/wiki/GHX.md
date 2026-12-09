@@ -40,3 +40,41 @@ gameplay and validation of graphical/mobile/legacy builds remain future work.
 The original GHX compressor remains the authoring tool.
 
 The dedicated Experimental GHX integration workflow also builds an opt-in Windows x64 game with static vcpkg dependencies and publishes an experimental artifact only after the integration tests pass. Ordinary inherited Build workflow artifacts do not enable GHX. The dedicated workflow does not publish a release or open a pull request.
+
+## Verified temporal page source (experimental)
+
+`GhxPageSource` in src/ghx_pages.hpp exposes exact raw records and stable
+physical (block, row) identifiers. Opening scans the entire archive once,
+checks all block hashes and record counts, and verifies embedded temporal
+bounds instead of trusting them. It retains a bounded temporal index and
+LRU decoded-block cache, not all note records. The default admission limit
+is 1 billion records (configurable); index budget 64 MiB, cache 32 MiB.
+This limit is not a tested capacity claim. The GHX manifest still has its
+64 MiB decoded limit. Archive must remain immutable while open.
+
+```cpp
+GhxPageSource source(path);
+source.reset("1000", "2000", true); // starts in [1000,2000), or overlapping holds
+source.prefetch(4); // explicit synchronous bounded lookahead
+for (;;) {
+    auto page = source.next(4096, 1u << 20);
+    for (const auto& record : page.records) {
+        // record.block, record.row, record.section, record.json
+    }
+    if (page.done) break;
+}
+```
+
+Queries are exact decimal intervals, with exclusive end, in physical
+archive order, not necessarily chronological order. Pagination continues
+inside one block even for identical timestamps and notes. Each call accepts
+at most 65,536 records and 8 MiB canonical raw record bytes; vector/string
+allocation overhead and transient decompressor memory are separate from
+this limit. Results own their bytes. Failed page reads leave the cursor
+unchanged. Reset starts a fresh query. Prefetch decodes at most four
+candidate blocks and does not advance the cursor. The reader is confined
+to one calling thread. This is the source layer for future out-of-core
+judgement, not a replacement for the existing resident Session. Gameplay
+still has the existing 10-million-note limit and current uint32 script IDs.
+The paging tests cover exact duplicates, unsorted blocks, overlap, corrupted
+indices, cache eviction and record/byte budgets.
