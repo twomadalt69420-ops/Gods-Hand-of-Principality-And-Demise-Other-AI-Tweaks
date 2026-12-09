@@ -17,14 +17,15 @@ static uint64_t number(std::string_view text) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N] [--section-metadata-mib N] [--disk-sections]\n";return 2;}
+        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--verify-timeline] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N] [--section-metadata-mib N] [--disk-sections]\n";return 2;}
         GhxPagingConfig p;uint64_t step=4,maxSteps=10000000;
-        double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false,eventDigest=false,verifyOrdinals=false;
+        double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false,eventDigest=false,verifyOrdinals=false,verifyTimeline=false;
         for(int i=2;i<argc;++i) {
             std::string_view opt=argv[i];
             if(opt=="--admission-only"){admissionOnly=true;continue;}
             if(opt=="--disk-sections"){p.sourceOptions.diskSectionTimeline=true;continue;}
             if(opt=="--verify-ordinals"){verifyOrdinals=true;continue;}
+            if(opt=="--verify-timeline"){verifyTimeline=true;continue;}
             if(opt=="--stream-events"){streamEvents=true;continue;}
             if(opt=="--event-digest"){eventDigest=true;continue;}
             if(opt=="--adaptive-lookahead"){p.adaptiveLookAhead=true;continue;}
@@ -48,7 +49,7 @@ int main(int argc,char** argv) {
             else if(opt=="--max-steps")maxSteps=n;
             else throw std::runtime_error("unknown option or invalid limit");
         }
-        if(verifyOrdinals&&!admissionOnly)throw std::runtime_error("--verify-ordinals requires --admission-only");
+        if((verifyOrdinals||verifyTimeline)&&!admissionOnly)throw std::runtime_error("verification options require --admission-only");
         if(admissionOnly){
             auto t0=std::chrono::steady_clock::now();
             GhxGameplaySource source(argv[1],"Normal",true,p.sourceOptions,p.maxPageNotes);
@@ -66,9 +67,31 @@ int main(int argc,char** argv) {
                     if(source.currentPage().at(row).id!=id)throw std::runtime_error("physical ordinal verification failed");
                 }
             }
+            std::string timingDigest;
+            size_t samples=0;
+            if(verifyTimeline){
+                Sha256 hash;
+                auto u64=[&](uint64_t x){uint8_t b[8];for(unsigned j=0;j<8;++j)b[j]=uint8_t(x>>(8*j));hash.update(b,8);};
+                auto real=[&](double x){u64(std::bit_cast<uint64_t>(x));};
+                const auto& meta=source.metadata();const auto n=meta.sectionCount();
+                const auto stride=std::max<size_t>(1,n/1024);
+                auto sample=[&](size_t i){
+                    const auto s=meta.sectionInfo(i);
+                    u64(i);real(s.timeMs);real(s.beats);real(s.bpm);u64(s.mustHit);u64(s.gf);u64(s.alt);
+                    for(double ms:{s.timeMs-0.125,s.timeMs,s.timeMs+0.125}){
+                        real(ms);u64(uint64_t(meta.sectionAt(ms)));u64(meta.focusAt(ms));real(meta.bpmAt(ms));
+                        const auto beat=meta.beatAt(ms);real(beat);real(meta.msAtBeat(beat));real(meta.beatsSinceTempoChange(ms));
+                    }
+                    ++samples;
+                };
+                for(size_t i=0;i<n;i+=stride)sample(i);
+                if(n&&(n-1)%stride)sample(n-1);
+                timingDigest=hash.finishHex();
+            }
             std::cout<<"{\"verified_notes\":"<<source.count()<<",\"index_pages\":"<<source.indexPages()
                      <<",\"sections\":"<<source.metadata().sectionCount()
                      <<",\"disk_sections\":"<<(source.metadata().sectionTimeline?"true":"false")
+                     <<",\"timeline_samples\":"<<samples<<",\"timeline_sha256\":\""<<timingDigest<<"\""
                      <<",\"disk_backed\":"<<(source.diskBackedIndex()?"true":"false")
                      <<",\"index_seconds\":"<<std::chrono::duration<double>(t1-t0).count()<<",\"verified_ordinals\":[";
             for(size_t i=0;i<checked.size();++i){if(i)std::cout<<',';std::cout<<checked[i];}

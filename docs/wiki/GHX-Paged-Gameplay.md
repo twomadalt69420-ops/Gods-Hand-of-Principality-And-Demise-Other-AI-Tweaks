@@ -414,3 +414,13 @@ and Psych-triggering events (including external events) and crossFade
 section metadata; raw extras remain in the archive and editor. The resident
 path remains default. Section counts remain signed-int-indexed. Disk
 space, page parsing, OS caches and other budgets remain necessary.
+
+The million-section benchmark generates a deterministic JSON chart with
+one explicit note every 1024 sections plus the last section, varying BPM
+and focus. It imports revision 6, compares native resident and disk
+admission on the same immutable archive, and reports peak RSS and time.
+`--verify-timeline` hashes section fields and clock/focus queries sampled
+at exact boundaries and nearby times, including inverse beat conversion.
+It is a sampled timing comparison, not exhaustive verification of every
+possible query. Integration CI also runs a 10k-section smoke test and
+normal graphical autoplay with the disk timeline enabled.

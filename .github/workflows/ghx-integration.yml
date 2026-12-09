@@ -47,6 +47,8 @@ jobs:
           build/ghx/ghx-pages build/ghx/fixtures/large.ghx 1000 1001 --page-records 511 > build/ghx/pages.json
           cat build/ghx/pages.json
           python3 -c "import json; d=json.load(open('build/ghx/pages.json')); assert d['matched']==d['verified_notes']==100000 and d['peak_page_records']<=511 and d['peak_page_raw_bytes']<=8*1024**2"
+      - name: Disk section timeline smoke (10000 sections)
+        run: python3 tests/ghx_section_scale.py --bin build/ghx --out build/section-smoke --sections 10000
       - name: Native explicit record generator smoke
         run: build/ghx/ghx-scale-generate build/ghx/native-scale-smoke.ghx 100000
       - name: End-to-end scale smoke (100000 explicit records)
@@ -58,6 +60,7 @@ jobs:
           path: |
             build/scale/**/report.json
             build/event-scale/report.json
+            build/section-smoke/report.json
       - run: ctest --test-dir build/ghx --output-on-failure
 
   windows-x64:
@@ -125,6 +128,11 @@ jobs:
           ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-sections Normal --automation-wall-clock --quit-after 18 > build/ghx/section-play.log 2>&1
           cat build/ghx/section-play.log
           grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/section-play.log
+      - name: Revision 7 with disk timeline through normal library
+        run: |
+          GHX_DISK_SECTIONS=1 ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-sections Normal --automation-wall-clock --quit-after 18 > build/ghx/disk-section-play.log 2>&1
+          cat build/ghx/disk-section-play.log
+          grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/disk-section-play.log
       - name: Native chart editor opens GHX without resident import and exports copy
         run: |
           ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --editor-export build/ghx/editor-copy.ghx --quit-after 18 > build/ghx/editor.log 2>&1
