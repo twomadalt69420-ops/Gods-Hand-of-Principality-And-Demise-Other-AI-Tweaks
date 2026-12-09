@@ -50,6 +50,7 @@ struct GhxPage {
 // Internal continuation for the same immutable query; never deserialize untrusted tokens.
 struct GhxPageCursor {size_t block=0;uint64_t row=0;bool done=false;size_t byteOffset=0;};
 using GhxAdmissionVisitor=std::function<void(GhxPageCursor,uint32_t,std::string_view)>;
+using GhxMetadataVisitor=std::function<void(std::string_view)>;
 struct GhxPageStats {
     uint64_t hits=0,misses=0,decodedBlocks=0,evictions=0;
     size_t cachedBytes=0,cachedBlocks=0;
@@ -59,7 +60,7 @@ struct GhxPageStats {
 // the cursor; returned pages are owned by the caller.
 class GhxPageSource {
 public:
-    explicit GhxPageSource(const std::string& path,GhxPageOptions options={},const GhxAdmissionVisitor& admission={});
+    explicit GhxPageSource(const std::string& path,GhxPageOptions options={},const GhxAdmissionVisitor& admission={},const GhxMetadataVisitor& metadata={});
     ~GhxPageSource();
     GhxPageSource(const GhxPageSource&)=delete;
     GhxPageSource& operator=(const GhxPageSource&)=delete;

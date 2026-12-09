@@ -110,6 +110,27 @@ int main(int argc,char** argv) {
          e.name="Set Property";c.events.push_back(e);refused=false;
          try{ghxMinScrollMultiplier(c);}catch(const std::runtime_error&){refused=true;}
          check(refused,"arbitrary event not rejected");}
+        // Admission statistics are derived in a single verified traversal.
+        // Compare both the actual mapped records and the independent resident
+        // engine import, including key inference, asymmetric sides and mines.
+        for(auto name:{"mapping-normal.ghx","mapping-v1.ghx","mapping-asymmetric.ghx","mapping-inferred.ghx","rev4.ghx","rev5-entropy.ghx"}){
+            for(bool extra:{false,true}){
+                GhxGameplaySource source(path(name),"Normal",extra,{},2);
+                check(source.stats().decodedBlocks==0,"admission decoded query pages");
+                Chart reference;std::string err;
+                check(loadChartFile(path(name),"Normal",reference,err,{},0,extra),"resident reference");
+                const auto& meta=source.metadata();
+                check(meta.keys==reference.keys&&meta.playerNotes==reference.playerNotes&&meta.opponentNotes==reference.opponentNotes&&meta.lengthMs==reference.lengthMs,"admission resident metadata mismatch");
+                Count sides[2],normal[2];double length=0;uint64_t id=0;
+                while(!source.done())for(const auto& item:source.next()){
+                    check(item.id==id++,"admission physical order");
+                    const auto& n=item.note;++sides[n.side];if(n.kind==kNormal)++normal[n.side];
+                    length=std::max(length,n.time+double(n.length));
+                }
+                check(id==source.count()&&sides[0]==meta.opponentNotes&&sides[1]==meta.playerNotes&&length==meta.lengthMs,"admission mapped totals");
+                check(normal[0]==source.normalOpponentNotes()&&normal[1]==source.normalPlayerNotes(),"admission mapped normal totals");
+            }
+        }
         // Exact ordinal access is independent of temporal order and
         // does not collapse coincident note heads.
         for(size_t bytes:{size_t(0),size_t(1u<<20)}){

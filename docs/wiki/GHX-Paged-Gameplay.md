@@ -328,3 +328,15 @@ Paged temporal prefetch reuses the admitted reader instead of reopening
 and scanning the complete directory for each block. This trades parallel
 prefetch for lower directory overhead on revisions 3–5; flat multiworker
 prefetch is unchanged. Actual performance benefit requires measurement.
+
+Gameplay admission now derives player/opponent and normal/mine counts in
+its mandatory full verified traversal. The same reader exposes metadata
+before that traversal; fixed histograms for each focus side and raw lane
+are projected through the final inferred key configuration. This removes
+the entire second full query/decode/map pass, not any record validation.
+Every raw block and ordered record is still verified on admission; pages
+are fingerprint-checked when actually loaded. Histograms are summaries,
+never chart records or judgment multiplicities. Tests compare independent
+resident imports and actual page records for inferred/asymmetric/v1 key
+mapping, types, sustains and revision 4/5 sources. Runtime speedup is not
+yet measured. Metadata remains resident and resource limits still apply.

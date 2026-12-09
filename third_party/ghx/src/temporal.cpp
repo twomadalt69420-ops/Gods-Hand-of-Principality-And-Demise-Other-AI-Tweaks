@@ -256,10 +256,11 @@ struct TemporalReader::Impl {
     StreamingStats stat;
     U total=0;
     bool verified=false,paged=false;
-    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed):path(p),options(o),reader(p) {
-        check((!admission&&!addressed)||!o.trust_embedded_index,"admission visitor requires full verification");
+    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata):path(p),options(o),reader(p) {
+        check((!admission&&!addressed&&!metadata)||!o.trust_embedded_index,"admission visitor requires full verification");
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
+        if(metadata)metadata(reader.manifest_json());
         auto count=reader.blocks();
         paged=reader.revision()>=3;
         if(paged) {
@@ -441,8 +442,8 @@ struct TemporalReader::Impl {
         check_cached(id,*data); insert(id,data); return data;
     }
 };
-TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed)
-    :impl_(std::make_unique<Impl>(p,o,admission,addressed)) {}
+TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata)
+    :impl_(std::make_unique<Impl>(p,o,admission,addressed,metadata)) {}
 TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }

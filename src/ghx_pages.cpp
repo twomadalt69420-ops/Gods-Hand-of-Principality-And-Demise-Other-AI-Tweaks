@@ -14,15 +14,15 @@ struct GhxPageSource::Impl {
     std::string begin,end;
     ghx::QueryMode mode=ghx::QueryMode::starts;
     bool ready=false;
-    Impl(const std::string& path,GhxPageOptions o,const GhxAdmissionVisitor& admission):
+    Impl(const std::string& path,GhxPageOptions o,const GhxAdmissionVisitor& admission,const GhxMetadataVisitor& metadata):
         reader(std::filesystem::path(std::u8string(path.begin(),path.end())),
                ghx::StreamingOptions{o.maxNotes,o.cacheBytes,o.indexBytes,false,o.workers},{},
-               admission?ghx::AddressedVisitor([&](size_t block,uint64_t row,size_t offset,const ghx::NoteRecord& n){admission({block,row,false,offset},n.section,n.json);}):ghx::AddressedVisitor{}) {
+               admission?ghx::AddressedVisitor([&](size_t block,uint64_t row,size_t offset,const ghx::NoteRecord& n){admission({block,row,false,offset},n.section,n.json);}):ghx::AddressedVisitor{},metadata) {
         if(!reader.fully_verified())throw std::runtime_error("GHX page index not verified");
     }
 };
-GhxPageSource::GhxPageSource(const std::string& path,GhxPageOptions options,const GhxAdmissionVisitor& admission):
-    impl_(std::make_unique<Impl>(path,options,admission)){}
+GhxPageSource::GhxPageSource(const std::string& path,GhxPageOptions options,const GhxAdmissionVisitor& admission,const GhxMetadataVisitor& metadata):
+    impl_(std::make_unique<Impl>(path,options,admission,metadata)){}
 GhxPageSource::~GhxPageSource()=default;
 uint64_t GhxPageSource::notes() const{return impl_->reader.notes();}
 size_t GhxPageSource::blocks() const{return impl_->reader.blocks();}
@@ -68,7 +68,7 @@ GhxPageStats GhxPageSource::stats() const {
 void GhxPageSource::clearCache(){impl_->reader.clear_cache();}
 #else
 struct GhxPageSource::Impl {};
-GhxPageSource::GhxPageSource(const std::string&,GhxPageOptions,const GhxAdmissionVisitor&){
+GhxPageSource::GhxPageSource(const std::string&,GhxPageOptions,const GhxAdmissionVisitor&,const GhxMetadataVisitor&){
     throw std::runtime_error("GHX support disabled");
 }
 GhxPageSource::~GhxPageSource()=default;

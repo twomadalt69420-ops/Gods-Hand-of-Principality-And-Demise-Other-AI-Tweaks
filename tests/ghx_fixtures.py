@@ -164,6 +164,11 @@ def main():
     archive(root/"rev3-source.ghx",notes,True,True,chunk=1)
     paged_archive(root/"rev3-source.ghx",root/"rev3.ghx")
     paged_archive(root/"rev3-source.ghx",root/"rev4.ghx",revision=4)
+    mapping=[(0,[100,0,50,"Hurt Note"]),(0,[100,4,0]),(0,[150,6,0,"Alt Animation"]),
+             (1,[200,0,0]),(1,[250,4,300,"Mine"]),(1,[300,7,0,True]),
+             (2,[350,1,100,"GF Sing"]),(2,[400,9,0,None])]
+    for name,extra in (("normal",{}),("v1",{"format":"psych_v1"}),("asymmetric",{"keyCount":3,"playerKeyCount":5}),("inferred",{"keyCount":0})):
+        archive(root/f"mapping-{name}.ghx",mapping,True,True,chunk=2,song_extra=extra)
     paged_archive(root/"rev3-source.ghx",root/"rev5.ghx",revision=5)
     paged_archive(root/"rev3-source.ghx",root/"rev5-bad-bank.ghx",revision=5,bad_bank=True)
     archive(root/"trained-source.ghx",[(0,[0,0,0])]*3,True,True,chunk=1)

@@ -34,6 +34,8 @@ struct PagePosition {
     std::size_t byte_offset=0; // continuation token, returned by page()
 };
 using PageVisitor=std::function<void(RecordAddress,const NoteRecord&)>;
+// Called once with the same reader's manifest before full record admission.
+using ManifestVisitor=std::function<void(std::string_view)>;
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;
@@ -46,7 +48,7 @@ public:
     // The optional visitor sees every record in physical order during full
     // admission. Results are provisional until construction succeeds. It is
     // incompatible with trust_embedded_index; it is not called on queries.
-    explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {}, const NoteVisitor& admission = {}, const AddressedVisitor& addressed = {});
+    explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {}, const NoteVisitor& admission = {}, const AddressedVisitor& addressed = {}, const ManifestVisitor& metadata = {});
     ~TemporalReader();
     TemporalReader(const TemporalReader&) = delete;
     TemporalReader& operator=(const TemporalReader&) = delete;

@@ -65,6 +65,13 @@ struct GhxGameplaySource::Impl {
         :options(opts),rows(pageRows),fingerprints(opts.gameplayIndexBytes) {
         require(rows>0 && rows<=65536,"invalid GHX gameplay page rows");
         StreamedNotes stats;stats.preserveIndividualNotes=true;
+        // Counts are summaries only, never archive rows or gameplay notes.
+        // Fixed-size histograms suffice even when key inference is deferred.
+        using Histogram=std::array<std::array<uint64_t,kNoteDataValues>,2>;
+        Histogram all{},normalCounts{};
+        std::vector<bool> sectionFocus,normalType{true};
+        std::string skeleton;
+        double maxEnd=0;
         uint64_t total=0,firstId=0;double previous=0;
         bool first=true;
         double maxStart=-std::numeric_limits<double>::infinity(),prefixEnd=maxStart;
@@ -85,47 +92,69 @@ struct GhxGameplaySource::Impl {
             if(!first&&r.time<previous)sorted=false;
             first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
             prefixEnd=std::max(prefixEnd,r.time+double(float(r.length)));
-            ++stats.dataCount[size_t(r.lane)];
-            if(!r.type.empty())require(stats.typeIndex(r.type)!=0,"too many GHX types");
+            require(section<sectionFocus.size(),"invalid GHX section");
+            const auto lane=size_t(r.lane);const auto focus=sectionFocus[section]?1u:0u;
+            ++stats.dataCount[lane];++all[focus][lane];
+            uint16_t type=0;
+            if(!r.type.empty()){
+                type=stats.typeIndex(r.type);require(type!=0,"too many GHX types");
+                if(type==normalType.size()){
+                    Note probe;applyNoteType(r.type,probe,chart);
+                    normalType.push_back(probe.kind==kNormal);
+                }
+                require(type<normalType.size(),"invalid GHX type index");
+            }
+            if(normalType[type])++normalCounts[focus][lane];
+            maxEnd=std::max(maxEnd,r.time+double(float(r.length)));
             fingerprint(hash,address.block,address.row,section,raw);
             ++total;++pageCount;pageBytes+=cost;
+        },[&](std::string_view manifest){
+            json::Document doc;require(doc.parse(manifest),"invalid GHX manifest");
+            auto root=doc.get(doc.root(),"chart");require(root&&root->type==json::Type::Object,"missing GHX chart");
+            auto song=doc.get(*root,"song");require(song&&song->type==json::Type::Object,"missing GHX song");
+            auto sections=doc.get(*song,"notes");
+            require(sections&&sections->type==json::Type::Array,"missing GHX sections");
+            v1=doc.strOr(doc.get(*song,"format"),"").find("psych_v1")!=std::string_view::npos;
+            sectionFocus.reserve(doc.size(*sections));
+            for(size_t i=0;i<doc.size(*sections);++i){
+                const auto& sec=doc.at(*sections,i);
+                require(sec.type==json::Type::Object,"invalid GHX section metadata");
+                sectionFocus.push_back(json::Document::boolean(doc.get(sec,"mustHitSection"),true));
+            }
+            doc.dump(*root,skeleton);
         });
         // Even an empty chart has the single terminal empty page.
         finishPage();fingerprints.seal();
         require(total==source->notes(),"GHX count mismatch");
-        json::Document doc;require(doc.parse(source->manifestJson()),"invalid GHX manifest");
-        auto root=doc.get(doc.root(),"chart");require(root&&root->type==json::Type::Object,"missing GHX chart");
-        auto song=doc.get(*root,"song");require(song&&song->type==json::Type::Object,"missing GHX song");
-        auto sections=doc.get(*song,"notes");
-        require(sections&&sections->type==json::Type::Array,"missing GHX sections");
-        v1=doc.strOr(doc.get(*song,"format"),"").find("psych_v1")!=std::string_view::npos;
-        std::string skeleton;doc.dump(*root,skeleton);
         stats.rawCount=total;
         std::string err;
         if(!parseChartStreamed(skeleton,stats,difficulty,chart,err,extraKeys))throw std::runtime_error(err);
-        require(chart.preserveIndividualNotes && chart.notes.empty() && chart.sections.size()==doc.size(*sections),
+        require(chart.preserveIndividualNotes && chart.notes.empty() && chart.sections.size()==sectionFocus.size(),
                 "unsupported GHX chart metadata");
+        for(size_t i=0;i<sectionFocus.size();++i)
+            require(chart.sections[i].mustHit==sectionFocus[i],"GHX section mapping mismatch");
         chart.rawNoteCount=Count(total);
-        reset();
-        while(!finished) {
-            for(const auto& item:load()) {
-                const auto& n=item.note;
-                ++(n.side?chart.playerNotes:chart.opponentNotes);
-                if(n.kind==kNormal)++normal[n.side];
-                chart.lengthMs=std::max(chart.lengthMs,n.time+double(n.length));
-            }
+        uint64_t sideCounts[2]{},sideNormal[2]{};
+        for(unsigned focus=0;focus<2;++focus)for(int lane=0;lane<kNoteDataValues;++lane){
+            auto side=sideFor(lane,focus!=0);
+            sideCounts[side]+=all[focus][size_t(lane)];
+            sideNormal[side]+=normalCounts[focus][size_t(lane)];
         }
+        require(sideCounts[0]+sideCounts[1]==total,"GHX mapped count mismatch");
+        chart.playerNotes=Count(sideCounts[1]);chart.opponentNotes=Count(sideCounts[0]);
+        normal[0]=Count(sideNormal[0]);normal[1]=Count(sideNormal[1]);chart.lengthMs=maxEnd;
         reset();source->clearCache();
+    }
+    unsigned sideFor(int lane,bool must) const {
+        if(chart.sideKeys[0])return lane<chart.sideKeys[must?1:0]?must:!must;
+        return v1?lane<chart.keys:(lane<chart.keys?must:!must);
     }
     Note map(const RawNote& r,uint32_t section) {
         require(section<chart.sections.size(),"invalid GHX section");
         const auto& sec=chart.sections[section];
         Note n;n.time=r.time;n.length=float(r.length);n.lane=uint16_t(r.lane%chart.keys);
-        n.side=v1?(r.lane<chart.keys):((r.lane<chart.keys)?sec.mustHit:!sec.mustHit);
-        if(chart.sideKeys[0]) {
-            bool player=r.lane<chart.sideKeys[sec.mustHit?1:0]?sec.mustHit:!sec.mustHit;
-            n.side=player?1:0;n.lane=uint16_t(r.lane%chart.sideKeys[n.side]);
-        }
+        n.side=uint8_t(sideFor(r.lane,sec.mustHit));
+        if(chart.sideKeys[0])n.lane=uint16_t(r.lane%chart.sideKeys[n.side]);
         if(!r.type.empty())applyNoteType(r.type,n,chart);
         if(r.alt||(sec.alt&&n.side==0))n.flags|=kFlagAlt;
         if(sec.gf&&r.lane<chart.keys)n.flags|=kFlagGF;
