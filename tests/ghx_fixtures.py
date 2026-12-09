@@ -41,7 +41,7 @@ def cross_payload(group):
         header+=bytes([codec])+var(len(col))+var(len(packed));body+=packed
     return bytes(header+body)
 
-def archive(path, notes, indexed=False, compact=False, corrupt=False, chunk=0, wrong_index=False):
+def archive(path, notes, indexed=False, compact=False, corrupt=False, chunk=0, wrong_index=False, song_extra=None):
     sections=[{"sectionNotes":[],"mustHitSection":True},
               {"sectionNotes":[],"mustHitSection":False},
               {"sectionNotes":[],"mustHitSection":True}]
@@ -64,6 +64,7 @@ def archive(path, notes, indexed=False, compact=False, corrupt=False, chunk=0, w
                          str(max(n[0]+max(0,n[2]) for _,n in group))])
     manifest={"chart":{"song":{"song":"GHX fixture","bpm":120,"keyCount":4,"notes":sections}},
               "blocks":offsets,"notes":len(notes)}
+    if song_extra:manifest["chart"]["song"].update(song_extra)
     if indexed:
         if wrong_index:temporal[0]=["9999","9999","9999"]
         manifest["temporal"]=temporal
@@ -92,4 +93,41 @@ def main():
     shutil.copyfile(root/"indexed.ghx",song/"ghx-fixture.ghx")
     with wave.open(str(song/"Inst.wav"),"wb") as w:
         w.setnchannels(1);w.setsampwidth(1);w.setframerate(8000);w.writeframes(bytes([128])*8000)
+    psych=root/"songs"/"ghx-psych";psych.mkdir(parents=True,exist_ok=True)
+    archive(psych/"ghx-psych.ghx",notes,True,True,song_extra={
+        "ghxPagedScripts":True,
+        "events":[[50,[["Change Scroll Speed","0.5","0"]]],
+                  [150,[["Change Scroll Speed","1","0.05"]]],
+                  [250,[["Add Camera Zoom","0.01","0.02"]]]]
+    })
+    shutil.copyfile(song/"Inst.wav",psych/"Inst.wav")
+    (psych/"events.json").write_text(json.dumps({"events":[[300,[["Change Song Name","GHX changed",""]]]]}))
+    (psych/"paged.lua").write_text("""local checked = false
+function onCreate()
+    if ghxPaged and ghxTotalRecords == '5' then debugPrint('GHX_LUA_ADMITTED') end
+end
+function onUpdate(elapsed)
+    if checked or getProperty('notes.length') < 2 then return end
+    local a = getPropertyFromGroup('notes', 0, 'ghxRecordId')
+    local b = getPropertyFromGroup('notes', 1, 'ghxRecordId')
+    if a == '0' and b == '1' then
+        local before = getPropertyFromGroup('notes', 0, 'hitCausesMiss')
+        setPropertyFromGroup('notes', 0, 'hitCausesMiss', true)
+        local after = getPropertyFromGroup('notes', 0, 'hitCausesMiss')
+        if before == false and after == false and getProperty('unspawnNotes.length') == 0 then
+            debugPrint('GHX_LUA_WINDOW_OK')
+            checked = true
+        end
+    end
+end
+function onEvent(name, v1, v2)
+    if name == 'Change Scroll Speed' then debugPrint('GHX_LUA_SPEED_EVENT') end
+    if name == 'Change Song Name' then debugPrint('GHX_LUA_EXTERNAL_EVENT') end
+end
+""",encoding="utf-8")
+    bad=root/"songs"/"ghx-multiplier";bad.mkdir(parents=True,exist_ok=True)
+    archive(bad/"ghx-multiplier.ghx",notes,True,True,song_extra={
+        "events":[[50,[["Change Note Multiplier","100",""]]]]
+    })
+    shutil.copyfile(song/"Inst.wav",bad/"Inst.wav")
 if __name__=="__main__":main()

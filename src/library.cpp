@@ -224,6 +224,12 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
             if (!equalsI(pathStr(f.filename()), "events.json")) continue;
             std::string evText;
             if (readTextFile(pathStr(f), evText)) {
+#ifdef GH_ENABLE_GHX
+                if(p.paged) {
+                    json::Document events;
+                    if(!events.parse(evText)) {p.error="Paged GHX: malformed external events.json";p.paged.reset();return p;}
+                }
+#endif
                 psych::parseEvents(evText, p.chart.events);
                 std::stable_sort(p.chart.events.begin(), p.chart.events.end(),
                                  [](const psych::ChartEvent& a, const psych::ChartEvent& b) { return a.timeMs < b.timeMs; });

@@ -62,4 +62,44 @@ may increase memory per active note.
 
 In GHX-enabled desktop builds, ordinary Freeplay automatically uses verified temporal pages for GHX charts. The library prepares metadata and the verified source asynchronously; PlayState adopts it into its existing Session, mixer, renderer and controls. The resident Chart.notes vector remains empty. The viewport determines the lookahead and retention, limited to a 30-second lookahead. Restart resets the page cursor and verifies record fingerprints on consumption; it does not accumulate old judgment. Timestamped input uses the frame's monotonic paging clock and the original event timestamp for judgment. Resolved sustains remain until their end leaves the retention window.
 
-This mode is experimental practice with classic presentation: no Psych scripts, chart events, mirror, saved scores or replays. Incompatible mirror or event charts are rejected; editor previews, story, render mode and replay retain the conventional loader. Note rendering reuses existing lane drawing, including its visual density reduction. The original data and judgment are not aggregated. The admission limit remains one billion records by default and the active cap two million; very dense charts may exceed the cap and fail explicitly. A full real-chart stress test and scripting integration remain outstanding.
+This mode remains experimental practice with no mirror, saved scores or replays. Unsupported events are rejected; see the limited Psych compatibility below. Incompatible mirror charts are rejected; editor previews, story, render mode and replay retain the conventional loader. Note rendering reuses existing lane drawing, including its visual density reduction. The original data and judgment are not aggregated. The admission limit remains one billion records by default and the active cap two million; very dense charts may exceed the cap and fail explicitly. A full real-chart stress test and scripting integration remain outstanding.
+
+
+## Bounded Psych compatibility (experimental)
+
+The library validates embedded chart events and separately loaded events.json
+against an explicit whitelist. Add Camera Zoom, Change Scroll Speed, Change
+Song Name, Credits Popup, Windows Notification and supported native Psych
+camera, character, animation and audio events are permitted. Arbitrary Set
+Property, unknown custom events and note multiplier values other than 1
+are rejected. A multiplier of 1 is a no-op. Speed changes must be finite
+and positive; admission computes the smallest multiplier across all events,
+and reserves the largest required viewport (maximum 30 seconds).
+Events with malformed or unsupported semantics are not general script
+commands. The legacy event parser still has its existing permissive
+interpretation of event layouts.
+
+Psych scenes are enabled when a supported event needs one, or when the
+chart explicitly sets the JSON boolean song.ghxPagedScripts to true.
+Without that opt-in no Lua/HScript files are run. Adapted scripts may use
+the regular scene API, callbacks and read-only notes group. In paged mode:
+
+* ghxPaged is true; ghxTotalRecords is an exact decimal string.
+* notes.length is a snapshot count of resident notes in the current window.
+  The list is ordered by physical record ID and rebuilt when paging advances.
+  Group indexes are ephemeral. ghxRecordId gives the exact ID as a string.
+* unspawnNotes.length is zero, with a warning on access. There is no global
+  unspawnNotes array and onCreate has no resident note window.
+* eventNotes is read-only. Note group writes, script-created events,
+  rewinds, script score/combo/miss changes, practice/botplay changes and
+  direct scroll speed changes are disabled. Script endSong cannot finish
+  before all notes are resolved. Existing numeric callback IDs still
+  use Lua numbers; ghxRecordId avoids their precision limit.
+* Standard resident Psych behavior is unchanged outside this mode.
+
+This is not a full compatibility layer for arbitrary Psych mods. Only
+scripts written for this window contract should opt in; scripts expecting
+to modify every unspawned note cannot yet be supported. Scene/script
+resource allocations are not bounded by the GHX cache budget. Script
+execution itself is not a security sandbox. No record submission is
+enabled, and the original GHX remains unchanged.

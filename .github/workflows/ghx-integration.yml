@@ -86,3 +86,13 @@ jobs:
           ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-fixture Normal --quit-after 18 > build/ghx/freeplay.log 2>&1
           cat build/ghx/freeplay.log
           grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/freeplay.log
+
+      - name: Paged Psych opt-in script and native/external events
+        run: |
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-psych Normal --quit-after 18 > build/ghx/psych.log 2>&1
+          cat build/ghx/psych.log
+          grep -F 'GHX_LUA_ADMITTED' build/ghx/psych.log
+          grep -F 'GHX_LUA_WINDOW_OK' build/ghx/psych.log
+          grep -F 'GHX_LUA_SPEED_EVENT' build/ghx/psych.log
+          grep -F 'GHX_LUA_EXTERNAL_EVENT' build/ghx/psych.log
+          grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/psych.log

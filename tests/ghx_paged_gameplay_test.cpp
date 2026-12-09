@@ -1,5 +1,7 @@
 #include "ghx_paged_session.hpp"
 #include "ghx_view.hpp"
+#include "ghx_script_window.hpp"
+#include "ghx_psych_policy.hpp"
 #include "chart_stream.hpp"
 #include <cmath>
 #include <filesystem>
@@ -72,17 +74,36 @@ int main(int argc,char** argv) {
          page.restart(cfg);check(target.judged().isZero() && page.loadedNotes()==0,"restart retains old judgement");
          page.update(95);page.pressAt(0,100,105);
          check(target.events.size()==1&&target.events[0].id==0,"restart changed physical identity");}
+        {Chart c;
+         check(!ghxScriptOptIn(c),"scripts enabled by default");
+         c.songExtras.emplace_back("ghxPagedScripts","true");
+         check(ghxScriptOptIn(c)&&ghxNeedsPsych(c),"script opt-in missing");
+         psych::ChartEvent e;e.name="Change Scroll Speed";e.v1="0.5";e.v2="0.25";
+         c.events.push_back(e);
+         check(ghxMinScrollMultiplier(c)==0.5,"minimum scroll multiplier");
+         e.name="Change Note Multiplier";e.v1="2";c.events.push_back(e);
+         bool refused=false;try{ghxMinScrollMultiplier(c);}catch(const std::runtime_error&){refused=true;}
+         check(refused,"multiplier not rejected");c.events.pop_back();
+         e.name="Set Property";c.events.push_back(e);refused=false;
+         try{ghxMinScrollMultiplier(c);}catch(const std::runtime_error&){refused=true;}
+         check(refused,"arbitrary event not rejected");}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());
          Note n;n.side=1;n.time=100;n.length=300;
          uint64_t id=(uint64_t(1)<<40)+17;
          s.appendPaged(n,id);n.time=200;n.length=0;s.appendPaged(n,id+1);s.finishPagedInput();
+         auto refs=ghxScriptWindow(s,90,250);
+         check(refs.size()==2&&refs[0].id==id&&refs[1].id==id+1,"window record IDs");
+         bool refused=false;try{ghxScriptWindow(s,90,250,1);}catch(const std::runtime_error&){refused=true;}
+         check(refused,"script window budget");
          auto view=ghxVisibleNotes(s,90,250,1,[&](const GhxVisibleNote& v){check(v.id==id,"view ID truncated");});
          check(view.visible==2&&view.submitted==1,"view budget changes visibility count");
          s.update(100);check(s.events.size()==1&&s.events[0].id==id,"64-bit hit ID truncated");
          s.events.clear();s.update(200);check(s.events.size()==1&&s.events[0].id==id+1,"64-bit second ID truncated");
          s.events.clear();s.compactPaged(250);check(s.pagedResidentNotes()==1,"64-bit sustain lost");
+         refs=ghxScriptWindow(s,250,350);
+         check(refs.size()==1&&refs[0].id==id,"script window lost active sustain");
          auto hold=ghxVisibleNotes(s,250,350,10,[&](const GhxVisibleNote& v){
              check(v.id==id&&v.sustain&&!v.head&&v.fromMs==250&&v.toMs==350,"clipped active sustain");
          });
