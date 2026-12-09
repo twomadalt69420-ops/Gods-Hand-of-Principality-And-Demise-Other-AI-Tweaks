@@ -357,7 +357,19 @@ int main(int argc,char** argv){
              saved.visit_all([&](const ghx::NoteRecord& n){records.emplace_back(n.section,n.json);});
              check(records==std::vector<std::pair<uint32_t,std::string>>{{0,"[0.00000000000000000001,0,0]"},{2,"[200,1,25]"},{3,"[500,4,0]"}},"section paged exact edited records");
              GhxEditor reopened(out);check(reopened.songField("song")==std::optional<std::string>("\"edited paged\""),"section paged edited root");
-             rejects([&]{reopened.exportJson(dir/"section-export-pending.json");});
+             auto exported=dir/(input.filename().string()+".edited.json");fs::remove(exported);
+             check(editor.exportJson(exported).written==3,"section paged edited JSON export");
+             std::vector<std::pair<uint32_t,std::string>> decoded;
+             std::vector<std::string> sections;
+             auto scan=ghx::scan_json(exported,[&](const ghx::NoteRecord& n){decoded.emplace_back(n.section,n.json);},100,[&](uint32_t id,std::string_view sec){
+                 check(id==sections.size(),"JSON section ordinal");sections.emplace_back(sec);
+             });
+             check(decoded==records&&scan.notes==3&&sections.size()==4,"section JSON export records");
+             check(sections[0]==R"({"sectionNotes":[],"mustHitSection":true,"x":1.00000000000000000000001})"&&sections[1]==R"({"mustHitSection":false})"&&sections[2]==R"({"sectionNotes":[],"changeBPM":true,"bpm":180})","section JSON export metadata");
+             check(scan.skeleton.find("edited paged")!=std::string::npos,"section JSON root edit");
+             rejects([&]{editor.exportJson(exported);});
+             auto roundtrip=dir/(input.filename().string()+".reimport.ghx");fs::remove(roundtrip);
+             check(ghx::pack_json(exported,roundtrip,o)==3,"section JSON reimport");
          }
          rejects([&]{ghx::pack_json(json,trained,o);});}
         // Train directly from an edited GHX, with a precise replacement,

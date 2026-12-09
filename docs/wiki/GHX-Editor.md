@@ -319,3 +319,13 @@ is preserved (apart from insignificant whitespace on trained output).
 Direct JSON export of section-paged charts is explicitly refused until a
 streaming section-aware exporter is implemented; no partial JSON output
 is published. Legacy edited sources cannot request section paging yet.
+
+Revision 6/7 JSON export streams authenticated section pages alongside the
+physical note traversal and bounded edit journal. Empty and missing note
+arrays remain distinct. The independent scanner's optional section visitor
+returns a root with empty song.notes, allowing both ordered metadata and
+note digests to be compared without rebuilding the section array. Legacy
+export keeps its existing behavior. The output is verified before atomic
+no-overwrite publication; surrounding note separator whitespace is normalized.
+Tests cover edited trained and untrained sources, exact metadata tokens,
+missing/empty note arrays, reimport and rejection of existing destinations.

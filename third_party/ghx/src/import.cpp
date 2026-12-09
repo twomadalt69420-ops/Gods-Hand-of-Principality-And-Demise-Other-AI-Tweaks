@@ -42,7 +42,6 @@ public:
         check(EVP_DigestFinal_ex(ctx.get(),result.data(),&len)==1 && len==32,"record hash failed");return result;
     }
 };
-using SectionVisitor=std::function<void(std::uint32_t,V)>;
 class Parser {
     std::istream& in;
     const NoteVisitor& visitor;
@@ -174,9 +173,9 @@ struct Temp {
     ~Temp(){std::error_code ec;std::filesystem::remove_all(dir,ec);}
 };
 }
-JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& visitor,U budget){
+JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& visitor,U budget,const SectionVisitor& sections){
     std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
-    Parser parser(in,visitor,budget);auto skeleton=parser.parse();
+    Parser parser(in,visitor,budget,sections);auto skeleton=parser.parse();
     validate_json_value(skeleton);return {parser.count(),std::move(skeleton)};
 }
 U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,V skeleton,WriterOptions options){

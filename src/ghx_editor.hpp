@@ -96,6 +96,7 @@ public:
     GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={},bool reuseUnchanged=false,bool trainModels=false,bool forceModels=false);
     GhxEditReport exportJson(const std::filesystem::path&);
 private:
+    GhxEditReport exportPagedJson(const std::filesystem::path&);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

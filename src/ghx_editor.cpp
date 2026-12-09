@@ -694,9 +694,99 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     fs::create_hard_link(candidate,dest); // atomic no-overwrite publication, same filesystem
     return report;
 }
+GhxEditReport GhxEditor::exportPagedJson(const fs::path& dest){
+    auto& p=*impl_;
+    require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
+    require(fileHash(p.path)==p.sourceHash,"source changed before JSON export");
+    const auto& chart=p.currentChart();auto field=songMember(chart,"notes");
+    require(bool(field.value)&&compactJson(std::string_view(chart).substr(field.value->start,field.value->end-field.value->start))=="[]","invalid paged root sections");
+    const auto countSections=p.reader.sections();
+    const auto width=p.reader.section_page_rows();require(width>0,"invalid section width");
+    Temp temp(dest.has_parent_path()?dest.parent_path():fs::path("."));
+    auto candidate=temp.dir/"chart.json";GhxEditReport report;report.original=count();
+    Sha256 intended,intendedSections;
+    {
+        std::ofstream out(candidate,std::ios::binary);require(bool(out),"cannot create JSON candidate");
+        auto write=[&](std::string_view bytes){out.write(bytes.data(),std::streamsize(bytes.size()));require(bool(out),"JSON write failed");};
+        write(std::string_view(chart).substr(0,field.value->start));write("[");
+        std::string page;std::vector<Span> spans;
+        std::string_view current;size_t tail=0;uint64_t section=0;
+        bool opened=false,hasNotes=false,comma=false;
+        auto open=[&]{
+            require(!opened&&section<countSections&&section<=UINT32_MAX,"invalid JSON output section");
+            if(section%width==0){
+                page=p.reader.section_page_json(section/width);spans=arraySpans(page);
+            }
+            auto span=spans.at(size_t(section%width));
+            current=std::string_view(page).substr(span.start,span.end-span.start);
+            auto canonical=compactJson(current);recordHash(intendedSections,{uint32_t(section),canonical});
+            if(section)write(",");
+            auto info=member(current,0,"sectionNotes");hasNotes=bool(info.value);
+            if(hasNotes){
+                auto at=info.value->start;ws(current,at);
+                require(at<current.size()&&current[at]=='[',"invalid note slot");
+                write(current.substr(0,at+1));tail=at+1;
+            }else write(current);
+            opened=true;comma=false;
+        };
+        auto close=[&]{
+            if(!opened)open();
+            if(hasNotes)write(current.substr(tail));
+            opened=false;current={};++section;
+        };
+        auto emit=[&](uint32_t sec,std::string_view note){
+            require(uint64_t(sec)>=section&&uint64_t(sec)<countSections,"invalid JSON output section");
+            while(section<sec)close();
+            if(!opened)open();
+            require(hasNotes,"section has no sectionNotes array");
+            while(!note.empty()&&(note.front()==' '||note.front()=='\t'||note.front()=='\r'||note.front()=='\n'))note.remove_prefix(1);
+            while(!note.empty()&&(note.back()==' '||note.back()=='\t'||note.back()=='\r'||note.back()=='\n'))note.remove_suffix(1);
+            if(comma)write(",");write(note);comma=true;recordHash(intended,{sec,note});++report.written;
+        };
+        std::vector<std::pair<uint64_t,const Impl::Addition*>> ordered;
+        for(const auto& [id,note]:p.additions)ordered.emplace_back(id,&note);
+        std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+            return a.second->section<b.second->section||(a.second->section==b.second->section&&a.first<b.first);
+        });
+        auto add=ordered.begin();
+        auto flush=[&](uint32_t before){
+            while(add!=ordered.end()&&add->second->section<before){emit(add->second->section,add->second->json);++report.added;++add;}
+        };
+        uint64_t total=0;size_t applied=0;
+        for(size_t block=0;block<p.reader.blocks();++block){
+            uint64_t row=0;
+            p.reader.visit_block(block,[&](const ghx::NoteRecord& n){
+                require(total<report.original,"source record count changed");
+                ++total;flush(n.section);
+                auto it=p.changes.find({block,row++});
+                if(it==p.changes.end())emit(n.section,n.json);
+                else{++applied;if(it->second){emit(n.section,*it->second);++report.replaced;}else ++report.removed;}
+            },p.opts.reader.maxNotes);
+        }
+        while(add!=ordered.end()){emit(add->second->section,add->second->json);++report.added;++add;}
+        require(total==report.original&&applied==p.changes.size(),"source records changed");
+        while(section<countSections)close();
+        write("]");write(std::string_view(chart).substr(field.value->end));
+        out.close();require(bool(out),"JSON close failed");
+    }
+    require(report.written==report.original-report.removed+report.added,"JSON count mismatch");
+    Sha256 actual,actualSections;uint64_t seenSections=0;
+    auto verified=ghx::scan_json(candidate,[&](const ghx::NoteRecord& n){recordHash(actual,n);},p.opts.reader.maxNotes,
+        [&](uint32_t id,std::string_view item){
+            require(id==seenSections,"JSON section order mismatch");
+            ghx::validate_json_value(item);
+            recordHash(actualSections,{id,item});++seenSections;
+        });
+    require(verified.notes==report.written&&actual.finish()==intended.finish(),"JSON record verification failed");
+    require(seenSections==countSections&&actualSections.finish()==intendedSections.finish(),"JSON section metadata verification failed");
+    auto root=chart;root.replace(field.value->start,field.value->end-field.value->start,"[]");
+    require(verified.skeleton==compactJson(root),"JSON root metadata verification failed");
+    require(fileHash(p.path)==p.sourceHash,"source changed during JSON export");
+    fs::create_hard_link(candidate,dest);return report;
+}
 GhxEditReport GhxEditor::exportJson(const fs::path& dest){
     auto& p=*impl_;
-    require(p.reader.revision()<6,"section-paged JSON export not yet supported; save as GHX");
+    if(p.reader.revision()>=6)return exportPagedJson(dest);
     require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
     require(fileHash(p.path)==p.sourceHash,"source changed before JSON export");
     const auto& chart=p.currentChart();
