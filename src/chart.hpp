@@ -104,6 +104,7 @@ struct Chart {
     // The game's own stacking of notes listed apart (one lane within 1 ms)
     // leaves it false.
     bool compressedSpam = false;
+    bool preserveIndividualNotes = false; // GHX: never merge distinct physical records
     std::vector<Note> notes;   // sorted by time
     std::vector<TempoPoint> tempo;
     std::vector<FocusPoint> focus;

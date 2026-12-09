@@ -33,6 +33,7 @@
 
 #include "chart.hpp"
 #include "chart_stream.hpp"
+#include "ghx_chart.hpp"
 
 #include "bigit_chart.hpp"
 #include "chart_binary.hpp"
@@ -1289,6 +1290,7 @@ std::string chartCacheDir() {
 
 bool loadChartFile(const std::string& path, const std::string& difficulty, Chart& out, std::string& err,
                    std::string_view vsliceMetadata, size_t streamThreshold, bool extraKeys) {
+    if (hasGhxExtension(path)) return loadGhxChart(path,difficulty,out,err,extraKeys);
     std::string flpFile;
     int pattern = -1;
     if (flpChartPath(path, flpFile, pattern)) {  // an FL Studio project, read as SNIFF does
@@ -1390,6 +1392,7 @@ std::string findStringField(std::string_view text, std::string_view key) {
 
 ChartPeek peekChart(const std::string& path) {
     ChartPeek pk;
+    if (hasGhxExtension(path)) return peekGhxChart(path);
     if (isCountChart(path)) return pk;  // counts only: no song fields
     constexpr size_t kWin = 96 * 1024;
     std::string head, tail;

@@ -18,6 +18,7 @@
 #include "chart_binary.hpp"
 #include "count_charts.hpp"
 #include "chart_stream.hpp"
+#include "ghx_chart.hpp"
 #include "common.hpp"
 #include "flp_import.hpp"
 #include "json.hpp"
@@ -184,6 +185,7 @@ bool countChartName(const std::string& lowerName) {
 bool hasChartFile(const fs::path& dir) {
     for (const fs::path& f : listDir(dir, false)) {
         const std::string n = toLower(pathStr(f.filename()));
+        if (hasGhxExtension(n)) { if (isGhxChart(pathStr(f))) return true; continue; }
         if (countChartName(n)) {
             if (isCountChart(pathStr(f))) return true;
             continue;
@@ -476,6 +478,7 @@ void scanSongFolder(std::vector<SongEntry>& songs, const std::string& dirS, cons
     fs::path meta, vsliceChart;
     for (const fs::path& f : listDir(dir, false)) {
         const std::string n = toLower(pathStr(f.filename()));
+        if (hasGhxExtension(n)) { if (isGhxChart(pathStr(f))) charts.push_back(f); continue; }
         if (endsWithI(n, kBinaryChartExt)) {  // God's Hand's binary chart (.ghc)
             if (isBinaryChart(pathStr(f))) charts.push_back(f);
             continue;

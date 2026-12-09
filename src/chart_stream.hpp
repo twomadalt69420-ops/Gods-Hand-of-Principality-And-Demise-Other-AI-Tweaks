@@ -62,6 +62,7 @@ struct StreamedNotes {
     // The counts of `big` are compressed spam (a count chart's cells: a .ghc or
     // .ghb made before 2.5.0 from one), not notes listed apart (Chart::compressedSpam).
     bool compressedSpam = false;
+    bool preserveIndividualNotes = false; // runtime-only, GHX direct import
     uint16_t typeIndex(const std::string& name);
 };
 

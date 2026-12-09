@@ -181,6 +181,7 @@ void Chart::finalize(double baseBpm) {
     // note counts include every note of the file.
     // A stack's count adds up on the side and goes into the table once at
     // the end, so its sums along the way are not kept.
+    if (!preserveIndividualNotes) {
     std::vector<long long> lastKept(size_t(2 * keys), -1);
     std::vector<Note> clean;
     clean.reserve(notes.size());
@@ -209,6 +210,7 @@ void Chart::finalize(double baseBpm) {
     }
     for (auto& [i, sum] : stackSums) setCount(clean[i], sum);
     notes.swap(clean);
+    }
 
     lengthMs = 0;
     playerNotes = opponentNotes = Count();
@@ -341,6 +343,7 @@ static int keysFromMetadata(const json::Document& doc, const json::Value& s, con
 static bool parsePsych(const json::Document& doc, Chart& out, std::string& err, const StreamedNotes* sn = nullptr,
                        bool extraKeys = true) {
     BigCountCopier cells(sn, out);  // a count chart's cells
+    out.preserveIndividualNotes = sn && sn->preserveIndividualNotes;
     using json::Type;
     const json::Value& root = doc.root();
     const json::Value* songV = doc.get(root, "song");
@@ -443,7 +446,7 @@ static bool parsePsych(const json::Document& doc, Chart& out, std::string& err, 
         if (!std::isfinite(t) || di < 0 || di >= kNoteDataValues) return;
         Note n;
         n.time = t;
-        n.length = (std::isfinite(l) && l >= stepMs * 0.999) ? l : 0.0;
+        n.length = (std::isfinite(l) && l > 0 && (out.preserveIndividualNotes || l >= stepMs * 0.999)) ? float(l) : 0.0f;
         n.lane = uint16_t(di % keys);
         n.stack = std::max<uint16_t>(1, stack);
         if (v1) n.side = di < keys ? 1 : 0;
