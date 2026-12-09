@@ -224,3 +224,14 @@ and cache budgets. ghx-pages accepts the same budgets after its interval.
 The benchmark accepts --index-mib and --cache-mib and records both in its
 report. Changes to the benchmark workflow/script trigger a 1M-record run;
 the manual workflow still offers the larger scales.
+
+Revision 3 compatibility (ported from the standalone GHX paged directory):
+`--page-rows 256` on import-json or apply writes a paged archive, retaining
+verified compressed-block reuse. Zero selects the legacy flat layout.
+Readers support indexed/unindexed rev3 directories and resumable exact
+physical record pages. Page summaries are bounded by the index budget;
+if they do not fit, queries scan directory pages instead of rejecting solely
+for a full per-block index. Admission still verifies every record. The
+remaining chart skeleton is resident (configurable GHX_MAX_MANIFEST_BYTES
+for reader/writer/import), not a paged section store. New upstream codec
+extensions are not included in this port.

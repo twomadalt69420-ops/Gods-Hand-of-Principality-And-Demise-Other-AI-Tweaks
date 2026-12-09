@@ -236,6 +236,23 @@ int main(int argc,char** argv){
         auto malformed=dir/"invalid-import.json",badOut=dir/"invalid-import.ghx";fs::remove(badOut);
         {std::ofstream bad(malformed);bad<<"{\"song\":{\"notes\":[{\"sectionNotes\":[[1,0,0],[2,0]]}]}}";}
         rejects([&]{ghx::pack_json(malformed,badOut,imported);});check(!fs::exists(badOut),"invalid import not published");
+        GhxEditor rev3(dir/"rev3.ghx");
+        rev3.resetEffective("0","1000");
+        size_t count3=0;for(;;){auto pg=rev3.nextEffective(1);count3+=pg.records.size();if(pg.done)break;}
+        check(count3==5,"revision 3 page continuation");
+        GhxEditor rev3Unindexed(dir/"rev3-unindexed.ghx");rev3Unindexed.reset("0","1000");
+        check(rev3Unindexed.next().records.size()==5,"revision 3 unindexed scan");
+        rejects([&]{GhxEditor invalid(dir/"rev3-wrong-bounds.ghx");});
+        ghx::WriterOptions p3;p3.page_rows=2;p3.block_size=32;p3.indexed=true;
+        auto out3=dir/"edit-rev3.ghx";fs::remove(out3);
+        auto r3=rev3.save(out3,p3,true);
+        ghx::Reader rd3(out3);
+        check(rd3.revision()==3&&rd3.directory_pages()==3&&r3.reusedBlocks==5&&rd3.visit_all()==5,"revision 3 reused blocks");
+        auto json3=dir/"edit-rev3.json";fs::remove(json3);GhxEditor again3(out3);
+        check(again3.exportJson(json3).written==5,"revision 3 JSON export");
+        auto import3=dir/"import-rev3.ghx";fs::remove(import3);
+        check(ghx::pack_json(json3,import3,p3)==5,"revision 3 JSON import");
+        ghx::Reader ri3(import3);check(ri3.revision()==3&&ri3.visit_all()==5,"revision 3 import verification");
         ghx::WriterOptions w;w.block_size=64;w.workers=2;w.profile=ghx::CompressionProfile::absolute;
         auto r=e.save(dest,w);check(r.original==5&&r.removed==1&&r.replaced==1&&r.added==3&&r.written==7,"save report");
         ghx::Reader reader(dest);std::vector<std::pair<uint32_t,std::string>> notes;

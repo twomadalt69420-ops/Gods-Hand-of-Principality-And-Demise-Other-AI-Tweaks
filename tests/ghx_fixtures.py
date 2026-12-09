@@ -75,6 +75,41 @@ def archive(path, notes, indexed=False, compact=False, corrupt=False, chunk=0, w
     out+=struct.pack("<4sQQ32s",b"GHXZ" if compact else b"GHXE",offset,len(data),hashlib.sha256(data).digest())
     path.write_bytes(out)
 
+def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False):
+    # Independent rev3 directory construction from a flat rev2 fixture.
+    data=source.read_bytes()
+    tag,offset,length,_=struct.unpack("<4sQQ32s",data[-52:])
+    meta=data[offset:offset+length]
+    if tag==b"GHXZ":meta=zlib.decompress(meta[4:])
+    root=json.loads(meta)
+    out=bytearray(data[:offset])
+    struct.pack_into("<I",out,4,3)
+    entries=[]
+    for start in range(0,len(root["blocks"]),rows):
+        block_offsets=root["blocks"][start:start+rows]
+        bounds=root["temporal"][start:start+rows]
+        if corrupt_bounds and start==0:bounds[0]=["9999","9999","9999"]
+        payload=bytearray(b"PGD1")
+        for a,b in zip(block_offsets,block_offsets[1:]):payload+=var(b-a)
+        if indexed:
+            for c in range(3):
+                for b in bounds:
+                    token=b[c].encode();payload+=var(len(token))+token
+        packed=zlib.compress(payload)
+        if len(packed)>=len(payload):packed=payload
+        entries.append(struct.pack("<QQII32s",len(out),block_offsets[0],len(packed),len(payload),hashlib.sha256(packed).digest()))
+        out+=packed
+    directory=len(out)
+    directory_bytes=b"".join(entries);out+=directory_bytes
+    manifest={"chart":root["chart"],"notes":root["notes"],"blocks":len(root["blocks"]),
+              "page_rows":rows,"block_end":offset,"directory":directory,
+              "directory_sha256":hashlib.sha256(directory_bytes).hexdigest(),"indexed":indexed}
+    raw=json.dumps(manifest,separators=(",",":")).encode()
+    envelope=b"\0"+struct.pack("<Q",len(raw))+raw
+    pos=len(out);out+=envelope
+    out+=struct.pack("<4sQQ32s",b"GHP3",pos,len(envelope),hashlib.sha256(envelope).digest())
+    dest.write_bytes(out)
+
 def main():
     root=Path(sys.argv[1]);root.mkdir(parents=True,exist_ok=True)
     notes=[(0,[100,0,0]),(0,[100,0,0]),(0,[200,1,25,"Alt Animation"]),
@@ -82,6 +117,10 @@ def main():
     archive(root/"plain.ghx",notes)
     archive(root/"indexed.ghx",notes,True,True)
     archive(root/"spanning.ghx",notes,True,True,chunk=5)
+    archive(root/"rev3-source.ghx",notes,True,True,chunk=1)
+    paged_archive(root/"rev3-source.ghx",root/"rev3.ghx")
+    paged_archive(root/"rev3-source.ghx",root/"rev3-wrong-bounds.ghx",corrupt_bounds=True)
+    paged_archive(root/"rev3-source.ghx",root/"rev3-unindexed.ghx",indexed=False)
     archive(root/"corrupt.ghx",notes,corrupt=True)
     archive(root/"unsupported.ghx",[(0,[100,0,0,"x",10])])
     archive(root/"wrong-index.ghx",notes,True,True,wrong_index=True)

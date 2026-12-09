@@ -26,6 +26,7 @@ jobs:
       - run: build/ghx/ghx_integration_test build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: build/ghx/ghx_page_test build/ghx/fixtures/indexed.ghx
       - run: build/ghx/ghx_editor_test build/ghx/fixtures
+      - run: build/ghx/ghx-pages build/ghx/fixtures/rev3.ghx 0 1000 --page-records 1 --index-mib 1
       - run: build/ghx/ghx-edit build/ghx/fixtures/edited.ghx list 0 1000
       - run: |
           printf 'delete 0 0\nappend 1 [300,2,0]\nappend 1 [300,2,0]\nreplace new 0 [301,2,0]\ndelete new 1\n' > build/ghx/ops.txt

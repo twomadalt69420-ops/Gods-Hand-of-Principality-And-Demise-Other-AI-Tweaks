@@ -1,6 +1,11 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
+#include "limits.hpp"
 #include <openssl/sha.h>
+#include <openssl/evp.h>
+#include <cstdio>
+#include <algorithm>
+#include <zlib.h>
 #include <deque>
 #include <future>
 #include <limits>
@@ -11,7 +16,6 @@ namespace {
 using U=std::uint64_t;
 using S=std::string;
 using V=std::string_view;
-constexpr std::size_t max_meta=64u<<20;
 void check(bool b,const char* msg) { if(!b) throw std::runtime_error(msg); }
 void le(S& out,U n,unsigned bytes=4) {
     for(unsigned i=0;i<bytes;++i) out.push_back(char((n>>(8*i))&255));
@@ -34,8 +38,157 @@ Result encode(S raw,U rows,WriterOptions options) {
     if(options.indexed) result.bounds=temporal_bounds(raw);
     return result;
 }
+std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2) {
+    std::vector<Result> whole;whole.push_back(encode(S(raw),rows,options));
+    if(!options.adaptive_blocks || !depth || raw.size()<2048)return whole;
+    std::size_t p=0,cut=0,section_cut=0,distance=std::numeric_limits<std::size_t>::max(),section_distance=distance;
+    U count=0,left=0,section_left=0,previous=0;
+    while(p<raw.size()) {
+        check(raw.size()-p>=8,"truncated segmentation record");
+        U n=0,section=0;
+        for(unsigned i=0;i<4;++i){n|=U(static_cast<unsigned char>(raw[p+4+i]))<<(8*i);
+            section|=U(static_cast<unsigned char>(raw[p+i]))<<(8*i);}
+        if(count && section!=previous && p>=1024 && raw.size()-p>=1024){
+            auto d=p*2>raw.size()?p*2-raw.size():raw.size()-p*2;
+            if(d<section_distance){section_distance=d;section_cut=p;section_left=count;}
+        }
+        previous=section;
+        check(n && n<=raw.size()-p-8,"invalid segmentation record");
+        p+=8+static_cast<std::size_t>(n);++count;
+        if(p>=1024 && raw.size()-p>=1024) {
+            auto d=p*2>raw.size()?p*2-raw.size():raw.size()-p*2;
+            if(d<distance){distance=d;cut=p;left=count;}
+        }
+    }
+    check(count==rows,"segmentation count mismatch");
+    if(!cut)return whole;
+    std::size_t best_cost=whole.front().bytes.size()+64;
+    auto try_cut=[&](std::size_t at,U n){
+        auto a=segment(raw.substr(0,at),n,options,depth-1);
+        auto b=segment(raw.substr(at),rows-n,options,depth-1);
+        std::size_t cost=0;
+        for(const auto& r:a)cost+=r.bytes.size()+64;
+        for(const auto& r:b)cost+=r.bytes.size()+64;
+        if(cost>=best_cost)return;
+        best_cost=cost;
+        for(auto& r:b)a.push_back(std::move(r));
+        whole=std::move(a);
+    };
+    try_cut(cut,left);
+    if(depth==2 && section_cut && section_cut!=cut)try_cut(section_cut,section_left);
+    return whole;
+}
+// Keep only a smaller compressed envelope; avoid compressBound-sized
+// allocations and platform-dependent 32-bit zlib aggregate counters.
+S compress_manifest(V raw,unsigned prefix=4) {
+    if(raw.size()<=prefix || (prefix==4 && raw.size()>0xffffffffULL))return {};
+    S result;le(result,raw.size(),prefix);
+    z_stream z{};
+    check(deflateInit(&z,9)==Z_OK,"manifest compression init failed");
+    struct Cleanup {z_stream* z;~Cleanup(){deflateEnd(z);}} guard{&z};
+    std::array<unsigned char,65536> output{};
+    std::size_t pos=0;
+    for(;;) {
+        if(!z.avail_in && pos<raw.size()) {
+            auto k=std::min<std::size_t>(1u<<20,raw.size()-pos);
+            z.next_in=reinterpret_cast<Bytef*>(const_cast<char*>(raw.data()+pos));
+            z.avail_in=static_cast<uInt>(k);pos+=k;
+        }
+        z.next_out=output.data();z.avail_out=static_cast<uInt>(output.size());
+        auto r=deflate(&z,pos==raw.size()?Z_FINISH:Z_NO_FLUSH);
+        check(r==Z_OK || r==Z_STREAM_END,"manifest compression failed");
+        auto made=output.size()-z.avail_out;
+        if(made>=raw.size()-result.size())return {};
+        result.append(reinterpret_cast<const char*>(output.data()),made);
+        if(r==Z_STREAM_END) {
+            check(pos==raw.size() && !z.avail_in,"manifest compression incomplete");
+            return result;
+        }
+    }
+}
+// Temporary disk files are owned by RAII, not retained in the output directory.
+class Spool {
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f_{std::tmpfile(),std::fclose};
+public:
+    Spool(){check(bool(f_),"cannot create page spool");}
+    void write(V v){check(std::fwrite(v.data(),1,v.size(),f_.get())==v.size(),"page spool write failed");}
+    void rewind(){check(std::fflush(f_.get())==0 && std::fseek(f_.get(),0,SEEK_SET)==0,"page spool rewind failed");}
+    std::size_t read(char* data,std::size_t n){
+        auto got=std::fread(data,1,n,f_.get());
+        check(!std::ferror(f_.get()),"page spool read failed");return got;
+    }
+};
+void var(S& s,U n){while(n>=128){s.push_back(char((n&127)|128));n>>=7;}s.push_back(char(n));}
+struct PageRow {U offset;std::array<S,3> bounds;};
+struct PageSpool {
+    Spool pages,entries;
+    std::vector<PageRow> rows;
+    U bytes=0,blocks=0,entry_count=0;
+    std::size_t charge=0,width;
+    bool indexed;
+    explicit PageSpool(std::size_t w,bool i):width(w),indexed(i){}
+    void append(U offset,const std::array<S,3>& bounds){
+        // Bound both candidate encodings before accumulating another row.
+        std::size_t cost=96;
+        if(indexed)for(const auto& b:bounds){check(b.size()<=max_note,"page bound exceeds limit");cost+=b.size();}
+        check(cost<=max_block-charge,"page exceeds budget; choose fewer page rows");
+        charge+=cost;rows.push_back({offset,indexed?bounds:std::array<S,3>{}});++blocks;
+        if(rows.size()==width)flush();
+    }
+    void flush(){
+        if(rows.empty())return;
+        S json="[",binary="PGD1";
+        for(std::size_t i=0;i<rows.size();++i){
+            const auto& row=rows[i];
+            if(i){json+=",";var(binary,row.offset-rows[i-1].offset);}
+            json+="["+std::to_string(row.offset);
+            if(indexed)json+=",[\""+row.bounds[0]+"\",\""+row.bounds[1]+"\",\""+row.bounds[2]+"\"]";
+            json+="]";
+        }
+        json+="]";
+        if(indexed)for(unsigned j=0;j<3;++j)for(const auto& row:rows){var(binary,row.bounds[j].size());binary+=row.bounds[j];}
+        S best;std::size_t raw_size=0;
+        for(const auto* raw:{&json,&binary}){
+            check(raw->size()<=max_block,"page exceeds block limit");
+            auto compressed=compress_manifest(*raw,0);
+            auto& candidate=compressed.empty()?*raw:compressed;
+            if(best.empty() || candidate.size()<best.size() ||
+               (candidate.size()==best.size() && raw->size()<raw_size)){
+                best=candidate;raw_size=raw->size();
+            }
+        }
+        S entry;le(entry,bytes,8);le(entry,rows.front().offset,8);
+        le(entry,best.size());le(entry,raw_size);entry+=hash(best);
+        check(best.size()<=std::numeric_limits<U>::max()-bytes,"page spool offset overflow");
+        entries.write(entry);pages.write(best);bytes+=best.size();++entry_count;
+        rows.clear();charge=0;
+    }
+    template<class Write>
+    S finish(U block_end,Write write){
+        flush();pages.rewind();std::array<char,65536> buf{};
+        U copied=0;
+        while(auto n=pages.read(buf.data(),buf.size())){write(V(buf.data(),n));copied+=n;}
+        check(copied==bytes,"page spool size mismatch");
+        entries.rewind();
+        std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+        check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"directory hash init failed");
+        for(U i=0;i<entry_count;++i){
+            check(entries.read(buf.data(),56)==56,"truncated entry spool");
+            U offset=0;for(unsigned j=0;j<8;++j)offset|=U(static_cast<unsigned char>(buf[j]))<<(8*j);
+            check(offset<=std::numeric_limits<U>::max()-block_end,"page offset overflow");
+            S entry;le(entry,offset+block_end,8);entry.append(buf.data()+8,48);
+            check(EVP_DigestUpdate(ctx.get(),entry.data(),entry.size())==1,"directory hash failed");write(entry);
+        }
+        check(entries.read(buf.data(),1)==0,"trailing entry spool data");
+        std::array<unsigned char,32> digest{};unsigned len=0;
+        check(EVP_DigestFinal_ex(ctx.get(),digest.data(),&len)==1 && len==32,"directory hash failed");
+        S hex;constexpr char alphabet[]="0123456789abcdef";
+        for(auto b:digest){hex+=alphabet[b>>4];hex+=alphabet[b&15];}return hex;
+    }
+};
 void append_bounded(S& dst,V value) {
-    check(value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
+    auto max_meta=limits::manifest_bytes();
+    check(dst.size()<=max_meta && value.size()<=max_meta-dst.size(),"manifest exceeds limit");dst.append(value);
 }
 }
 struct Writer::Impl {
@@ -45,12 +198,15 @@ struct Writer::Impl {
     U position=0,total=0,rows=0;
     std::uint32_t previous=0;
     bool finished=false,failed=false;
-    std::deque<std::future<Result>> pending;
+    std::deque<std::future<std::vector<Result>>> pending;
     S offsets,index;
+    std::unique_ptr<PageSpool> spool;
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
-        S header="GHX1";le(header,opts.indexed?2:1);write(header);
+        check(opts.page_rows<=4096,"invalid page rows");
+        if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
+        S header="GHX1";le(header,spool?3:opts.indexed?2:1);write(header);
     }
     void write(V v) {
         check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
@@ -58,6 +214,7 @@ struct Writer::Impl {
         check(bool(out),"archive write failed");position+=v.size();
     }
     void publish(Result result) {
+        if(spool){spool->append(position,result.bounds);write(result.bytes);return;}
         if(!offsets.empty()) append_bounded(offsets,",");
         append_bounded(offsets,std::to_string(position));
         if(options.indexed) {
@@ -67,17 +224,17 @@ struct Writer::Impl {
         write(result.bytes);
     }
     void drain() {
-        auto result=pending.front().get();pending.pop_front();publish(std::move(result));
+        auto result=pending.front().get();pending.pop_front();for(auto& r:result)publish(std::move(r));
     }
     void flush() {
         if(!rows) return;
         auto count=rows;rows=0;
         S data;data.swap(raw);
-        if(options.workers==1) publish(encode(std::move(data),count,options));
+        if(options.workers==1) {for(auto& r:segment(data,count,options))publish(std::move(r));}
         else {
             auto opts=options;
             pending.push_back(std::async(std::launch::async,[data=std::move(data),count,opts]() mutable {
-                return encode(std::move(data),count,opts);
+                return segment(data,count,opts);
             }));
             if(pending.size()>=options.workers) drain();
         }
@@ -118,8 +275,32 @@ U Writer::finish(V skeleton) {
     auto& p=*impl_;
     check(!p.finished && !p.failed,"writer is closed");
     try {
-        check(!skeleton.empty() && skeleton.size()<=max_meta,"invalid skeleton length");
+        check(!skeleton.empty() && skeleton.size()<=limits::manifest_bytes(),"invalid skeleton length");
         p.flush();while(!p.pending.empty()) p.drain();
+        if(p.spool) {
+            // Flush last page before computing the directory start.
+            p.spool->flush();
+            auto end=p.position;
+            check(p.spool->bytes<=std::numeric_limits<U>::max()-end,"directory offset overflow");
+            auto directory=end+p.spool->bytes;
+            auto digest=p.spool->finish(end,[&](V v){p.write(v);});
+            S meta="{\"chart\":";
+            append_bounded(meta,skeleton);
+            append_bounded(meta,",\"notes\":"+std::to_string(p.total)+
+                ",\"blocks\":"+std::to_string(p.spool->blocks)+
+                ",\"page_rows\":"+std::to_string(p.options.page_rows)+
+                ",\"block_end\":"+std::to_string(end)+
+                ",\"directory\":"+std::to_string(directory)+
+                ",\"directory_sha256\":\""+digest+"\",\"indexed\":"+
+                (p.options.indexed?"true":"false")+"}");
+            S root(1,char(0));le(root,meta.size(),8);
+            auto compressed=compress_manifest(meta,0);
+            if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
+            auto offset=p.position;p.write(root);
+            S footer="GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
+            p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
+            p.finished=true;return p.total;
+        }
         S meta="{\"chart\":";
         append_bounded(meta,skeleton);
         append_bounded(meta,",\"blocks\":[");append_bounded(meta,p.offsets);
@@ -128,8 +309,13 @@ U Writer::finish(V skeleton) {
             append_bounded(meta,",\"temporal\":[");append_bounded(meta,p.index);append_bounded(meta,"]");
         }
         append_bounded(meta,"}");
+        S footer="GHXE";
+        if(p.options.compressed_manifest) {
+            auto candidate=compress_manifest(meta);
+            if(!candidate.empty()) {meta=std::move(candidate);footer="GHXZ";}
+        }
         auto offset=p.position;p.write(meta);
-        S footer="GHXE";le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);
+        le(footer,offset,8);le(footer,meta.size(),8);footer+=hash(meta);
         p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
         p.finished=true;return p.total;
     } catch(...) {p.failed=true;throw;}

@@ -55,6 +55,8 @@ int main(int argc,char** argv){
                     else throw std::runtime_error("unknown compression profile");
                 }else if(option=="--workers"){
                     auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);
+                }else if(option=="--page-rows"){
+                    auto n=number(value);if(n>4096)throw std::runtime_error("invalid page rows");o.page_rows=size_t(n);
                 }else if(option=="--block-size"){
                     auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");o.block_size=size_t(n);
                 }else throw std::runtime_error("unknown import option");
@@ -109,6 +111,8 @@ int main(int argc,char** argv){
                 }else if(option=="--workers"){
                     auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");
                     options.workers=unsigned(n);
+                }else if(option=="--page-rows"){
+                    auto n=number(value);if(n>4096)throw std::runtime_error("invalid page rows");options.page_rows=size_t(n);
                 }else if(option=="--block-size"){
                     auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");
                     options.block_size=size_t(n);

@@ -1,6 +1,7 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
 #include "ghx/codec.hpp"
+#include "limits.hpp"
 #include <rapidjson/document.h>
 #include <algorithm>
 #include <chrono>
@@ -44,7 +45,7 @@ class Parser {
     std::istream& in;
     const NoteVisitor& visitor;
     U budget,total=0;
-    const std::size_t meta_limit=max_meta;
+    const std::size_t meta_limit=limits::manifest_bytes();
     int peek() {while(ws(in.peek())) in.get();return in.peek();}
     void expect(char c) {check(peek()==c,"unexpected JSON token");in.get();}
     void ch(S& out,char c,std::size_t limit) {check(out.size()<limit,"JSON value exceeds limit");out.push_back(c);}
@@ -184,7 +185,7 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     {
         Reader reader(candidate);
         // Writer embeds the compact validated skeleton verbatim at this prefix.
-        check(reader.manifest_json().starts_with("{\"chart\":"+expectedSkeleton+",\"blocks\":["),"import metadata mismatch");
+        check(reader.manifest_json().starts_with("{\"chart\":"+expectedSkeleton+(options.page_rows?",\"notes\":":",\"blocks\":[")),"import metadata mismatch");
         check(reader.visit_all([&](const NoteRecord& n){decoded.add(n.section,n.json);},options.max_notes)==total,"verification failed");
     }
     check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");
