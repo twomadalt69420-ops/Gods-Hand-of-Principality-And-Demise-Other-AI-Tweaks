@@ -122,7 +122,15 @@ struct GhxEditor::Impl {
             return 256+(before&&*before?(**before).size():0)+(after&&*after?(**after).size():0);
         }
     };
-    std::list<Action> undos,redos;
+    struct Transaction {
+        std::vector<Action> actions;
+        size_t charge() const {
+            size_t n=64;
+            for(const auto& a:actions)n+=a.charge();
+            return n;
+        }
+    };
+    std::list<Transaction> undos,redos;
     size_t historyUsed=0;
     Impl(const fs::path& p,GhxEditOptions o)
       :path(p),opts(o),sourceHash(fileHash(p)),reader(p),pages(utf8(p),o.reader),chart(skeleton(reader.manifest_json())) {
@@ -175,16 +183,46 @@ struct GhxEditor::Impl {
         additions.insert_or_assign(a.address.row,std::move(record));
         bytes=bytes-old+n;
     }
+    void applyTransaction(const Transaction& tx,bool forward){
+        if(tx.actions.size()==1){apply(tx.actions.front(),forward);return;}
+        // Stage only the bounded edit journal, not the original chart.
+        // On failure restore the original maps by noexcept swap; references
+        // in an existing effective view remain valid in that case.
+        auto stagedChanges=changes;
+        auto stagedAdditions=additions;
+        auto oldBytes=bytes;
+        changes.swap(stagedChanges);additions.swap(stagedAdditions);
+        try{
+            // Release/decrease entries before growing others, so a valid
+            // final journal is not rejected merely due to operation order.
+            auto cost=[](const Action& a,const Entry& value){
+                return value?(a.address.appended()?128+(**value).size():charge(*value)):size_t(0);
+            };
+            for(int phase=0;phase<3;++phase){
+                for(const auto& a:tx.actions){
+                    auto old=cost(a,forward?a.before:a.after);
+                    auto next=cost(a,forward?a.after:a.before);
+                    int group=next<=old?0:old?1:2;
+                    if(group==phase)apply(a,forward);
+                }
+            }
+        }catch(...){changes.swap(stagedChanges);additions.swap(stagedAdditions);bytes=oldBytes;throw;}
+        invalidateView();
+    }
     void forgetRedo(){
         for(const auto& a:redos)historyUsed-=a.charge();
         redos.clear();
     }
-    void record(Action a) {
-        if(a.before==a.after)return;
-        size_t n=a.charge();
-        // Allocate before modifying the journal. Failed actions leave redo intact.
-        undos.push_back(std::move(a));
-        try{apply(undos.back(),true);}catch(...){undos.pop_back();throw;}
+    void recordTransaction(Transaction tx) {
+        auto& actions=tx.actions;
+        actions.erase(std::remove_if(actions.begin(),actions.end(),[](const Action& a){return a.before==a.after;}),actions.end());
+        if(actions.empty())return;
+        size_t n=tx.charge();
+        // Multi-record operations are explicitly rejected if they cannot
+        // fit one history entry: never silently lose batch undo.
+        if(actions.size()>1)require(opts.historySteps&&n<=opts.historyBytes,"batch exceeds undo budget");
+        undos.push_back(std::move(tx));
+        try{applyTransaction(undos.back(),true);}catch(...){undos.pop_back();throw;}
         invalidateView();
         forgetRedo();
         if(n>opts.historyBytes||!opts.historySteps){
@@ -196,6 +234,7 @@ struct GhxEditor::Impl {
         }
         historyUsed+=n;
     }
+    void record(Action a){Transaction tx;tx.actions.push_back(std::move(a));recordTransaction(std::move(tx));}
     void recordEntry(GhxEditAddress a,Entry next){
         Action op;op.address=a;op.before=entry(a);op.after=std::move(next);record(std::move(op));
     }
@@ -203,7 +242,7 @@ struct GhxEditor::Impl {
         auto& from=forward?redos:undos;
         auto& to=forward?undos:redos;
         if(from.empty())return false;
-        apply(from.back(),forward);
+        applyTransaction(from.back(),forward);
         to.splice(to.end(),from,std::prev(from.end()));
         invalidateView();
         return true;
@@ -326,6 +365,46 @@ void GhxEditor::erase(GhxEditAddress a){
         op.before=Impl::Entry(std::in_place,old.json);p.record(std::move(op));return;
     }
     original(a);p.recordEntry(a,Impl::Entry(std::in_place,std::nullopt));
+}
+void GhxEditor::eraseMany(const std::vector<GhxEditAddress>& addresses){
+    auto& p=*impl_;
+    require(addresses.size()<=p.opts.maxEdits,"batch exceeds edit count budget");
+    std::map<GhxEditAddress,bool> seen;
+    Impl::Transaction tx;size_t historyCharge=64;
+    for(auto a:addresses){
+        if(!seen.emplace(a,true).second)continue;
+        Impl::Action op;op.address=a;
+        if(a.appended()){
+            const auto& old=p.addition(a.row);op.section=old.section;
+            op.before=Impl::Entry(std::in_place,old.json);
+        }else{
+            original(a);op.before=p.entry(a);op.after=Impl::Entry(std::in_place,std::nullopt);
+        }
+        tx.actions.push_back(std::move(op));
+        auto cost=tx.actions.back().charge();
+        require(historyCharge<=p.opts.historyBytes&&cost<=p.opts.historyBytes-historyCharge,"batch exceeds undo budget");historyCharge+=cost;
+    }
+    p.recordTransaction(std::move(tx));
+}
+void GhxEditor::shiftMany(const std::vector<GhxEditAddress>& addresses,int64_t deltaMs){
+    auto& p=*impl_;
+    require(addresses.size()<=p.opts.maxEdits,"batch exceeds edit count budget");
+    if(!deltaMs)return;
+    std::map<GhxEditAddress,bool> seen;
+    Impl::Transaction tx;size_t historyCharge=64;
+    for(auto a:addresses){
+        if(!seen.emplace(a,true).second)continue;
+        auto value=effective(a);require(bool(value),"cannot shift absent record");
+        Impl::Action op;op.address=a;
+        if(a.appended()){
+            op.section=p.addition(a.row).section;op.before=Impl::Entry(std::in_place,*value);
+        }else op.before=p.entry(a);
+        auto shifted=ghx::shift_note_time(*value,deltaMs);validateNote(shifted);
+        op.after=Impl::Entry(std::in_place,std::move(shifted));tx.actions.push_back(std::move(op));
+        auto cost=tx.actions.back().charge();
+        require(historyCharge<=p.opts.historyBytes&&cost<=p.opts.historyBytes-historyCharge,"batch exceeds undo budget");historyCharge+=cost;
+    }
+    p.recordTransaction(std::move(tx));
 }
 void GhxEditor::revert(GhxEditAddress a){
     require(!a.appended(),"inserted record has no original; use undo or delete");

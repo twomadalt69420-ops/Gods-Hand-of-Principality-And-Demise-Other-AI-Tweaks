@@ -63,6 +63,9 @@ public:
     std::optional<std::string> preview(const GhxPageRecord&) const;
     void replace(GhxEditAddress,std::string json);
     void erase(GhxEditAddress);
+    // One atomic history step, including mixed original/inserted identities.
+    void eraseMany(const std::vector<GhxEditAddress>&);
+    void shiftMany(const std::vector<GhxEditAddress>&,int64_t deltaMs);
     void revert(GhxEditAddress); // original addresses only; use erase/undo for inserts
     // Append one explicit record; returns its session-stable address.
     GhxEditAddress append(uint32_t section,std::string json);

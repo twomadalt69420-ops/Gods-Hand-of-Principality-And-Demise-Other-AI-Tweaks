@@ -169,6 +169,27 @@ std::array<std::string,3> temporal_bounds(V raw) {
     };
     return {spelling(lo),spelling(hi),spelling(end)};
 }
+std::string shift_note_time(V note,std::int64_t delta_ms) {
+    validate_note_json(note);
+    if(!delta_ms)return std::string(note);
+    std::size_t p=0;while(p<note.size()&&space(note[p]))++p;
+    check(p<note.size()&&note[p++]=='[',"invalid note array");
+    while(p<note.size()&&space(note[p]))++p;
+    auto first=p;
+    while(p<note.size()&&note[p]!=','&&!space(note[p]))++p;
+    auto a=Time::parse(note.substr(first,p-first));
+    auto b=Time::parse(std::to_string(delta_ms));
+    Time sum;
+    if(b.sign<0){a.sign=-a.sign;b.sign=-b.sign;sum=endpoint(a,b);sum.sign=-sum.sign;}
+    else sum=endpoint(a,b);
+    auto exponent=sum.point-static_cast<std::int64_t>(sum.digits.size());
+    check(exponent>=-1000000000&&exponent<=1000000000,"shift exponent exceeds limit");
+    auto token=sum.sign?(sum.sign<0?std::string("-"):std::string())+sum.digits+"e"+std::to_string(exponent):std::string("0");
+    std::string result(note.substr(0,first));result+=token;result+=note.substr(p);
+    check(result.size()<=max_note,"shifted note exceeds size limit");
+    validate_note_json(result);interval(result);
+    return result;
+}
 bool note_matches_interval(V note,V start,V stop,QueryMode mode) {
     auto begin=Time::parse(start),end=Time::parse(stop);
     check(!(end<begin),"reversed time interval");

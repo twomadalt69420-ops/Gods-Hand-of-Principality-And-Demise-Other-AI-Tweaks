@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <set>
 #include <cstdio>
 #include <cmath>
 #include <future>
@@ -37,18 +38,19 @@ class GhxEditorState final:public State {
     std::unique_ptr<GhxEditor> editor_;
     GhxPage page_;
     size_t selected_=0,pageNumber_=0;
+    std::set<size_t> multi_;
     GhxEditViewCursor pageStart_{};
     std::deque<GhxEditViewCursor> previous_;
     static constexpr size_t maxPrevious_=512;
     int64_t begin_=0;
-    enum class Mode{none,replace,appendSection,appendNote,seek};
+    enum class Mode{none,replace,appendSection,appendNote,seek,shift};
     Mode mode_=Mode::none;
     std::string field_,status_="Verifying GHX archive...",error_;
     uint32_t section_=0;
     bool confirmExit_=false,confirmClear_=false,absolute_=false,effective_=true,timeline_=false;
     std::vector<GhxTimelineRow> timelineRows_;
     static constexpr float timeLeft_=270,timeRight_=1226,rowTop_=190,rowHeight_=30;
-    void rebuildTimeline(){timelineRows_=ghxTimelineRows(page_,double(begin_),double(begin_+1000));}
+    void rebuildTimeline(){multi_.clear();timelineRows_=ghxTimelineRows(page_,double(begin_),double(begin_+1000));}
     GhxEditViewCursor position()const{
         return effective_?editor_->effectiveCursor():GhxEditViewCursor{editor_->cursor()};
     }
@@ -81,6 +83,18 @@ class GhxEditorState final:public State {
         const auto& r=page_.records[selected_];
         return {r.block,r.row};
     }
+    std::vector<GhxEditAddress> selection()const{
+        if(multi_.empty())return {selected()};
+        std::vector<GhxEditAddress> ids;
+        for(auto i:multi_){const auto& r=page_.records.at(i);ids.push_back({r.block,r.row});}
+        return ids;
+    }
+    bool highlighted(size_t i)const{return multi_.empty()?i==selected_:multi_.count(i)!=0;}
+    void clickRow(size_t i,bool ctrl){
+        selected_=i;
+        if(!ctrl){multi_.clear();return;}
+        if(!multi_.erase(i))multi_.insert(i);
+    }
     void field(Mode mode,std::string initial){mode_=mode;field_=std::move(initial);}
     void submit(){
         switch(mode_){
@@ -98,6 +112,12 @@ class GhxEditorState final:public State {
                 size_t used=0;auto n=std::stoll(field_,&used);
                 if(used!=field_.size()||n<-1000000000000LL||n>1000000000000LL)throw std::runtime_error("invalid window start");
                 begin_=n;reload();status_="Window changed";break;
+            }
+            case Mode::shift:{
+                size_t used=0;auto delta=std::stoll(field_,&used);
+                if(used!=field_.size())throw std::runtime_error("invalid integer millisecond shift");
+                auto ids=selection();editor_->shiftMany(ids,delta);mode_=Mode::none;refreshEdits();
+                status_="Shifted "+std::to_string(ids.size())+" record(s) by "+std::to_string(delta)+" ms";break;
             }
             case Mode::none:break;
         }
@@ -182,29 +202,31 @@ public:
                 if(editor_->edits()){confirmExit_=true;status_="ESC again: discard edits and exit | Enter: cancel";return;}
                 a.change(makeFreeplay());return;
             }
-            if(in.arrowUp()&&selected_)--selected_;
-            if(in.arrowDown()&&selected_+1<page_.records.size())++selected_;
+            if(in.arrowUp()&&selected_){--selected_;multi_.clear();}
+            if(in.arrowDown()&&selected_+1<page_.records.size()){++selected_;multi_.clear();}
             if(in.arrowLeft()){begin_=std::max<int64_t>(-1000000000000LL,begin_-1000);reload();}
             if(in.arrowRight()){begin_=std::min<int64_t>(1000000000000LL,begin_+1000);reload();}
+            const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
             if(in.mousePressed(MOUSE_BUTTON_LEFT)){
                 auto m=gfx::toCanvas(GetMousePosition());
                 if(timeline_){
                     int i=int((m.y-rowTop_)/rowHeight_);
                     if(m.y>=rowTop_&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<timelineRows_.size())
-                        selected_=timelineRows_[size_t(i)].index;
+                        clickRow(timelineRows_[size_t(i)].index,ctrl);
                 }else{
                     int i=int((m.y-174)/34);
-                    if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())selected_=size_t(i);
+                    if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())clickRow(size_t(i),ctrl);
                 }
             }
-            const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
-            if(ctrl&&in.pressed(KEY_Z)){bool ok=editor_->undo();if(ok)refreshEdits();status_=ok?"Edit undone":"Nothing to undo";}
+            if(ctrl&&in.pressed(KEY_A)){multi_.clear();for(size_t i=0;i<page_.records.size();++i)multi_.insert(i);}
+            else if(ctrl&&in.pressed(KEY_Z)){bool ok=editor_->undo();if(ok)refreshEdits();status_=ok?"Edit undone":"Nothing to undo";}
             else if(ctrl&&in.pressed(KEY_Y)){bool ok=editor_->redo();if(ok)refreshEdits();status_=ok?"Edit redone":"Nothing to redo";}
             else if(in.pressed(KEY_F2))save();
             else if((in.pressed(KEY_F3)||in.pressed(KEY_PAGE_DOWN))&&!page_.done)next();
             else if(in.pressed(KEY_PAGE_UP))previous();
             else if(in.pressed(KEY_F4)){auto n=editor_->effective(selected());field(Mode::replace,n?*n:page_.records[selected_].json);}
-            else if(in.pressed(KEY_F5)){editor_->erase(selected());refreshEdits();status_="Deletion queued";}
+            else if(in.pressed(KEY_F5)){auto ids=selection();if(ids.size()==1)editor_->erase(ids.front());else editor_->eraseMany(ids);refreshEdits();status_="Deleted "+std::to_string(ids.size())+" record(s)";}
+            else if(in.pressed(KEY_M))field(Mode::shift,"0");
             else if(in.pressed(KEY_F6)){editor_->revert(selected());refreshEdits();status_="Original record restored";}
             else if(in.pressed(KEY_F7))field(Mode::appendSection,page_.records.empty()?"0":std::to_string(page_.records[selected_].section));
             else if(in.pressed(KEY_F8)){
@@ -240,7 +262,7 @@ public:
                 for(size_t j=0;j<timelineRows_.size();++j){
                     const auto& v=timelineRows_[j];const auto& r=page_.records[v.index];
                     float y=rowTop_+rowHeight_*float(j);
-                    DrawRectangle(32,int(y),1216,28,Fade(gfx::rgb(v.index==selected_?0x395b83:0x242d3b),0.7f));
+                    DrawRectangle(32,int(y),1216,28,Fade(gfx::rgb(highlighted(v.index)?0x395b83:0x242d3b),0.7f));
                     auto id=r.appended?"new #"+std::to_string(r.row):std::to_string(r.block)+":"+std::to_string(r.row);
                     text("L"+std::to_string(v.lane)+"  "+id,42,y+5,16);
                     float x=timeLeft_+float(v.left)*(timeRight_-timeLeft_);
@@ -248,14 +270,14 @@ public:
                     Color color=r.appended?GREEN:r.replacement?SKYBLUE:RAYWHITE;
                     if(v.sustain)DrawRectangle(int(x),int(y+12),std::max(1,int(xEnd-x)),5,Fade(color,0.65f));
                     DrawCircle(int(x),int(y+14),6,color);
-                    if(v.index==selected_)DrawCircleLines(int(x),int(y+14),9,YELLOW);
+                    if(highlighted(v.index))DrawCircleLines(int(x),int(y+14),9,YELLOW);
                 }
                 if(timelineRows_.empty())text("No drawable records on this page",42,220,20,LIGHTGRAY);
                 if(timelineRows_.size()!=page_.records.size())text("Some records exceed display precision; Tab for exact table",42,555,16,ORANGE);
-                else text("Page only - each physical record has its own row; Tab returns to exact table",42,555,16,LIGHTGRAY);
+                else text("Ctrl+click select multiple | Ctrl+A page | M shift (ms) | F5 delete",42,555,16,LIGHTGRAY);
             }else for(size_t i=0;i<page_.records.size();++i){
                 const auto& r=page_.records[i];float y=174+34*float(i);
-                DrawRectangle(32,int(y),1216,32,gfx::rgb(i==selected_?0x395b83:0x242d3b));
+                DrawRectangle(32,int(y),1216,32,gfx::rgb(highlighted(i)?0x395b83:0x242d3b));
                 auto id=r.appended?"new #"+std::to_string(r.row):std::to_string(r.block)+":"+std::to_string(r.row);
                 text(id+"  sec "+std::to_string(r.section),42,y+5,17);
                 if(r.appended)text("[new] "+clipped(r.json,85),300,y+5,17,GREEN);
@@ -274,7 +296,7 @@ public:
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){
             DrawRectangle(80,220,1120,220,gfx::rgb(0x293449));DrawRectangleLines(80,220,1120,220,SKYBLUE);
-            const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":"Window start (ms)";
+            const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":mode_==Mode::shift?"Shift selected records (integer ms)":"Window start (ms)";
             text(label,106,245,26);
             text(clipped(field_,112),106,310,20);
             text("Enter apply | Esc cancel | Ctrl+A clear | Backspace | raw UTF-8 JSON (long records: CLI)",106,388,18,LIGHTGRAY);

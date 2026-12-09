@@ -46,7 +46,7 @@ int main(int argc,char** argv){
         e.replace(y,"[100.000000000000000000001,0,0,\"type\",{\"extra\":1e-40}]");
         e.append(0,"[250,1,0]");e.append(1,"[300,2,0]");e.append(1,"[300,2,0]");
         rejects([&]{e.append(99,"[1,0,0]");});rejects([&]{e.replace(y,"[1,0]");});
-        rejects([&]{e.erase({SIZE_MAX,0});});check(e.edits()==5,"edit count");
+        rejects([&]{e.erase({SIZE_MAX,UINT64_MAX});});check(e.edits()==5,"edit count");
         // Undo/redo restores exact addresses, including duplicate appended records.
         check(e.undo()&&e.edits()==4&&e.redo()&&e.edits()==5,"append history");
         GhxEditor history(src);
@@ -137,6 +137,28 @@ int main(int argc,char** argv){
         check(smallInsert.redo()&&smallInsert.effective(si)=="[1,0,0]","failed insert preserves redo and ID");
         rejects([&]{smallInsert.replace(si,"[1,0,0,\"abcdefghijklmnopqrstuvwxyz\"]");});
         check(smallInsert.effective(si)=="[1,0,0]","failed replacement leaves inserted record intact");
+        GhxEditor batch(src);
+        auto bi=batch.append(1,"[100.000000000000000000001,3,7,\"X\",{\"keep\":1e-40}]");
+        auto beforeBatch=batch.undoSteps();
+        batch.shiftMany({x,y,bi,x},25);
+        check(batch.undoSteps()==beforeBatch+1,"batch single undo");
+        check(batch.effective(x)=="[125e0,0,0]"&&batch.effective(y)==batch.effective(x),"shift duplicate identity");
+        check(batch.effective(bi)=="[125000000000000000000001e-21,3,7,\"X\",{\"keep\":1e-40}]","exact decimal shift preserves suffix");
+        check(batch.undo()&&batch.effective(x)==a.json&&batch.effective(bi)=="[100.000000000000000000001,3,7,\"X\",{\"keep\":1e-40}]","atomic batch undo");
+        check(batch.redo(),"batch redo");
+        batch.shiftMany({x,y,bi},-125);
+        check(batch.effective(x)=="[0,0,0]"&&batch.effective(bi)=="[1e-21,3,7,\"X\",{\"keep\":1e-40}]","exact signed shift");
+        batch.eraseMany({x,bi,x});check(!batch.effective(x)&&!batch.effective(bi)&&batch.effective(y)=="[0,0,0]","mixed batch erase");
+        check(batch.undo()&&batch.effective(x)=="[0,0,0]"&&batch.effective(bi).has_value(),"mixed batch undo");
+        auto pendingRedo=batch.redoSteps();
+        rejects([&]{batch.eraseMany({y,{SIZE_MAX,UINT64_MAX}});});
+        check(batch.effective(y)=="[0,0,0]"&&batch.redoSteps()==pendingRedo,"invalid batch atomic");
+        GhxEditOptions batchLimit;batchLimit.maxEdits=1;
+        GhxEditor smallBatch(src,batchLimit);
+        smallBatch.resetEffective("99","101");auto batchCursor=smallBatch.effectiveCursor();
+        rejects([&]{smallBatch.shiftMany({x,y},1);});
+        check(smallBatch.edits()==0&&smallBatch.undoSteps()==0,"budget failure atomic");
+        smallBatch.resumeEffective(batchCursor);check(smallBatch.nextEffective().records.size()==2,"failed batch retains cursor");
         ghx::WriterOptions w;w.block_size=64;w.workers=2;w.profile=ghx::CompressionProfile::absolute;
         auto r=e.save(dest,w);check(r.original==5&&r.removed==1&&r.replaced==1&&r.added==3&&r.written==7,"save report");
         ghx::Reader reader(dest);std::vector<std::pair<uint32_t,std::string>> notes;

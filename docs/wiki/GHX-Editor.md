@@ -113,3 +113,13 @@ no JSON is reserialized. Records outside display numeric limits remain
 accessible in the exact table. The timeline intentionally shows one page
 (up to 12 records), not a whole dense window, and is a first step toward a
 full piano roll. Zoom, direct drag, multi-selection and audio remain separate.
+
+Ctrl+click toggles page-local selection and Ctrl+A selects the current page.
+F5 deletes selected identities, M shifts them by a signed integer millisecond
+amount. Multiple edits are one atomic undo/redo transaction; a budget or
+validation failure leaves the prior journal and redo history intact. The
+batch staging copies only the bounded edit journal, not the original chart.
+Timestamp shifts use exact decimal arithmetic (bounded 4096-digit span) and
+replace only the first numeric token; all other JSON bytes are unchanged.
+The section and raw lane remain unchanged. No sorting is performed; a shift
+can make an otherwise valid GHX archive incompatible with ordered gameplay.
