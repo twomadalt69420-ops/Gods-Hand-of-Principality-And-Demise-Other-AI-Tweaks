@@ -32,6 +32,10 @@ void appendChar(std::string& s,char32_t c){
 }
 class GhxEditorState final:public State {
     fs::path source_;
+    SongEntry song_;
+    std::future<Prepared> audioJob_;
+    bool audioReady_=false,playing_=false,audioOwned_=false;
+    double playhead_=0,offset_=0;
     std::future<std::unique_ptr<GhxEditor>> loading_;
     struct Saved{std::unique_ptr<GhxEditor> editor;std::string message;};
     std::future<Saved> saving_;
@@ -174,13 +178,39 @@ class GhxEditorState final:public State {
             dragDelta_=0;dragLane_=0;dragTail_=tail;dragging_=true;
         }
     }
+    void stopPlayback(){
+        if(playing_){app().mixer.stop();playing_=false;}
+    }
+    void togglePlayback(){
+        if(playing_){stopPlayback();status_="Playback stopped";return;}
+        if(!audioReady_){status_="Audio unavailable or still loading";return;}
+        double from=(playhead_-offset_)/1000.0;
+        if(!std::isfinite(from)||from>app().mixer.lengthSec()){
+            status_="Playback position outside audio";return;
+        }
+        app().mixer.setRate(1);app().mixer.setLoop(false);
+        app().mixer.play(from);playing_=true;status_="Playing audio";
+        if(app().autoRun.enabled)std::printf("[ghx-editor] audio playback started\n");
+    }
+    void updatePlayback(){
+        if(!playing_)return;
+        playhead_=app().mixer.time(app().now)*1000.0+offset_;
+        if(!std::isfinite(playhead_)||app().mixer.ended()){
+            stopPlayback();status_="Playback ended";return;
+        }
+        // Keep the current view bounded; do not expand dense chart windows.
+        if(playhead_<double(begin_)||playhead_>=double(begin_+span_)){
+            begin_=static_cast<int64_t>(std::clamp(std::floor(playhead_),-1e12,1e12));
+            reload();
+        }
+    }
     void zoom(bool in){
         auto next=ghxTimelineZoom(span_,in);
         if(next==span_)return;
         span_=next;reload();status_="Window width: "+std::to_string(span_)+" ms";
         if(app().autoRun.enabled)std::printf("[ghx-editor] zoom=%lld\n",static_cast<long long>(span_));
     }
-    void field(Mode mode,std::string initial){mode_=mode;field_=std::move(initial);}
+    void field(Mode mode,std::string initial){stopPlayback();mode_=mode;field_=std::move(initial);}
     void submit(){
         switch(mode_){
             case Mode::replace:editor_->replace(selected(),field_);mode_=Mode::none;refreshEdits();status_="Replacement queued";break;
@@ -196,7 +226,7 @@ class GhxEditorState final:public State {
             case Mode::seek:{
                 size_t used=0;auto n=std::stoll(field_,&used);
                 if(used!=field_.size()||n<-1000000000000LL||n>1000000000000LL)throw std::runtime_error("invalid window start");
-                begin_=n;reload();status_="Window changed";break;
+                begin_=n;playhead_=double(n);reload();status_="Window changed";break;
             }
             case Mode::shift:case Mode::lane:case Mode::sustain:{
                 size_t used=0;auto delta=std::stoll(field_,&used);
@@ -211,6 +241,7 @@ class GhxEditorState final:public State {
         mode_=Mode::none;
     }
     void save(fs::path dest={}){
+        stopPlayback();
         if(dest.empty()){
             auto base=source_.parent_path()/source_.stem();
             dest=base;dest+="-edited.ghx";
@@ -233,18 +264,29 @@ class GhxEditorState final:public State {
         status_="Saving and independently verifying new archive...";
     }
 public:
-    explicit GhxEditorState(std::string path):source_(nativePath(path)){}
+    GhxEditorState(std::string path,const SongEntry& song):source_(nativePath(path)),song_(song){}
+    ~GhxEditorState()override{if(audioOwned_)app().mixer.stop();}
     void enter()override{
+        app().stopMenuMusic();app().mixer.stop();audioOwned_=true;
         loading_=std::async(std::launch::async,[p=source_]{return std::make_unique<GhxEditor>(p);});
+        audioJob_=std::async(std::launch::async,[song=song_]{return app().library.reloadAudio(song);});
     }
     bool wantsMenuMusic()const override{return false;}
     bool keyReserved(int)const override{return true;}
     void update(double)override{
         auto& a=app();auto& in=a.input;
+        if(audioJob_.valid()&&audioJob_.wait_for(std::chrono::seconds(0))==std::future_status::ready){
+            try{
+                auto p=audioJob_.get();
+                if(p.ok){a.mixer.setTracks(p.inst,p.voiceP,p.voiceO);audioReady_=true;
+                    if(a.autoRun.enabled)std::printf("[ghx-editor] audio ready\n");
+                }
+            }catch(const std::exception&){audioReady_=false;}
+        }
         if(loading_.valid()){
             if(loading_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
             try{
-                editor_=loading_.get();reload();status_="Ready - original addresses remain stable";
+                editor_=loading_.get();offset_=editor_->audioOffsetMs();reload();status_="Ready - original addresses remain stable";
                 if(a.autoRun.enabled)std::printf("[ghx-editor] ready original=%llu first_page=%zu\n",
                     static_cast<unsigned long long>(editor_->count()),page_.records.size());
                 if(!a.autoRun.editorExport.empty()){
@@ -263,6 +305,8 @@ public:
         if(!editor_){if(in.back())a.change(makeFreeplay());return;}
         try{
             if(dragging_){updateDrag();return;}
+            if(playing_){if(in.pressed(KEY_SPACE)||in.back()){stopPlayback();status_="Playback stopped";}else updatePlayback();return;}
+            if(mode_==Mode::none&&!confirmExit_&&!confirmClear_&&!marquee_&&in.pressed(KEY_SPACE)){togglePlayback();return;}
             if(marquee_){updateMarquee();return;}
             if(mode_!=Mode::none){
                 // Input::back also matches Backspace; text editing owns that key.
@@ -293,8 +337,8 @@ public:
             }
             if(in.arrowUp()&&selected_)clickRow(selected_-1,false);
             if(in.arrowDown()&&selected_+1<page_.records.size())clickRow(selected_+1,false);
-            if(in.arrowLeft()){begin_=std::max<int64_t>(-1000000000000LL,begin_-span_);reload();}
-            if(in.arrowRight()){begin_=std::min<int64_t>(1000000000000LL,begin_+span_);reload();}
+            if(in.arrowLeft()){begin_=std::max<int64_t>(-1000000000000LL,begin_-span_);playhead_=double(begin_);reload();}
+            if(in.arrowRight()){begin_=std::min<int64_t>(1000000000000LL,begin_+span_);playhead_=double(begin_);reload();}
             const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
             if(piano_&&in.mousePressed(MOUSE_BUTTON_RIGHT)){
                 auto m=gfx::toCanvas(GetMousePosition());
@@ -304,7 +348,8 @@ public:
             }
             if(in.mousePressed(MOUSE_BUTTON_LEFT)){
                 auto m=gfx::toCanvas(GetMousePosition());
-                if(piano_){pianoClick(m,ctrl);if(dragging_)return;}
+                if(timeline_&&m.y>=155&&m.y<185&&m.x>=timeLeft_&&m.x<=timeRight_){playhead_=double(begin_)+ghxTimelineDelta(m.x-timeLeft_,timeRight_-timeLeft_,span_);status_="Playhead: "+std::to_string(int64_t(playhead_))+" ms";}
+                else if(piano_){pianoClick(m,ctrl);if(dragging_)return;}
                 else if(timeline_){
                     int i=int((m.y-rowTop_)/rowHeight_);
                     if(m.y>=rowTop_&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<timelineRows_.size()){
@@ -462,7 +507,12 @@ public:
                 }
             }
         }
+        if(editor_&&timeline_&&playhead_>=double(begin_)&&playhead_<double(begin_+span_)){
+            float x=timeLeft_+float((playhead_-double(begin_))/double(span_))*(timeRight_-timeLeft_);
+            DrawLine(int(x),185,int(x),542,ORANGE);
+        }
         text(clipped(status_,125),32,590,19,SKYBLUE);
+        text(audioReady_?(playing_?"Audio: playing | Space stop":"Audio ready | Space play | click ruler seek"):"Audio unavailable/loading",800,66,15,LIGHTGRAY);
         if(piano_)text("P / Tab: exit piano | [ ] lanes | right drag: rectangle | repeated click: cycle overlaps",32,690,15,LIGHTGRAY);
         text("Ctrl+Z Undo   Ctrl+Y Redo   PgUp/PgDn Pages   F11 View   Tab Timeline   M Shift   Ctrl+A Select page",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
@@ -478,6 +528,6 @@ public:
     }
 };
 }
-std::unique_ptr<State> makeGhxEditor(const std::string& path){return std::make_unique<GhxEditorState>(path);}
+std::unique_ptr<State> makeGhxEditor(const std::string& path,const SongEntry& song){return std::make_unique<GhxEditorState>(path,song);}
 }
 #endif

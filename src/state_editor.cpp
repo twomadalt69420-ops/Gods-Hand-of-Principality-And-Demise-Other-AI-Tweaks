@@ -5932,7 +5932,7 @@ std::unique_ptr<State> makeChartEditor(const std::string& songId, const std::str
     if(const auto* song=app().library.find(songId))
         for(size_t i=0;i<song->diffs.size()&&i<song->chartPaths.size();++i)
             if(song->diffs[i]==diff&&hasGhxExtension(song->chartPaths[i]))
-                return makeGhxEditor(song->chartPaths[i]);
+                return makeGhxEditor(song->chartPaths[i],*song);
 #endif
     return std::make_unique<ChartEditorState>(songId, diff);
 }

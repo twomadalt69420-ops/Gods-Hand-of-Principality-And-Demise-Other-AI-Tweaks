@@ -251,6 +251,11 @@ struct GhxEditor::Impl {
 GhxEditor::GhxEditor(const fs::path& p,GhxEditOptions o):impl_(std::make_unique<Impl>(p,o)){}
 GhxEditor::~GhxEditor()=default;
 uint64_t GhxEditor::count()const{return impl_->reader.declared_notes();}
+double GhxEditor::audioOffsetMs()const{
+    json::Document doc;require(doc.parse(impl_->chart),"invalid chart metadata");
+    const auto* song=doc.get(doc.root(),"song");require(song!=nullptr,"missing song");
+    return json::Document::num(doc.get(*song,"offset"),0);
+}
 size_t GhxEditor::edits()const{return impl_->countEdits();}
 size_t GhxEditor::editBytes()const{return impl_->bytes;}
 void GhxEditor::reset(std::string a,std::string b,bool overlap){

@@ -42,6 +42,7 @@ public:
     GhxEditor(const GhxEditor&)=delete;
     GhxEditor& operator=(const GhxEditor&)=delete;
     uint64_t count() const;
+    double audioOffsetMs() const; // playback projection only
     size_t edits() const;
     size_t editBytes() const;
     void reset(std::string begin,std::string end,bool overlaps=true);

@@ -158,3 +158,10 @@ identity, and right-button rectangular selection selects every head inside
 available for out-of-range or visually indistinguishable records. Dragging
 uses the same exact transactional transforms. This is raw-lane editing,
 not a mapping to the chart's player/opponent or mania key configuration.
+
+Audio preview uses Library::reloadAudio (instrumental and available voices,
+without loading resident chart notes) and the existing Mixer clock plus the
+chart offset. Space starts/stops playback; click the time ruler to seek.
+The viewport follows the playhead with bounded queries. Editing is disabled
+while playing; Space or Escape stops playback first. This is audio preview,
+not full gameplay simulation or sample-accurate validation on real hardware.
