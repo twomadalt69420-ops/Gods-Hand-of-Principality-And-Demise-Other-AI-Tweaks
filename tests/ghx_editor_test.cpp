@@ -371,6 +371,16 @@ int main(int argc,char** argv){
              auto roundtrip=dir/(input.filename().string()+".reimport.ghx");fs::remove(roundtrip);
              check(ghx::pack_json(exported,roundtrip,o)==3,"section JSON reimport");
          }
+         auto legacy=dir/"section-import-legacy.ghx";fs::remove(legacy);
+         ghx::WriterOptions flat;flat.indexed=true;
+         check(ghx::pack_json(json,legacy,flat)==3,"legacy section source");
+         GhxEditor old(legacy);auto converted=dir/"legacy-to-section7.ghx";fs::remove(converted);
+         check(old.save(converted,o,true,true,true).revision==7,"legacy direct section conversion");
+         ghx::Reader cv(converted);check(cv.sections()==4&&cv.section_page_json(0)==a.section_page_json(0)&&cv.visit_all()==3,"legacy section conversion metadata");
+         auto repaged=dir/"section-repaged.ghx";fs::remove(repaged);
+         GhxEditor original(base);o.section_rows=3;
+         check(original.save(repaged,o,true).revision==6,"section repaging");
+         ghx::Reader rp(repaged);check(rp.sections()==4&&rp.section_page_rows()==3&&rp.visit_all()==3,"section repaging layout");
          rejects([&]{ghx::pack_json(json,trained,o);});}
         // Train directly from an edited GHX, with a precise replacement,
         // deletion and insertion. No intermediate JSON is involved.

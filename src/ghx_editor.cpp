@@ -574,11 +574,16 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     GhxEditReport report;report.original=count();
     options.max_notes=std::min(options.max_notes,p.opts.reader.maxNotes);
     options.indexed=true;
-    const bool sectionPaged=p.reader.revision()>=6;
+    const bool sourcePaged=p.reader.revision()>=6;
+    if(sourcePaged&&!options.section_rows)options.section_rows=p.reader.section_page_rows();
+    const bool sectionPaged=options.section_rows!=0;
+    std::string outputChart=p.currentChart();
     if(sectionPaged){
-        options.section_rows=p.reader.section_page_rows();options.compact_blocks=true;
-        if(!options.page_rows)options.page_rows=p.reader.directory_page_rows();
-    }else require(!options.section_rows,"section paging of legacy edited archives not yet supported");
+        options.compact_blocks=true;
+        if(!options.page_rows)options.page_rows=p.reader.directory_page_rows()?p.reader.directory_page_rows():32;
+        auto field=songMember(outputChart,"notes");require(bool(field.value),"missing section skeleton");
+        outputChart.replace(field.value->start,field.value->end-field.value->start,"[]");
+    }
     require(!forceModels||trainModels,"force models requires training");
     if(trainModels){
         require(!options.models,"training requires standalone baseline");
@@ -641,19 +646,33 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         }
         while(add!=ordered.end()){emit(add->second->section,add->second->json);++report.added;++add;}
         require(total==report.original&&applied==p.changes.size(),"source records changed");
-        if(sectionPaged)p.reader.validate_sections([&](uint64_t page,std::string_view bytes){
-            require(page*options.section_rows==sectionCount,"source section order mismatch");
-            for(auto span:arraySpans(bytes)){
-                require(sectionCount<=UINT32_MAX,"section ordinal overflow");
-                auto item=bytes.substr(span.start,span.end-span.start);
-                writer.append_section(uint32_t(sectionCount),item);
-                const auto canonical=compactJson(item);
-                recordHash(expectedSections,{uint32_t(sectionCount),canonical});
-                ++sectionCount;
-            }
+        auto appendSection=[&](std::string_view item){
+            require(sectionCount<=UINT32_MAX,"section ordinal overflow");
+            writer.append_section(uint32_t(sectionCount),item);
+            const auto canonical=compactJson(item);
+            recordHash(expectedSections,{uint32_t(sectionCount),canonical});
+            ++sectionCount;
+        };
+        if(sourcePaged)p.reader.validate_sections([&](uint64_t page,std::string_view bytes){
+            require(page*p.reader.section_page_rows()==sectionCount,"source section order mismatch");
+            for(auto span:arraySpans(bytes))appendSection(bytes.substr(span.start,span.end-span.start));
         });
+        else if(sectionPaged){
+            const auto& chart=p.currentChart();auto field=songMember(chart,"notes");
+            require(bool(field.value),"missing section skeleton");
+            auto array=std::string_view(chart).substr(field.value->start,field.value->end-field.value->start);
+            size_t pos=0;ws(array,pos);require(pos<array.size()&&array[pos++]=='[',"invalid section array");
+            for(;;){
+                ws(array,pos);require(pos<array.size(),"truncated section array");
+                if(array[pos]==']')break;
+                auto end=valueEnd(array,pos);appendSection(array.substr(pos,end-pos));
+                pos=end;ws(array,pos);require(pos<array.size(),"truncated section array");
+                if(array[pos]==']')break;
+                require(array[pos++]==',',"invalid section separator");
+            }
+        }
         require(!sectionPaged||sectionCount==p.reader.sections(),"source section count mismatch");
-        require(writer.finish(p.currentChart())==report.written,"writer count mismatch");
+        require(writer.finish(outputChart)==report.written,"writer count mismatch");
         out.close();require(bool(out),"candidate close failed");
     }
     require(report.written==report.original-report.removed+report.added,"edit count mismatch");
@@ -672,7 +691,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         ghx::TemporalReader temporal(file,{options.max_notes,p.opts.reader.cacheBytes,p.opts.reader.indexBytes,false,p.opts.reader.workers},
             [&](const ghx::NoteRecord& n){recordHash(actual,n);},{},{},sections);
         require(temporal.fully_verified()&&temporal.notes()==report.written,"candidate index or count mismatch");
-        require(skeleton(temporal.manifest_json())==p.currentChart(),"candidate metadata mismatch");
+        require(skeleton(temporal.manifest_json())==outputChart,"candidate metadata mismatch");
         require(actual.finish()==intended,"candidate record digest mismatch");
         require(seenSections==sectionCount&&actualSections.finish()==intendedSections,"candidate section metadata digest mismatch");
     };
@@ -682,7 +701,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         auto trained=tmp.dir/"trained.ghx";
         {
             std::ofstream out(trained,std::ios::binary);require(bool(out),"cannot write trained candidate");
-            require(ghx::write_trained_candidate(candidate,out,p.currentChart(),options)==report.written,"trained count mismatch");
+            require(ghx::write_trained_candidate(candidate,out,outputChart,options)==report.written,"trained count mismatch");
             out.close();require(bool(out),"trained close failed");
         }
         verify(trained);

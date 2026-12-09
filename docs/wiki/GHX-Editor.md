@@ -329,3 +329,10 @@ export keeps its existing behavior. The output is verified before atomic
 no-overwrite publication; surrounding note separator whitespace is normalized.
 Tests cover edited trained and untrained sources, exact metadata tokens,
 missing/empty note arrays, reimport and rejection of existing destinations.
+
+Direct conversion from legacy GHX to section-paged GHX is available through
+`ghx-edit SOURCE apply OPERATIONS.txt DESTINATION --section-rows N` (an empty
+operations file performs conversion only). Existing revision 6/7 sources
+can also change the section page width. Source section order, root metadata,
+physical records and independent candidate verification are preserved.
+Legacy input metadata is still resident as required by its original layout.

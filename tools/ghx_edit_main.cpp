@@ -39,7 +39,7 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--train-models|--force-models]\n"
-                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--page-rows N] [--compact-blocks] [--train-models|--force-models]\n";return 2;
+                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--section-rows N] [--page-rows N] [--compact-blocks] [--train-models|--force-models]\n";return 2;
         }
         std::string command=argv[2];
         if(command=="import-json"&&argc>=4){
@@ -117,13 +117,16 @@ int main(int argc,char** argv){
                     options.workers=unsigned(n);
                 }else if(option=="--page-rows"){
                     auto n=number(value);if(n>4096)throw std::runtime_error("invalid page rows");options.page_rows=size_t(n);
+                }else if(option=="--section-rows"){
+                    auto n=number(value);if(!n||n>4096)throw std::runtime_error("invalid section rows");
+                    options.section_rows=size_t(n);
                 }else if(option=="--block-size"){
                     auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");
                     options.block_size=size_t(n);
                 }else throw std::runtime_error("unknown option: "+option);
             }
             const bool json=std::filesystem::path(argv[4]).extension()==".json";
-            if(json&&train)throw std::runtime_error("model training requires GHX output");
+            if(json&&(train||options.section_rows))throw std::runtime_error("model training and section paging require GHX output");
             auto r=json?editor.exportJson(argv[4]):editor.save(argv[4],options,reuse,train,force);
             std::cout<<"{\"original\":"<<r.original<<",\"removed\":"<<r.removed<<",\"added\":"<<r.added
                      <<",\"replaced\":"<<r.replaced<<",\"written\":"<<r.written
