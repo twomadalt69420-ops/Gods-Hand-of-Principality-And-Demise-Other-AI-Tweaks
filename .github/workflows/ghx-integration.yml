@@ -21,3 +21,25 @@ jobs:
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
       - run: build/ghx/ghx_integration_test build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: ctest --test-dir build/ghx --output-on-failure
+
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GHX dependencies (static MSVC)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install zlib:x64-windows-static bzip2:x64-windows-static liblzma:x64-windows-static openssl:x64-windows-static rapidjson:x64-windows-static
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Configure experimental game
+        shell: pwsh
+        run: |
+          cmake -S . -B build/ghx -A x64 -DGH_ENABLE_GHX=ON -DGH_BUILD_TESTS=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+      - run: cmake --build build/ghx --config Release --target ghx_integration_test godshand --parallel 2
+      - run: python tests/ghx_fixtures.py build/ghx/fixtures
+      - run: build/ghx/Release/ghx_integration_test.exe build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
+      - run: cmake --install build/ghx --config Release --prefix dist/GodsHand-GHX --component game
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GodsHand-GHX-windows-x64-experimental
+          path: dist/GodsHand-GHX

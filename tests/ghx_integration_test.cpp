@@ -1,5 +1,7 @@
 #include "ghx_chart.hpp"
 #include "session.hpp"
+#include "song_scan.hpp"
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -38,6 +40,13 @@ int main(int argc,char** argv) {
             check(!loadChartFile(argv[i],"Hard",c,err),"invalid GHX accepted");
             check(c.title=="unchanged","failed load mutated chart");
         }
+        auto root=std::filesystem::path(argv[1]).parent_path()/"songs";
+        SongScan scan;scanSongsDir(root.string(),scan);
+        bool found=false;
+        for(const auto& song:scan.songs)for(const auto& chart:song.chartPaths)
+            if(hasGhxExtension(chart))found=true;
+        check(found,"GHX-only song not found by library scanner");
+        std::cout<<"GHX library discovery passed\n";
         return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

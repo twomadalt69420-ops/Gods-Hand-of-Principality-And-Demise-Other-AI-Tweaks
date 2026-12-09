@@ -38,3 +38,5 @@ This is read-only GHX integration. The editor may use its existing output
 formats; direct native GHX export, transactional editing, full-scale
 gameplay and validation of graphical/mobile/legacy builds remain future work.
 The original GHX compressor remains the authoring tool.
+
+The dedicated Experimental GHX integration workflow also builds an opt-in Windows x64 game with static vcpkg dependencies and publishes an experimental artifact only after the integration tests pass. Ordinary inherited Build workflow artifacts do not enable GHX. The dedicated workflow does not publish a release or open a pull request.
