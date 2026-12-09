@@ -4,6 +4,7 @@
 #include "gfx.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <future>
 #include <limits>
@@ -68,12 +69,14 @@ class GhxEditorState final:public State {
         }
         mode_=Mode::none;
     }
-    void save(){
-        auto base=source_.parent_path()/source_.stem();
-        fs::path dest=base;dest+="-edited.ghx";
-        for(unsigned n=2;fs::exists(fs::symlink_status(dest));++n){
-            if(n>10000)throw std::runtime_error("too many edited copies");
-            dest=base;dest+="-edited-"+std::to_string(n)+".ghx";
+    void save(fs::path dest={}){
+        if(dest.empty()){
+            auto base=source_.parent_path()/source_.stem();
+            dest=base;dest+="-edited.ghx";
+            for(unsigned n=2;fs::exists(fs::symlink_status(dest));++n){
+                if(n>10000)throw std::runtime_error("too many edited copies");
+                dest=base;dest+="-edited-"+std::to_string(n)+".ghx";
+            }
         }
         // Move exclusive ownership to worker; no concurrent edits.
         saving_=std::async(std::launch::async,[e=std::move(editor_),dest]() mutable {
@@ -98,12 +101,22 @@ public:
         auto& a=app();auto& in=a.input;
         if(loading_.valid()){
             if(loading_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-            try{editor_=loading_.get();reload();status_="Ready - original addresses remain stable";}
-            catch(const std::exception& e){error_=e.what();}
+            try{
+                editor_=loading_.get();reload();status_="Ready - original addresses remain stable";
+                if(a.autoRun.enabled)std::printf("[ghx-editor] ready original=%llu first_page=%zu\n",
+                    static_cast<unsigned long long>(editor_->count()),page_.records.size());
+                if(!a.autoRun.editorExport.empty()){
+                    auto dest=nativePath(a.autoRun.editorExport);
+                    if(dest.extension()!=".ghx")throw std::runtime_error("GHX editor export requires a .ghx destination");
+                    save(dest);return;
+                }
+            }catch(const std::exception& e){error_=e.what();if(!a.autoRun.editorExport.empty())a.quit=true;}
         }
         if(saving_.valid()){
             if(saving_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-            auto result=saving_.get();editor_=std::move(result.editor);status_=std::move(result.message);return;
+            auto result=saving_.get();editor_=std::move(result.editor);status_=std::move(result.message);
+            if(!a.autoRun.editorExport.empty()){std::printf("[ghx-editor] %s\n",status_.c_str());a.quit=true;}
+            return;
         }
         if(!editor_){if(in.back())a.change(makeFreeplay());return;}
         try{
@@ -157,12 +170,15 @@ public:
                 const auto& r=page_.records[i];float y=174+34*float(i);
                 DrawRectangle(32,int(y),1216,32,gfx::rgb(i==selected_?0x395b83:0x242d3b));
                 text(std::to_string(r.block)+":"+std::to_string(r.row)+"  sec "+std::to_string(r.section),42,y+5,17);
-                text(clipped(r.json,100),300,y+5,17);
+                auto current=editor_->preview(r);
+                if(!current)text("[deleted] "+clipped(r.json,85),300,y+5,17,ORANGE);
+                else if(*current!=r.json)text("[edited] "+clipped(*current,85),300,y+5,17,SKYBLUE);
+                else text(clipped(r.json,100),300,y+5,17);
             }
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
-        text("F7 Append to section    F8 Clear edits    F9 Go to time    Esc Exit   |   List shows original records",32,662,18);
+        text("F7 Append to section    F8 Clear edits    F9 Go to time    Esc Exit   |   Original addresses + edit overlay",32,662,18);
         if(mode_!=Mode::none){
             DrawRectangle(80,220,1120,220,gfx::rgb(0x293449));DrawRectangleLines(80,220,1120,220,SKYBLUE);
             const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":"Window start (ms)";

@@ -33,6 +33,8 @@ public:
     // Inspect exact original record, independently of the current query.
     GhxPageRecord original(GhxEditAddress);
     std::optional<std::string> effective(GhxEditAddress);
+    // Overlay on a record already returned by this editor's original query.
+    std::optional<std::string> preview(const GhxPageRecord&) const;
     void replace(GhxEditAddress,std::string json);
     void erase(GhxEditAddress);
     void revert(GhxEditAddress);

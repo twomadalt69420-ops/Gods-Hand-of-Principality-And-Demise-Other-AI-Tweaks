@@ -20,7 +20,7 @@ int main(int argc,char** argv){
         auto a=page.records[0];page=e.next(1);auto b=page.records.at(0);
         check(a.json==b.json&&(a.block!=b.block||a.row!=b.row),"duplicate identity");
         GhxEditAddress x{a.block,a.row},y{b.block,b.row};
-        e.erase(x);check(!e.effective(x)&&e.effective(y)==b.json,"independent duplicates");
+        e.erase(x);check(!e.effective(x)&&e.effective(y)==b.json&&!e.preview(a)&&e.preview(b)==b.json,"independent duplicates");
         e.replace(y,"[100.000000000000000000001,0,0,\"type\",{\"extra\":1e-40}]");
         e.revert(y);check(e.effective(y)==b.json,"revert");
         e.replace(y,"[100.000000000000000000001,0,0,\"type\",{\"extra\":1e-40}]");
@@ -47,6 +47,12 @@ int main(int argc,char** argv){
         auto emptyOut=dir/"edited-empty.ghx";fs::remove(emptyOut);
         GhxEditor empty(dir/"empty.ghx");empty.append(1,"[10,0,0]");
         w.max_notes=10;check(empty.save(emptyOut,w).written==1,"append empty chart");
+        auto mutableSource=dir/"edit-mutable.ghx",mutableDest=dir/"edit-mutable-output.ghx";
+        fs::remove(mutableDest);fs::copy_file(src,mutableSource,fs::copy_options::overwrite_existing);
+        {GhxEditor mutableEditor(mutableSource);mutableEditor.erase(x);
+         {std::ofstream alter(mutableSource,std::ios::binary|std::ios::app);alter.put('x');}
+         rejects([&]{mutableEditor.save(mutableDest,w);});
+         check(!fs::exists(mutableDest),"changed source output published");}
         std::cout<<"GHX transactional editor: exact duplicate addressing, precision, empty sections, rollback and verification passed\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

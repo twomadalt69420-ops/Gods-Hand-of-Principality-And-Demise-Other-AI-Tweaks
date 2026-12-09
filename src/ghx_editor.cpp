@@ -133,6 +133,10 @@ std::optional<std::string> GhxEditor::effective(GhxEditAddress a) {
     auto i=impl_->changes.find(a);
     return i==impl_->changes.end()?std::optional<std::string>(original(a).json):i->second;
 }
+std::optional<std::string> GhxEditor::preview(const GhxPageRecord& r) const {
+    auto i=impl_->changes.find({r.block,r.row});
+    return i==impl_->changes.end()?std::optional<std::string>(r.json):i->second;
+}
 void GhxEditor::replace(GhxEditAddress a,std::string note){validateNote(note);original(a);impl_->change(a,std::move(note));}
 void GhxEditor::erase(GhxEditAddress a){original(a);impl_->change(a,std::nullopt);}
 void GhxEditor::revert(GhxEditAddress a){

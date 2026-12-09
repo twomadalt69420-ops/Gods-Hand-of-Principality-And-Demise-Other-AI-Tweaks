@@ -56,3 +56,5 @@ This initial tabular UI is not a full piano-roll editor, and does not play audio
 edit events, support drag-and-drop or expose compression profile settings.
 The ordinary editor remains unchanged for other formats. Interactive UI
 validation remains outstanding.
+
+Visible original rows show a replacement/deletion overlay without an extra block decode. Newly appended or moved-in records do not yet have a separate edited temporal index. The editor's command-line export testing path accepts a fresh `.ghx` output and saves a verified copy; `--editor-export` to JSON is not supported in this mode.
