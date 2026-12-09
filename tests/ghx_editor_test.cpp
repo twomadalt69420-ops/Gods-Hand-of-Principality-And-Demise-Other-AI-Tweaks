@@ -103,6 +103,8 @@ int main(int argc,char** argv){
         check(layout[1].index==2&&layout[1].left==0&&layout[1].right==0.2,"timeline crossing sustain");
         check(layout[2].index==0&&layout[3].index==1&&layout[2].left==layout[3].left,"timeline duplicate rows");
         check(ghxTimelineRows(visual,100,100).empty(),"invalid visual window");
+        check(ghxTimelineDelta(239,956,1000)==250&&ghxTimelineDelta(-239,956,1000)==-250,"signed drag delta");
+        check(ghxTimelineDelta(10000,956,1000)==1000&&ghxTimelineDelta(1,0,1000)==0,"bounded drag delta");
         GhxEditor inserted(src);
         auto ia=inserted.append(2,"[600,1,0]");
         auto ib=inserted.append(0,"[600,1,0]");

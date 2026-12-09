@@ -123,3 +123,10 @@ Timestamp shifts use exact decimal arithmetic (bounded 4096-digit span) and
 replace only the first numeric token; all other JSON bytes are unchanged.
 The section and raw lane remain unchanged. No sorting is performed; a shift
 can make an otherwise valid GHX archive incompatible with ordered gameplay.
+
+Drag a note head horizontally in the timeline to shift its timestamp. If
+the head is already selected, drag moves the whole current selection. The
+preview is visual only; release commits one exact integer-millisecond batch,
+Escape or focus loss cancels it. The drag is limited to one viewport width
+(1000 ms per gesture); use M for larger signed shifts. Ctrl+click can deselect
+all records. Single-record JSON edit/revert requires exactly one selection.

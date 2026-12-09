@@ -10,6 +10,13 @@
 namespace gh {
 // Display-only projection of an exact record. Never use these doubles to
 // rewrite a note: visual coordinates are deliberately approximate.
+// Mouse coordinates are only a UI input. Convert displacement to a signed
+// integer delta, not a rounded absolute timestamp.
+inline int64_t ghxTimelineDelta(double pixels,double width,int64_t windowMs) {
+    if(!std::isfinite(pixels)||!std::isfinite(width)||width<=0||windowMs<=0)return 0;
+    auto fraction=std::clamp(pixels/width,-1.0,1.0);
+    return static_cast<int64_t>(std::llround(fraction*double(std::min<int64_t>(windowMs,1000000000))));
+}
 struct GhxTimelineRow {
     size_t index=0;
     int64_t lane=0;
