@@ -18,10 +18,12 @@ struct WriterOptions {
     std::shared_ptr<const ModelBank> models; // revision 5/7, compact paged only
     std::size_t section_rows=0; // 1..4096: paged section metadata (revision 6/7)
     std::size_t directory_groups=0; // 0 or 16/64/256, compact paged revision 8
+    bool reuse_identical_blocks=true; // exact encoder window cache, no wire change
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
 // sectionNotes arrays); append() takes one explicit JSON array per note.
+struct WindowCacheStats {std::uint64_t hits=0,misses=0;};
 class Writer {
 public:
     explicit Writer(std::ostream&, WriterOptions={});
@@ -39,6 +41,8 @@ public:
     // takes a root skeleton with empty song.notes. Caller must verify output.
     void append_section(std::uint32_t section,std::string_view skeleton);
     std::uint64_t finish(std::string_view skeleton);
+    // Counts raw encoding windows, not physical blocks or individual notes.
+    WindowCacheStats window_cache_stats() const noexcept;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

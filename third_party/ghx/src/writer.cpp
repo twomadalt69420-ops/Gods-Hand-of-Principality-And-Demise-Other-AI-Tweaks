@@ -291,7 +291,12 @@ struct Writer::Impl {
     U position=0,total=0,rows=0;
     std::uint32_t previous=0;
     bool finished=false,failed=false;
-    std::deque<std::future<std::vector<Result>>> pending;
+    std::deque<std::shared_future<std::vector<Result>>> pending;
+    S cached_raw;
+    U cached_rows=0;
+    std::vector<Result> cached_results;
+    std::shared_future<std::vector<Result>> cached_future;
+    WindowCacheStats cache_stats;
     S offsets,index;
     std::unique_ptr<PageSpool> spool;
     std::unique_ptr<SectionSpool> section_spool;
@@ -312,7 +317,7 @@ struct Writer::Impl {
         out.write(v.data(),static_cast<std::streamsize>(v.size()));
         check(bool(out),"archive write failed");position+=v.size();
     }
-    void publish(Result result) {
+    void publish(const Result& result) {
         if(spool){
             spool->append(position,result.bounds);
             if(options.compact_blocks){
@@ -336,24 +341,38 @@ struct Writer::Impl {
         write(result.bytes);
     }
     void drain() {
-        auto result=pending.front().get();pending.pop_front();for(auto& r:result)publish(std::move(r));
+        auto task=std::move(pending.front());pending.pop_front();
+        for(const auto& r:task.get())publish(r);
     }
     void flush() {
         if(!rows) return;
         auto count=rows;rows=0;
         S data;data.swap(raw);
-        if(options.workers==1) {for(auto& r:segment(data,count,options))publish(std::move(r));}
-        else {
-            auto opts=options;
-            pending.push_back(std::async(std::launch::async,[data=std::move(data),count,opts]() mutable {
-                return segment(data,count,opts);
-            }));
-            if(pending.size()>=options.workers) drain();
+        const bool hit=options.reuse_identical_blocks&&count==cached_rows&&data==cached_raw;
+        if(hit)++cache_stats.hits;else ++cache_stats.misses;
+        if(!hit&&options.reuse_identical_blocks){cached_raw=data;cached_rows=count;}
+        if(options.workers==1){
+            if(options.reuse_identical_blocks){
+                if(!hit)cached_results=segment(data,count,options);
+                for(const auto& r:cached_results)publish(r);
+            }else for(const auto& r:segment(data,count,options))publish(r);
+        }else{
+            if(hit)pending.push_back(cached_future);
+            else{
+                auto opts=options;
+                auto task=std::async(std::launch::async,[data=std::move(data),count,opts]() mutable {
+                    return segment(data,count,opts);
+                }).share();
+                if(options.reuse_identical_blocks)cached_future=task;
+                pending.push_back(std::move(task));
+            }
+            if(pending.size()>=options.workers)drain();
         }
     }
 };
 Writer::Writer(std::ostream& out,WriterOptions options):impl_(std::make_unique<Impl>(out,options)){}
 Writer::~Writer()=default;
+WindowCacheStats Writer::window_cache_stats() const noexcept{return impl_->cache_stats;}
 void Writer::append(std::uint32_t section,V note) {
     auto& p=*impl_;
     check(!p.finished && !p.failed,"writer is closed");

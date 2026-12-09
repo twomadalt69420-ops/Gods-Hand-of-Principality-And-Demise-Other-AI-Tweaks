@@ -44,7 +44,7 @@ static void hashRecord(gh::Sha256& h,uint32_t section,std::string_view note){
 }
 int main(int argc,char** argv){
     try{
-        check(argc>=3,"usage: ghx-scale-generate NEW.ghx NOTE_COUNT [--grouped] [--profile fast|balanced|absolute] [--block-size BYTES]");
+        check(argc>=3,"usage: ghx-scale-generate NEW.ghx NOTE_COUNT [--grouped] [--profile fast|balanced|absolute] [--block-size BYTES] [--no-block-cache]");
         fs::path destination(argv[1]);auto n=count(argv[2]);
         bool grouped=false;
         ghx::WriterOptions options;options.max_notes=n;options.indexed=true;options.page_rows=32;
@@ -52,6 +52,7 @@ int main(int argc,char** argv){
         for(int i=3;i<argc;++i){
             std::string_view flag(argv[i]);
             if(flag=="--grouped"){grouped=true;continue;}
+            if(flag=="--no-block-cache"){options.reuse_identical_blocks=false;continue;}
             check(++i<argc,"missing scale option value");
             std::string_view value(argv[i]);
             if(flag=="--profile"){
@@ -77,6 +78,7 @@ int main(int argc,char** argv){
         }
         skeleton+="]}}";
         gh::Sha256 expected;
+        ghx::WindowCacheStats windowStats;
         {
             std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot open temporary archive");
             ghx::Writer writer(out,options);
@@ -99,6 +101,7 @@ int main(int argc,char** argv){
                 writer.append(section,note);hashRecord(expected,section,note);
             }
             check(writer.finish(skeleton)==n,"writer count mismatch");
+            windowStats=writer.window_cache_stats();
             out.close();check(bool(out),"archive close failed");
         }
         auto written=std::chrono::steady_clock::now();
@@ -136,6 +139,7 @@ int main(int argc,char** argv){
                  <<",\"revision\":"<<reader.revision()<<",\"base_revision\":"<<(grouped?6:3)
                  <<",\"directory_groups\":"<<options.directory_groups<<",\"sections\":"<<sectionCount
                  <<",\"section_pages_verified\":"<<seenPages<<",\"block_size\":"<<options.block_size
+                 <<",\"window_cache_hits\":"<<windowStats.hits<<",\"window_cache_misses\":"<<windowStats.misses
                  <<",\"ordered_sha256\":\""<<digest<<"\",\"write_seconds\":"<<std::chrono::duration<double>(written-started).count()
                  <<",\"verify_seconds\":"<<std::chrono::duration<double>(verified-written).count()<<"}\n";
         return 0;

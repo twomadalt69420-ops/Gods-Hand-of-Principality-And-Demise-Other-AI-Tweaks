@@ -59,11 +59,11 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--workers N]\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
-                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models]\n"
+                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache]\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--section-rows N] [--page-rows N] [--compact-blocks] [--directory-groups 0|16|64|256] [--train-models|--force-models]\n";return 2;
         }
         std::string command=argv[2];
@@ -71,7 +71,7 @@ int main(int argc,char** argv){
             ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.workers=2;
             bool train=false,force=false;
             for(int i=4;i<argc;++i){
-                std::string option=argv[i];if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
+                std::string option=argv[i];if(option=="--no-block-cache"){o.reuse_identical_blocks=false;continue;}if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")o.profile=ghx::CompressionProfile::fast;
@@ -101,6 +101,7 @@ int main(int argc,char** argv){
             for(int i=4;i<argc;++i){
                 std::string opt=argv[i];
                 if(opt=="--no-source-cache"){s.cache_source_metadata=false;continue;}
+                if(opt=="--no-block-cache"){o.reuse_identical_blocks=false;continue;}
                 if(opt=="--no-reuse"){s.reuse_compressed_blocks=false;continue;}
                 if(opt=="--compare-adaptive"){s.compare_segments=true;continue;}
                 if(opt=="--compare-headers"){s.compare_headers=true;continue;}
@@ -179,7 +180,7 @@ int main(int argc,char** argv){
             bool reuse=false,train=false,force=false;
             options.directory_groups=editor.sourceDirectoryGroups();
             for(int i=5;i<argc;++i){
-                std::string option=argv[i];if(option=="--reuse-blocks"){reuse=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";continue;}if(option=="--compact-blocks"){options.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
+                std::string option=argv[i];if(option=="--no-block-cache"){options.reuse_identical_blocks=false;continue;}if(option=="--reuse-blocks"){reuse=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";continue;}if(option=="--compact-blocks"){options.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")options.profile=ghx::CompressionProfile::fast;

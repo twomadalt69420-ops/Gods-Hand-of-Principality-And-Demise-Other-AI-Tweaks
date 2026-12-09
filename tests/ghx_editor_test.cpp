@@ -32,6 +32,42 @@ int main(int argc,char** argv){
         check(argc==2,"expected fixture directory");fs::path dir=argv[1],src=dir/"indexed.ghx",dest=dir/"edited.ghx";
         fs::remove(dest);std::string before,after;
         check(sha256File(src.string(),before),"source hash");
+        // Cache keys include every raw byte, including section ordinals.
+        // Equal compressed windows must still emit separate physical blocks.
+        for(bool indexed:{false,true})for(bool adaptive:{false,true})for(unsigned layout:{0u,1u,2u,3u,4u}){
+            std::string reference;
+            for(unsigned workers:{1u,4u})for(bool enabled:{false,true}){
+                ghx::WriterOptions o;o.profile=ghx::CompressionProfile::balanced;o.block_size=240;
+                o.indexed=indexed;o.workers=workers;o.adaptive_blocks=adaptive;o.reuse_identical_blocks=enabled;
+                if(layout){o.page_rows=2;o.compact_blocks=true;}
+                if(layout>=2)o.section_rows=1;
+                if(layout>=3)o.directory_groups=16;
+                if(layout==4){
+                    ghx::ModelBank bank{};for(auto& row:bank)row.fill(16);
+                    o.models=std::make_shared<const ghx::ModelBank>(bank);
+                }
+                std::ostringstream stream(std::ios::binary|std::ios::out);
+                ghx::Writer writer(stream,o);
+                const std::string sec="{\"sectionNotes\":[]}";
+                if(o.section_rows){writer.append_section(0,sec);writer.append_section(1,sec);}
+                for(unsigned i=0;i<112;++i)writer.append(i<64?0:1,i<80?"[0,1,0]":"[0,2,0]");
+                check(writer.finish(o.section_rows?"{\"song\":{\"notes\":[]}}":"{\"song\":{\"notes\":[{\"sectionNotes\":[]},{\"sectionNotes\":[]}]}}")==112,
+                      "window cache count");
+                const auto stats=writer.window_cache_stats();
+                check(stats.hits==(enabled?4:0)&&stats.misses==(enabled?3:7),"exact window cache statistics");
+                const auto bytes=stream.str();
+                if(reference.empty())reference=bytes;
+                check(bytes==reference,"window cache changed archive bytes or worker order");
+                auto path=dir/"window-cache.ghx";
+                {std::ofstream out(path,std::ios::binary);out.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));}
+                ghx::Reader rd(path);uint64_t seen=0;
+                check(rd.visit_all([&](const ghx::NoteRecord& r){
+                    check(r.section==(seen<64?0:1)&&r.json==(seen<80?"[0,1,0]":"[0,2,0]"),"window cache changed record");
+                    ++seen;
+                })==112&&seen==112,"window cache independent decode");
+                if(indexed){ghx::TemporalReader temporal(path);check(temporal.fully_verified()&&temporal.query("-1","1")==112,"window cache indexed count");}
+            }
+        }
         // Cache materialization uses the original verified byte buffer,
         // not reconstructed record strings. Compare every supported layout.
         for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev4.ghx","rev5-entropy.ghx"}){
