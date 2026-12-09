@@ -160,3 +160,13 @@ normal Freeplay, paging, Psych callbacks, and exact judgement path; it does
 not test synchronization against a real audio device. The separate ordinary
 Freeplay mixer smoke test remains unchanged. This option is restricted to
 non-rendering bot autoplay; it is not an ordinary gameplay setting.
+
+The gameplay page fingerprint index now spills to a session-local anonymous
+file instead of rejecting an archive solely because its page index exceeds
+RAM. Its separate GhxPageOptions::gameplayIndexBytes budget defaults to 32
+MiB (zero forces disk); temporal index/cache budgets remain independent.
+Seek and crossing-sustain search binary-search the same fixed-width entries,
+and each gameplay page still checks its SHA-256 fingerprint and ordinal.
+Temporary disk exhaustion or I/O errors fail admission/read rather than
+silently dropping integrity checks. The index is not persistent and does
+not allow skipping the initial full validation on reopening.

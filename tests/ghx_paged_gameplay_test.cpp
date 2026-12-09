@@ -1,4 +1,5 @@
 #include "ghx_paged_session.hpp"
+#include "ghx_page_index.hpp"
 #include "ghx_view.hpp"
 #include "ghx_script_window.hpp"
 #include "ghx_psych_policy.hpp"
@@ -87,6 +88,23 @@ int main(int argc,char** argv) {
          e.name="Set Property";c.events.push_back(e);refused=false;
          try{ghxMinScrollMultiplier(c);}catch(const std::runtime_error&){refused=true;}
          check(refused,"arbitrary event not rejected");}
+        // A nonzero in-memory prefix must survive migration to the spool.
+        {GhxPageIndex<uint64_t> index(2*sizeof(uint64_t));
+         index.append(10);index.append(20);check(!index.diskBacked(),"premature spill");
+         index.append(30);index.seal();check(index.diskBacked()&&index.size()==3,"spill index size");
+         check(index.at(0)==10&&index.at(1)==20&&index.at(2)==30,"spill prefix lost");
+         check(index.partition([](auto x){return x<20;})==1,"spill lower bound");}
+        // Force a disk-backed gameplay index, independently of temporal budget.
+        {GhxPageOptions opt;opt.gameplayIndexBytes=0;
+         GhxGameplaySource s(path("rev3.ghx"),"Normal",true,opt,1);
+         check(s.diskBackedIndex()&&s.indexPages()==5,"disk index not exercised");
+         auto& first=s.next();check(first.size()==1&&first[0].id==0,"disk index first record");
+         check(s.seek(100)==0&&s.currentPage()[0].id==0,"disk index duplicate seek");
+         check(s.restorePage(1)[0].id==1,"disk index duplicate restore");
+         auto crossing=s.crossingAt(201);check(crossing.size()==1&&crossing[0].id==2,"disk index crossing");
+         check(s.currentPage()[0].id==1,"disk index crossing disturbed cursor");
+         s.restart();check(s.next()[0].id==0,"disk index restart");
+         check(s.seek(9999)==1&&s.currentPage()[0].id==4,"disk index seek beyond end");}
         // Seek to a duplicated head (inclusive), then after the final head.
         {SessionConfig cfg;cfg.botplay=true;cfg.practice=true;GhxPagingConfig p;p.maxPageNotes=1;p.lookAheadMs=0;
          GhxPagedSession s(path("indexed.ghx"),cfg,p);

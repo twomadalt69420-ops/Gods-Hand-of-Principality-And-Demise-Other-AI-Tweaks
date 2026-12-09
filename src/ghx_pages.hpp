@@ -13,6 +13,8 @@ struct GhxPageOptions {
     size_t cacheBytes=32u<<20;
     size_t indexBytes=64u<<20;
     unsigned workers=2;
+    // Separate memory budget for gameplay page fingerprints. Zero forces disk.
+    size_t gameplayIndexBytes=32u<<20;
 };
 struct GhxPageRecord {
     size_t block=0;

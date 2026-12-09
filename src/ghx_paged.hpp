@@ -29,6 +29,8 @@ public:
     // Read-only crossing sustains (head < target < end). Does not move the gameplay cursor.
     std::vector<GhxPageNote> crossingAt(double target,size_t maxRecords=65536);
     size_t cachedNotes() const;
+    bool diskBackedIndex() const;
+    size_t indexPages() const;
     GhxPageStats stats() const;
 private:
     struct Impl;
