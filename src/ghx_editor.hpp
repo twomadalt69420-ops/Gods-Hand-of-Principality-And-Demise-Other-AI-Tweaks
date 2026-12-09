@@ -87,6 +87,7 @@ public:
     // Optional reuse preserves compressed bytes of unmodified source blocks,
     // rather than applying the requested compression profile to those blocks.
     GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={},bool reuseUnchanged=false);
+    GhxEditReport exportJson(const std::filesystem::path&);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

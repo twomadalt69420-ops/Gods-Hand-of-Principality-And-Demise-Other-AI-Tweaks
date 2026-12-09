@@ -103,6 +103,18 @@ std::vector<Span> arraySpans(std::string_view s){
         require(s[p++]==',',"invalid array separator");
     }
 }
+// Remove whitespace only outside JSON strings for independent metadata
+// comparison against the streaming scanner's compact skeleton.
+std::string compactJson(std::string_view s){
+    std::string out;out.reserve(s.size());
+    bool quoted=false,escaped=false;
+    for(char ch:s){
+        if(quoted){out+=ch;if(escaped)escaped=false;else if(ch=='\\')escaped=true;else if(ch=='"')quoted=false;}
+        else if(ch=='"'){out+=ch;quoted=true;}
+        else if(ch!=' '&&ch!='\t'&&ch!='\r'&&ch!='\n')out+=ch;
+    }
+    return out;
+}
 struct Temp {
     fs::path dir;
     explicit Temp(const fs::path& parent) {
@@ -626,4 +638,77 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     fs::create_hard_link(candidate,dest); // atomic no-overwrite publication, same filesystem
     return report;
 }
+GhxEditReport GhxEditor::exportJson(const fs::path& dest){
+    auto& p=*impl_;
+    require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
+    require(fileHash(p.path)==p.sourceHash,"source changed before JSON export");
+    const auto& chart=p.currentChart();
+    auto field=songMember(chart,"notes");require(bool(field.value),"missing section skeleton");
+    auto sectionArray=std::string_view(chart).substr(field.value->start,field.value->end-field.value->start);
+    // Section count is bounded by the admitted skeleton; no note arrays are loaded.
+    std::vector<std::pair<uint32_t,size_t>> slots;
+    size_t pos=0;ws(sectionArray,pos);require(pos<sectionArray.size()&&sectionArray[pos++]=='[',"invalid sections");
+    uint64_t section=0;
+    for(;;){
+        ws(sectionArray,pos);require(pos<sectionArray.size(),"truncated sections");
+        if(sectionArray[pos]==']')break;
+        require(section<=UINT32_MAX,"section index overflow");
+        auto info=member(sectionArray,pos,"sectionNotes");
+        if(info.value){
+            size_t open=info.value->start;ws(sectionArray,open);
+            require(sectionArray[open]=='[',"invalid note slot");
+            slots.emplace_back(uint32_t(section),field.value->start+open+1);
+        }
+        ++section;pos=valueEnd(sectionArray,pos);ws(sectionArray,pos);
+        require(pos<sectionArray.size(),"truncated sections");
+        if(sectionArray[pos]==']')break;
+        require(sectionArray[pos++]==',',"invalid section separator");
+    }
+    Temp temp(dest.has_parent_path()?dest.parent_path():fs::path("."));
+    auto candidate=temp.dir/"chart.json";GhxEditReport report;report.original=count();
+    Sha256 intended;
+    {
+        std::ofstream out(candidate,std::ios::binary);require(bool(out),"cannot create JSON candidate");
+        size_t slot=0,cursor=0;bool comma=false,opened=false;
+        auto write=[&](std::string_view s){out.write(s.data(),std::streamsize(s.size()));require(bool(out),"JSON write failed");};
+        auto emit=[&](uint32_t sec,std::string_view note){
+            while(slot<slots.size()&&slots[slot].first<sec){++slot;opened=false;}
+            require(slot<slots.size()&&slots[slot].first==sec,"invalid JSON output section");
+            if(!opened){
+                auto at=slots[slot].second;require(at>=cursor,"section order changed");
+                write(std::string_view(chart).substr(cursor,at-cursor));cursor=at;comma=false;opened=true;
+            }
+            if(comma)write(",");write(note);comma=true;recordHash(intended,{sec,note});++report.written;
+        };
+        std::vector<std::pair<uint64_t,const Impl::Addition*>> ordered;
+        for(const auto& [id,note]:p.additions)ordered.emplace_back(id,&note);
+        std::sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){
+            return a.second->section<b.second->section||(a.second->section==b.second->section&&a.first<b.first);
+        });
+        auto add=ordered.begin();
+        auto flush=[&](uint32_t before){
+            while(add!=ordered.end()&&add->second->section<before){emit(add->second->section,add->second->json);++report.added;++add;}
+        };
+        uint64_t total=0;size_t applied=0;
+        for(size_t block=0;block<p.reader.blocks();++block){
+            uint64_t row=0;
+            p.reader.visit_block(block,[&](const ghx::NoteRecord& n){
+                ++total;flush(n.section);
+                auto i=p.changes.find({block,row++});
+                if(i==p.changes.end())emit(n.section,n.json);
+                else{++applied;if(i->second){emit(n.section,*i->second);++report.replaced;}else ++report.removed;}
+            },p.opts.reader.maxNotes);
+        }
+        while(add!=ordered.end()){emit(add->second->section,add->second->json);++report.added;++add;}
+        require(total==report.original&&applied==p.changes.size(),"source records changed");
+        write(std::string_view(chart).substr(cursor));out.close();require(bool(out),"JSON close failed");
+    }
+    require(report.written==report.original-report.removed+report.added,"JSON count mismatch");
+    Sha256 actual;auto verified=ghx::scan_json(candidate,[&](const ghx::NoteRecord& n){recordHash(actual,n);},p.opts.reader.maxNotes);
+    require(verified.notes==report.written&&actual.finish()==intended.finish(),"JSON record verification failed");
+    require(verified.skeleton==compactJson(chart),"JSON metadata verification failed");
+    require(fileHash(p.path)==p.sourceHash,"source changed during JSON export");
+    fs::create_hard_link(candidate,dest);return report;
+}
+
 }

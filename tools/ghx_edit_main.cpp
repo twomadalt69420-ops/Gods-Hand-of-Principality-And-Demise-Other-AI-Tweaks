@@ -24,10 +24,15 @@ int main(int argc,char** argv){
         if(argc<3){
             std::cerr<<"usage: ghx-edit SOURCE list BEGIN END\n"
                      <<"       ghx-edit SOURCE events\n"
+                     <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
+                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks]\n";return 2;
         }
-        GhxEditor editor(argv[1]);
         std::string command=argv[2];
+        if(command=="import-json"&&argc==4){ghx::WriterOptions o;o.indexed=true;o.max_notes=1000000000ULL;o.workers=2;
+            std::cout<<ghx::pack_json(argv[1],argv[3],o)<<" records imported\n";return 0;}
+        GhxEditor editor(argv[1]);
+        if(command=="export-json"&&argc==4){std::cout<<editor.exportJson(argv[3]).written<<" records exported\n";return 0;}
         if(command=="list"&&argc==5){
             editor.reset(argv[3],argv[4]);
             for(;;){auto page=editor.next();for(auto& r:page.records)
@@ -79,7 +84,7 @@ int main(int argc,char** argv){
                     options.block_size=size_t(n);
                 }else throw std::runtime_error("unknown option: "+option);
             }
-            auto r=editor.save(argv[4],options,reuse);
+            auto r=std::filesystem::path(argv[4]).extension()==".json"?editor.exportJson(argv[4]):editor.save(argv[4],options,reuse);
             std::cout<<"{\"original\":"<<r.original<<",\"removed\":"<<r.removed<<",\"added\":"<<r.added
                      <<",\"replaced\":"<<r.replaced<<",\"written\":"<<r.written
                      <<",\"reused_blocks\":"<<r.reusedBlocks<<",\"reused_records\":"<<r.reusedRecords<<"}\n";

@@ -184,3 +184,14 @@ The GUI limits each text entry to roughly 1 MiB; use the core/CLI for larger
 values within the metadata budget. Undo/redo is shared with note edits; the
 preview offset is refreshed after metadata changes. Escape/G returns from the
 event panel to the note view. External event files are not changed.
+
+Streaming conversion: `ghx-edit SOURCE.json import-json NEW.ghx` creates an
+indexed GHX with verified ordered note digest. `ghx-edit SOURCE.ghx
+export-json NEW.json` reconstructs the Psych chart in section order.
+`apply` with a .json destination exports the edited chart directly, without
+an intermediate compressed archive. Every note array is copied individually
+with exact numeric tokens and internal whitespace; metadata token spelling
+and order survive, although insignificant metadata whitespace may change
+on import. Output is verified with a second streaming scan and published
+only via a no-overwrite hard link. The existing note, index, block and
+manifest budgets still apply; supported input is Psych song.notes format.

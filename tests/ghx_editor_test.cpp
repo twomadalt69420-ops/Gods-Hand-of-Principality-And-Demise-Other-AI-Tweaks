@@ -222,6 +222,20 @@ int main(int argc,char** argv){
         meta.clear();check(!meta.songField("customPrecision")&&!meta.songField("events")&&meta.edits()==0&&meta.editBytes()==0,"metadata clear");
         GhxEditOptions metaLimit;metaLimit.historyBytes=1;GhxEditor boundedMeta(src,metaLimit);
         rejects([&]{boundedMeta.setSongField("offset","5");});check(!boundedMeta.songField("offset"),"metadata history budget");
+        GhxEditor conversion(src);
+        conversion.erase(x);conversion.append(1,"[ 300.000000000000000001 ,2,0,\"X\",{\"keep\":1e-40}]");
+        conversion.setSongField("precision","1.000000000000000000001");
+        auto jsonOut=dir/"edit-roundtrip.json",ghxOut=dir/"edit-roundtrip.ghx";fs::remove(jsonOut);fs::remove(ghxOut);
+        auto jr=conversion.exportJson(jsonOut);check(jr.written==5&&jr.removed==1&&jr.added==1,"JSON edit export count");
+        ghx::WriterOptions imported;imported.indexed=true;imported.max_notes=100;
+        check(ghx::pack_json(jsonOut,ghxOut,imported)==5,"streaming JSON import count");
+        GhxEditor roundtrip(ghxOut);check(roundtrip.songField("precision")==conversion.songField("precision"),"JSON metadata precision");
+        roundtrip.reset("299","301");auto jp=roundtrip.next();
+        check(jp.records.size()==1&&jp.records[0].json=="[ 300.000000000000000001 ,2,0,\"X\",{\"keep\":1e-40}]","JSON exact record round trip");
+        rejects([&]{conversion.exportJson(jsonOut);});rejects([&]{ghx::pack_json(jsonOut,ghxOut,imported);});
+        auto malformed=dir/"invalid-import.json",badOut=dir/"invalid-import.ghx";fs::remove(badOut);
+        {std::ofstream bad(malformed);bad<<"{\"song\":{\"notes\":[{\"sectionNotes\":[[1,0,0],[2,0]]}]}}";}
+        rejects([&]{ghx::pack_json(malformed,badOut,imported);});check(!fs::exists(badOut),"invalid import not published");
         ghx::WriterOptions w;w.block_size=64;w.workers=2;w.profile=ghx::CompressionProfile::absolute;
         auto r=e.save(dest,w);check(r.original==5&&r.removed==1&&r.replaced==1&&r.added==3&&r.written==7,"save report");
         ghx::Reader reader(dest);std::vector<std::pair<uint32_t,std::string>> notes;

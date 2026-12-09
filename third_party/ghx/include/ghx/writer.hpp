@@ -32,6 +32,11 @@ private:
 };
 // Convert a Psych JSON source incrementally to a new GHX path. Destination
 // must not exist. Validates the completed temporary file before publication.
+struct JsonScanResult {std::uint64_t notes;std::string skeleton;};
+// Stream validated exact note arrays; skeleton retains numeric/string tokens
+// and object order, but removes insignificant metadata whitespace.
+JsonScanResult scan_json(const std::filesystem::path&,const NoteVisitor&,
+                         std::uint64_t budget=default_note_budget);
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
 struct OptimizationResult {
     std::uint64_t notes;
