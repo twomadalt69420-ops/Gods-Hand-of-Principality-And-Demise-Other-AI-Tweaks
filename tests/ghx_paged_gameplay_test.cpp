@@ -83,6 +83,7 @@ int main(int argc,char** argv) {
         auto dir=std::filesystem::path(argv[1]);auto path=[&](const char* n){return(dir/n).string();};
         run(path("plain.ghx"),false);run(path("indexed.ghx"),false);run(path("empty.ghx"),false);
         run(path("rev3.ghx"),false);run(path("rev3-unindexed.ghx"),false);
+        run(path("rev8-base4-g16.ghx"),false);run(path("rev8-base5-g64.ghx"),false);
         run(path("gameplay.ghx"),false,true);run(path("indexed.ghx"),true);
         for(const char* name:{"dense.ghx","corrupt.ghx","wrong-index.ghx","unsupported.ghx"}) {
             bool refused=false;try{GhxPagedSession bad(path(name));}catch(const std::runtime_error&){refused=true;}

@@ -89,7 +89,7 @@ def trained_zero_stream(size):
         state=(state//frequency<<12)+state%frequency
     return struct.pack("<I",state)+bytes(reversed(stream))
 
-def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revision=3, trained=False, bad_bank=False, entropy=False, wrong_bank=False, corrupt_section=False):
+def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revision=3, trained=False, bad_bank=False, entropy=False, wrong_bank=False, corrupt_section=False, group_width=0, corrupt_group=False):
     # Independent rev3 directory construction from a flat rev2 fixture.
     data=source.read_bytes()
     tag,offset,length,_=struct.unpack("<4sQQ32s",data[-52:])
@@ -97,7 +97,7 @@ def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revi
     if tag==b"GHXZ":meta=zlib.decompress(meta[4:])
     root=json.loads(meta)
     out=bytearray(data[:8])
-    struct.pack_into("<I",out,4,revision)
+    struct.pack_into("<I",out,4,8 if group_width else revision)
     new_offsets=[]
     for i, start in enumerate(root["blocks"]):
         end=root["blocks"][i+1] if i+1<len(root["blocks"]) else offset
@@ -141,10 +141,35 @@ def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revi
         entries.append(struct.pack("<QQII32s",len(out),block_offsets[0],len(packed),len(payload),hashlib.sha256(packed).digest()))
         out+=packed
     directory=len(out)
-    directory_bytes=b"".join(entries);out+=directory_bytes
+    directory_bytes=b"".join(entries)
+    if group_width:
+        assert revision in (4,5,6,7) and group_width in (16,64,256)
+        groups=[]
+        for i in range(0,len(entries),group_width):
+            data=bytearray()
+            last=0
+            for j,e in enumerate(entries[i:i+group_width]):
+                pos,first,stored,raw,digest=struct.unpack("<QQII32s",e)
+                if j==0:data+=var(pos)
+                data+=var(first-last)+var(stored)+var(raw-stored)+digest
+                last=first
+            packed=zlib.compress(data)
+            if len(packed)>=len(data):packed=bytes(data)
+            groups.append((packed,len(data)))
+        table=bytearray();relative=len(groups)*48
+        for packed,raw in groups:
+            table+=struct.pack("<QII32s",relative,len(packed),raw,hashlib.sha256(packed).digest())
+            relative+=len(packed)
+        directory_bytes=bytes(table)
+        out+=table
+        for i,(packed,raw) in enumerate(groups):
+            if corrupt_group and i==len(groups)-1:packed=bytes([packed[0]^1])+packed[1:]
+            out+=packed
+    else:out+=directory_bytes
     manifest={"chart":root["chart"],"notes":root["notes"],"blocks":len(root["blocks"]),
               "page_rows":rows,"block_end":offset,"directory":directory,
               "directory_sha256":hashlib.sha256(directory_bytes).hexdigest(),"indexed":indexed}
+    if group_width:manifest.update(base_revision=revision,directory_groups=group_width)
     if revision in (5,7):
         model=[3841]+[1]*255 if entropy and not wrong_bank else [1 if bad_bank else 16]*256
         manifest["models"]=[model[:] for _ in range(5)]
@@ -170,7 +195,7 @@ def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revi
     raw=json.dumps(manifest,separators=(",",":")).encode()
     envelope=b"\0"+struct.pack("<Q",len(raw))+raw
     pos=len(out);out+=envelope
-    out+=struct.pack("<4sQQ32s",f"GHP{revision}".encode(),pos,len(envelope),hashlib.sha256(envelope).digest())
+    out+=struct.pack("<4sQQ32s",f"GHP{8 if group_width else revision}".encode(),pos,len(envelope),hashlib.sha256(envelope).digest())
     dest.write_bytes(out)
 
 def main():
@@ -183,6 +208,13 @@ def main():
     archive(root/"rev3-source.ghx",notes,True,True,chunk=1)
     paged_archive(root/"rev3-source.ghx",root/"rev3.ghx")
     paged_archive(root/"rev3-source.ghx",root/"rev4.ghx",revision=4)
+    for base in (4,5,6,7):
+        for width in (16,64,256):
+            paged_archive(root/"rev3-source.ghx",root/f"rev8-base{base}-g{width}.ghx",revision=base,group_width=width,rows=1)
+    paged_archive(root/"rev3-source.ghx",root/"rev8-corrupt-group.ghx",revision=4,group_width=16,corrupt_group=True)
+    archive(root/"rev8-many-source.ghx",[(0,[i,0,0]) for i in range(70)],True,True,chunk=1)
+    paged_archive(root/"rev8-many-source.ghx",root/"rev8-many.ghx",revision=4,rows=1,group_width=16)
+    paged_archive(root/"rev8-many-source.ghx",root/"rev8-many-corrupt.ghx",revision=4,rows=1,group_width=16,corrupt_group=True)
     mapping=[(0,[100,0,50,"Hurt Note"]),(0,[100,4,0]),(0,[150,6,0,"Alt Animation"]),
              (1,[200,0,0]),(1,[250,4,300,"Mine"]),(1,[300,7,0,True]),
              (2,[350,1,100,"GF Sing"]),(2,[400,9,0,None])]

@@ -191,12 +191,12 @@ struct GhxEditor::Impl {
         json::Document doc;require(doc.parse(chart),"unsupported chart metadata");
         auto song=doc.get(doc.root(),"song");require(song&&song->type==json::Type::Object,"missing song");
         auto notes=doc.get(*song,"notes");require(notes&&notes->type==json::Type::Array,"missing sections");
-        if(reader.revision()>=6)require(doc.size(*notes)==0&&reader.sections()==pages.sections(),"section-paged metadata mismatch");
+        if(reader.base_revision()>=6)require(doc.size(*notes)==0&&reader.sections()==pages.sections(),"section-paged metadata mismatch");
         else for(size_t i=0;i<doc.size(*notes);++i){
             auto n=doc.get(doc.at(*notes,i),"sectionNotes");sections.push_back(n&&n->type==json::Type::Array);
         }
     }
-    bool sectionHasNotes(uint32_t section){return reader.revision()>=6?uint64_t(section)<reader.sections()&&reader.section_has_notes(section):section<sections.size()&&sections[section];}
+    bool sectionHasNotes(uint32_t section){return reader.base_revision()>=6?uint64_t(section)<reader.sections()&&reader.section_has_notes(section):section<sections.size()&&sections[section];}
     size_t countEdits()const{return changes.size()+additions.size()+size_t(editedChart.has_value());}
     static size_t charge(const std::optional<std::string>& v){return 128+(v?v->size():0);}
     void change(GhxEditAddress a,std::optional<std::string> v) {
@@ -574,7 +574,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     GhxEditReport report;report.original=count();
     options.max_notes=std::min(options.max_notes,p.opts.reader.maxNotes);
     options.indexed=true;
-    const bool sourcePaged=p.reader.revision()>=6;
+    const bool sourcePaged=p.reader.base_revision()>=6;
     if(sourcePaged&&!options.section_rows)options.section_rows=p.reader.section_page_rows();
     const bool sectionPaged=options.section_rows!=0;
     std::string outputChart=p.currentChart();
@@ -805,7 +805,7 @@ GhxEditReport GhxEditor::exportPagedJson(const fs::path& dest){
 }
 GhxEditReport GhxEditor::exportJson(const fs::path& dest){
     auto& p=*impl_;
-    if(p.reader.revision()>=6)return exportPagedJson(dest);
+    if(p.reader.base_revision()>=6)return exportPagedJson(dest);
     require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
     require(fileHash(p.path)==p.sourceHash,"source changed before JSON export");
     const auto& chart=p.currentChart();

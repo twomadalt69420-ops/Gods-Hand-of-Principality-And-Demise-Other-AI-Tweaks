@@ -54,7 +54,7 @@ ChartPeek peekGhxChart(const std::string& path) {
 bool loadGhxChart(const std::string& path,const std::string& difficulty,Chart& out,std::string& err,bool extraKeys) {
     try {
         ghx::Reader reader(utf8path(path));
-        require(reader.revision()<6,"section-paged GHX resident import not yet supported");
+        require(reader.base_revision()<6,"section-paged GHX resident import not yet supported");
         // Current gameplay is resident. A strict budget prevents enormous allocations.
         constexpr uint64_t budget=10000000;
         require(reader.declared_notes()<=budget,"GHX exceeds experimental resident gameplay limit (10 million notes)");

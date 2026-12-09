@@ -38,7 +38,7 @@ int main(int argc,char** argv){
         check(identities.size()==5,"incomplete scan");
         check(source.stats().cachedBytes<=opts.cacheBytes,"cache budget");
         source.clearCache();check(source.stats().cachedBytes==0,"cache clear");
-        for(const auto* name:{"corrupt.ghx","wrong-index.ghx"}) {
+        for(const auto* name:{"corrupt.ghx","wrong-index.ghx","rev8-corrupt-group.ghx","rev8-many-corrupt.ghx"}) {
             bool refused=false;
             try{GhxPageSource bad((dir/name).string(),opts);}catch(const std::runtime_error&){refused=true;}
             check(refused,"corrupt archive/index admitted");
@@ -78,6 +78,19 @@ int main(int argc,char** argv){
             empty.reset("0","1");
             check(empty.notes()==0 && empty.next().done,"empty archive");
         }
+        // All four base layouts and all allowed grouping widths.
+        for(unsigned base:{4u,5u,6u,7u})for(unsigned width:{16u,64u,256u}){
+            auto name="rev8-base"+std::to_string(base)+"-g"+std::to_string(width)+".ghx";
+            GhxPageSource grouped((dir/name).string(),opts);
+            check(grouped.revision()==8&&grouped.notes()==5,"grouped header/count");
+            grouped.reset("100","101");auto a=grouped.next(1),b=grouped.next(1);
+            check(a.records.size()==1&&b.records.size()==1&&a.records[0].row!=b.records[0].row&&a.records[0].json==b.records[0].json,
+                  "grouped duplicate physical identity");
+        }
+        {GhxPageSource grouped((dir/"rev8-many.ghx").string(),opts);
+         grouped.reset("15","66");uint64_t count=0;
+         for(;;){auto page=grouped.next(3);count+=page.records.size();if(page.done)break;}
+         check(count==51,"multi-group range query");}
         // Interleave lazy section metadata reads with a suspended note
         // query. Neither metadata cache eviction nor a rejected section
         // lookup may advance the note continuation.

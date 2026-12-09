@@ -52,7 +52,10 @@ public:
     explicit Reader(const std::filesystem::path& path);
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
-    unsigned revision() const noexcept { return revision_; }
+    unsigned revision() const noexcept { return wire_revision_; }
+    unsigned base_revision() const noexcept { return revision_; }
+    std::size_t directory_group_width() const noexcept { return group_width_; }
+    std::string directory_entry(std::size_t page);
     const std::vector<std::array<std::string,3>>& temporal_index() const noexcept { return temporal_; }
     std::uint64_t declared_notes() const noexcept { return total_; }
     std::size_t blocks() const noexcept { return revision_>=3?paged_blocks_:offsets_.size(); }
@@ -85,7 +88,7 @@ public:
 private:
     std::uint64_t read_block(std::size_t,const NoteVisitor&,std::uint64_t,VerifiedBlock*,std::string* raw_result=nullptr);
     std::ifstream file_;
-    unsigned revision_ = 1;
+    unsigned revision_ = 1,wire_revision_=1;
     std::vector<std::array<std::string,3>> temporal_;
     std::uint64_t manifest_offset_ = 0, total_ = 0;
     std::string manifest_;
@@ -94,7 +97,10 @@ private:
     struct PageRow { std::uint64_t offset; std::array<std::string,3> bounds; };
     std::vector<PageRow> page_cache_;
     std::size_t paged_blocks_=0,page_rows_=0,page_count_=0,cached_page_=static_cast<std::size_t>(-1);
-    std::uint64_t directory_=0;
+    std::uint64_t directory_=0,directory_end_=0;
+    std::size_t group_width_=0,group_count_=0,cached_group_=static_cast<std::size_t>(-1);
+    std::vector<std::string> group_cache_;
+    void load_group(std::size_t group);
     bool paged_indexed_=false;
     ModelBank models_{};
     std::uint64_t section_count_=0,section_pages_=0,section_start_=0,section_directory_=0;
