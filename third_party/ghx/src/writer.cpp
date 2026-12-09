@@ -368,17 +368,21 @@ void Writer::append(std::uint32_t section,V note) {
         ++p.rows;++p.total;p.previous=section;
     } catch(...) {p.failed=true;throw;}
 }
-void Writer::append_verified_block(const VerifiedBlock& block) {
+void Writer::append_verified_block(const VerifiedBlock& block,bool preserve_model_payload) {
     auto& p=*impl_;
     check(!p.finished&&!p.failed,"writer is closed");
     try{
-        check(block.count_>0&&!block.raw_.empty()&&!block.encoded_.empty(),"invalid verified block");
+        check(block.count_>0&&!block.raw_.empty()&&block.encoded_.size()>=53,"invalid verified block");
+        if(preserve_model_payload){
+            check(p.options.models&&block.source_models_&&*p.options.models==*block.source_models_,
+                  "verified source model bank differs from destination");
+        }else check(block.reusable(),"trained block requires exact model reuse or re-encoding");
         check(block.count_<=p.options.max_notes-p.total,"note budget exceeded");
         check(!p.total||block.first_>=p.previous,"section order mismatch");
         p.flush();while(!p.pending.empty())p.drain();
         Result result;
         result.bytes=block.encoded_;
-        if(p.options.models){auto trained=encode_trained(block.raw_,*p.options.models);
+        if(p.options.models&&!preserve_model_payload){auto trained=encode_trained(block.raw_,*p.options.models);
             if(!trained.empty()&&trained.size()<result.bytes.size()-52){
                 result.bytes.resize(52);result.bytes[4]=char(27);
                 S size;le(size,trained.size());result.bytes.replace(16,4,size);result.bytes+=trained;

@@ -224,9 +224,19 @@ U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,
 }
 static U pack_json_impl(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,
             std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,
-            const std::filesystem::path* reuse) {
+            const std::filesystem::path* reuse,bool preserve_trained=false) {
     check(!force_models||train_models,"force models requires training");
     check(!train_models||(options.compact_blocks&&options.page_rows&&!options.models),"training requires compact paged baseline");
+    check(!preserve_trained||(reuse&&!train_models&&!options.models&&options.compact_blocks&&options.page_rows),
+          "invalid trained baseline reuse");
+    std::unique_ptr<Reader> baseline;
+    if(reuse){
+        baseline=std::make_unique<Reader>(*reuse);
+        const auto base=baseline->base_revision();
+        check((base==5||base==7)==preserve_trained&&baseline->indexed()==options.indexed&&
+              baseline->declared_notes()<=options.max_notes,"incompatible compression baseline");
+        if(preserve_trained)options.models=std::make_shared<const ModelBank>(baseline->model_bank());
+    }
     check(!std::filesystem::exists(destination),"destination already exists");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
     U total,sectionCount=0;RecordDigest source_records,source_sections;S expectedSkeleton;
@@ -235,19 +245,15 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
         Writer writer(out,options);
         std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
         // Layout-only candidates retain the exact block segmentation and
-        // encoded payloads of a verified untrained baseline. The source is
+        // encoded payloads of a verified baseline. The source is
         // still parsed independently for the note digest and section metadata.
         U reused_count=0;
-        if(reuse){
-            Reader baseline(*reuse);
-            check(baseline.base_revision()!=5&&baseline.base_revision()!=7&&baseline.indexed()==options.indexed&&
-                  baseline.declared_notes()<=options.max_notes,"incompatible compression baseline");
-            for(std::size_t b=0;b<baseline.blocks();++b){
-                auto block=baseline.read_verified_block(b,options.max_notes-reused_count);
-                check(block.reusable(),"non-reusable optimizer block");
-                writer.append_verified_block(block);reused_count+=block.notes();
+        if(baseline){
+            for(std::size_t b=0;b<baseline->blocks();++b){
+                auto block=baseline->read_verified_block(b,options.max_notes-reused_count);
+                writer.append_verified_block(block,preserve_trained);reused_count+=block.notes();
             }
-            check(reused_count==baseline.declared_notes(),"reused baseline count mismatch");
+            check(reused_count==baseline->declared_notes(),"reused baseline count mismatch");
         }
         const NoteVisitor notes=[&](const NoteRecord& n){
             if(!reuse)writer.append(n.section,n.json);
@@ -379,7 +385,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     const auto fingerprint=source_digest(source);
     Temp temp(destination);auto candidate=temp.dir/"candidate.ghx",grouped=temp.dir/"grouped.ghx",winner=temp.dir/"winner.ghx";
     OptimizationResult best{};bool first=true;U tested=0,compression_passes=0,reused_layouts=0;
-    auto baseline=temp.dir/"compression-baseline.ghx";
+    auto baseline=temp.dir/"compression-baseline.ghx",trained_baseline=temp.dir/"trained-baseline.ghx";
+    U training_passes=0,reused_trained_layouts=0;
     auto key=[](const OptimizationResult& r){return std::make_tuple(r.bytes,r.block_size,r.page_rows,r.section_rows,
         r.directory_groups,r.profile,r.adaptive,r.compressed_manifest,r.revision,r.base_revision);};
     auto consider=[&](const fs::path& path,U count,const WriterOptions& o,std::size_t group,unsigned base){
@@ -405,7 +412,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     for(auto b:blocks)for(auto profile:profiles)for(bool adaptive:strategies){
         // Compression/segmentation are independent of page widths,
         // headers, section paging and manifest representation.
-        bool have_baseline=false;
+        bool have_baseline=false,have_trained=false;
         for(auto p:pages)for(auto s:sections){
         const auto layouts=p?headers:std::vector<bool>{false};
         for(bool compact:layouts){
@@ -419,9 +426,16 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                 const auto training=search.train&&compact?std::vector<bool>{false,true}:std::vector<bool>{false};
                 for(bool trained:training){
                     const bool use_baseline=search.reuse_compressed_blocks&&have_baseline;
-                    const auto count=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,trained,trained,
-                                                    use_baseline?&baseline:nullptr);
+                    const bool reuse_trained=search.reuse_compressed_blocks&&trained&&have_trained;
+                    const bool do_train=trained&&!reuse_trained;
+                    const auto count=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,do_train,do_train,
+                                                    reuse_trained?&trained_baseline:use_baseline?&baseline:nullptr,reuse_trained);
                     if(use_baseline)++reused_layouts;else ++compression_passes;
+                    if(do_train)++training_passes;
+                    if(reuse_trained)++reused_trained_layouts;
+                    if(search.reuse_compressed_blocks&&trained&&!have_trained){
+                        fs::create_hard_link(candidate,trained_baseline);have_trained=true;
+                    }
                     if(search.reuse_compressed_blocks&&!have_baseline){
                         check(!trained,"first compression baseline must be untrained");
                         fs::create_hard_link(candidate,baseline);have_baseline=true;
@@ -440,6 +454,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         }
         }
         if(have_baseline)fs::remove(baseline);
+        if(have_trained)fs::remove(trained_baseline);
     }
     check(!first,"no compatible optimization candidates");
     check(source_digest(source)==fingerprint,"source changed during optimization");
@@ -454,7 +469,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     }
     check(source_digest(source)==fingerprint,"source changed before publication");
     fs::create_hard_link(winner,destination);best.candidates=tested;
-    best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;return best;
+    best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
+    best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes){

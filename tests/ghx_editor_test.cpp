@@ -402,6 +402,32 @@ int main(int argc,char** argv){
          auto bad=dir/"reframe-corrupt.ghx";fs::remove(bad);
          rejects([&]{ghx::reframe_groups(dir/"rev8-many-corrupt.ghx",bad);});
          check(!fs::exists(bad),"corrupt reframe published");}
+        // Real codec 27 blocks must retain their exact verified bank.
+        {
+            ghx::Reader rd(dir/"rev5-entropy.ghx");
+            auto block=rd.read_verified_block(0);
+            check(!block.reusable(),"trained block treated as standalone");
+            ghx::WriterOptions o;o.indexed=true;o.compact_blocks=true;o.page_rows=1;
+            o.models=std::make_shared<const ghx::ModelBank>(rd.model_bank());
+            auto dest=dir/"exact-trained-reuse.ghx";fs::remove(dest);
+            {std::ofstream out(dest,std::ios::binary);ghx::Writer writer(out,o);
+             for(size_t b=0;b<rd.blocks();++b)writer.append_verified_block(rd.read_verified_block(b),true);
+             check(writer.finish(rd.chart_json())==384,"exact trained reuse count");}
+            ghx::Reader copy(dest);
+            check(copy.model_bank()==rd.model_bank()&&copy.visit_all()==384,"exact trained reuse verified");
+            check(copy.blocks()==rd.blocks(),"exact trained reuse segmentation");
+            // Compare compact block region directly, not just decoded records.
+            std::ifstream a(dir/"rev5-entropy.ghx",std::ios::binary),b(dest,std::ios::binary);
+            a.seekg(8);b.seekg(8);
+            const auto first=rd.directory_entry(0),second=copy.directory_entry(0);
+            auto end=[](std::string_view e){uint64_t n=0;for(unsigned i=0;i<8;++i)n|=uint64_t(static_cast<unsigned char>(e[i]))<<(8*i);return n;};
+            check(end(first)==end(second),"trained block extent changed");
+            for(uint64_t i=8;i<end(first);++i)check(a.get()==b.get(),"trained compressed payload changed");
+            auto wrong=rd.model_bank();wrong[0].fill(16);o.models=std::make_shared<const ghx::ModelBank>(wrong);
+            {std::ostringstream out;ghx::Writer writer(out,o);rejects([&]{writer.append_verified_block(block,true);});}
+            o.models.reset();
+            {std::ostringstream out;ghx::Writer writer(out,o);rejects([&]{writer.append_verified_block(block,true);});}
+        }
         // Exhaustive finite layout search versus independently enumerated files.
         {
             auto json=dir/"global-search.json",dest=dir/"global-search.ghx";
@@ -412,11 +438,11 @@ int main(int argc,char** argv){
             s.profiles={ghx::CompressionProfile::fast};s.compare_headers=true;s.train=true;
             auto best=ghx::optimize_json(json,dest,o,s);
             check(best.notes==3&&best.candidates==20&&best.bytes==fs::file_size(dest),"global enumeration count");
-            check(best.compression_passes==2&&best.reused_layouts==10,"global compression reuse count");
+            check(best.compression_passes==2&&best.reused_layouts==10&&best.training_passes==2&&best.reused_trained_layouts==2,"global compression and training reuse count");
             auto reference=dir/"global-no-reuse.ghx";fs::remove(reference);
             s.reuse_compressed_blocks=false;
             auto independent=ghx::optimize_json(json,reference,o,s);
-            check(independent.candidates==best.candidates&&independent.compression_passes==12&&independent.reused_layouts==0&&independent.bytes==best.bytes,
+            check(independent.candidates==best.candidates&&independent.compression_passes==12&&independent.reused_layouts==0&&independent.training_passes==4&&independent.reused_trained_layouts==0&&independent.bytes==best.bytes,
                   "global reuse/reference metrics");
             std::string h1,h2;
             check(sha256File(dest.string(),h1)&&sha256File(reference.string(),h2)&&h1==h2,"global reuse changed exact winner");

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -34,13 +35,14 @@ public:
     std::uint32_t first_section() const noexcept {return first_;}
     std::uint32_t last_section() const noexcept {return last_;}
     void visit(const NoteVisitor&) const;
-    bool reusable() const noexcept {return !encoded_.empty();}
+    bool reusable() const noexcept {return encoded_.size()>=52 && static_cast<unsigned char>(encoded_[4])!=27;}
     std::string_view raw_records() const noexcept {return raw_;}
 private:
     VerifiedBlock()=default;
     friend class Reader;
     friend class Writer;
     std::string encoded_,raw_;
+    std::shared_ptr<const ModelBank> source_models_;
     std::array<std::string,3> bounds_{};
     bool bounds_verified_=false;
     std::uint64_t count_=0;
@@ -108,6 +110,7 @@ private:
     void load_group(std::size_t group);
     bool paged_indexed_=false;
     ModelBank models_{};
+    std::shared_ptr<const ModelBank> snapshot_models_;
     std::uint64_t section_count_=0,section_pages_=0,section_start_=0,section_directory_=0;
     std::size_t section_rows_=0;
     std::uint64_t cached_section_page_=static_cast<std::uint64_t>(-1);

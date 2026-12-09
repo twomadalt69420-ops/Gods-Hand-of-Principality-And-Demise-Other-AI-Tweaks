@@ -30,9 +30,11 @@ public:
     Writer& operator=(const Writer&)=delete;
     void append(std::uint32_t section, std::string_view note);
     // Preserve a Reader-verified standalone compressed payload; reframe header
-    // if needed, rebuild index and offsets. Trained blocks must be re-encoded.
-    // The destination skeleton must support its original section IDs.
-    void append_verified_block(const VerifiedBlock&);
+    // if needed, rebuild index and offsets. With preserve_model_payload,
+    // copy a trained archive's exact payload only if the immutable source
+    // bank equals the destination bank. Without it, trained blocks must
+    // be re-encoded. The destination skeleton must support the section IDs.
+    void append_verified_block(const VerifiedBlock&,bool preserve_model_payload=false);
     // Append one section skeleton in ordinal order. In paged mode finish()
     // takes a root skeleton with empty song.notes. Caller must verify output.
     void append_section(std::uint32_t section,std::string_view skeleton);
@@ -77,6 +79,7 @@ struct OptimizationResult {
     CompressionProfile profile=CompressionProfile::balanced;
     bool adaptive=false,compressed_manifest=false;
     std::uint64_t candidates=0,compression_passes=0,reused_layouts=0;
+    std::uint64_t training_passes=0,reused_trained_layouts=0;
 };
 struct OptimizationSearch {
     std::vector<std::size_t> block_sizes,page_targets,section_targets,group_targets;

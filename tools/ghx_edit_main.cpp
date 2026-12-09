@@ -118,6 +118,7 @@ int main(int argc,char** argv){
             auto r=ghx::optimize_json(argv[1],argv[3],o,s);
             std::cout<<"{\"notes\":"<<r.notes<<",\"bytes\":"<<r.bytes<<",\"candidates\":"<<r.candidates
                      <<",\"compression_passes\":"<<r.compression_passes<<",\"reused_layouts\":"<<r.reused_layouts
+                     <<",\"training_passes\":"<<r.training_passes<<",\"reused_trained_layouts\":"<<r.reused_trained_layouts
                      <<",\"block_size\":"<<r.block_size<<",\"page_rows\":"<<r.page_rows<<",\"section_rows\":"<<r.section_rows
                      <<",\"directory_groups\":"<<r.directory_groups<<",\"revision\":"<<r.revision<<",\"base_revision\":"<<r.base_revision
                      <<",\"profile\":\""<<profileName(r.profile)<<"\",\"adaptive\":"<<(r.adaptive?"true":"false")

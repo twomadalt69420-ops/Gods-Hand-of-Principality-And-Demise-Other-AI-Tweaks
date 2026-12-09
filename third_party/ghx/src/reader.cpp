@@ -680,16 +680,18 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
         if(result){result->bounds_=std::move(actual);result->bounds_verified_=true;}
     }
     if(result){
-        // Standalone payloads can be reused in our legacy writer by
-        // reframing only the header. Trained payloads depend on the bank
-        // and must be decoded/re-encoded for a revision 1–3 destination.
-        if(codec!=27){
-            if(revision_>=4){
-                header="BLK1";header.push_back(char(codec));header.append(3,'\0');
-                for(auto n:{count,raw,stored})for(unsigned i=0;i<4;++i)header.push_back(char((n>>(8*i))&255));
-                header+=checksum;
-            }
-            result->encoded_=std::move(header);result->encoded_+=packed;
+        // All verified payloads retain exact framing. Trained archive
+        // snapshots also retain the immutable bank, even for standalone
+        // codecs, so exact reuse cannot silently change model selection.
+        if(revision_>=4){
+            header="BLK1";header.push_back(char(codec));header.append(3,'\0');
+            for(auto n:{count,raw,stored})for(unsigned i=0;i<4;++i)header.push_back(char((n>>(8*i))&255));
+            header+=checksum;
+        }
+        result->encoded_=std::move(header);result->encoded_+=packed;
+        if(revision_==5||revision_==7){
+            if(!snapshot_models_)snapshot_models_=std::make_shared<const ModelBank>(models_);
+            result->source_models_=snapshot_models_;
         }
         result->raw_=std::move(bytes);result->count_=found;
         result->last_=static_cast<std::uint32_t>(previous);
