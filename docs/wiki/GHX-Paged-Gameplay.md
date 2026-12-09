@@ -301,3 +301,12 @@ full int64 range. Actual chart section lookups still use int and are guarded.
 Stage's decorative hash reduces the beat to its bounded local input. Native
 note identity and page budgets are unaffected. This does not certify
 extremely long audio streams or real-time playback beyond existing limits.
+
+Background sustain references now use native size_t lane-local indices;
+compaction no longer narrows remapped indices to uint32. The active-hold
+signed sentinel and resident size are checked on paged append. Existing
+active-note resource caps remain intentionally unchanged. On x64 the wider
+reference can increase the background-hold entry size; no memory savings
+are claimed. A regression crosses the actual UINT32_MAX physical ordinal
+boundary while resolving overlapping holds and compacting a copied session.
+Generator-only changes also trigger the integration smoke workflow.

@@ -20,6 +20,7 @@ void Session::appendPaged(const Note& n,uint64_t id) {
             !(n.flags&kFlagBigCount) && std::isfinite(n.time) && std::isfinite(n.length) && n.length>=0,
             "invalid individual paged note");
     auto& v=lanes_[n.side][n.lane];
+    require(v.size()<uint64_t(std::numeric_limits<long long>::max())&&pagedResident_<SIZE_MAX,"GHX resident index overflow");
     require(v.empty()||n.time>=v.back().t,"out-of-order paged note");
     LaneNote ln;ln.t=n.time;ln.len=n.length;ln.id=id;ln.type=n.type;
     ln.kind=n.kind;ln.flags=n.flags;ln.stack=1;
@@ -94,7 +95,7 @@ void Session::compactPaged(double cutoff) {
             }
             if(oldActive>=0&&size_t(oldActive)==read)active=static_cast<long long>(write);
             while(nextRef<refs.size()&&bgHolds_[refs[nextRef]].idx==read){
-                bgHolds_[refs[nextRef++]].idx=uint32_t(write);
+                bgHolds_[refs[nextRef++]].idx=write;
             }
             if(write!=read)v[write]=v[read];
             ++write;
@@ -102,7 +103,7 @@ void Session::compactPaged(double cutoff) {
         const size_t removed=stop-write;
         // The entire untouched suffix shifts by the same number of slots.
         if(oldActive>=0&&size_t(oldActive)>=stop)active=oldActive-static_cast<long long>(removed);
-        for(;nextRef<refs.size();++nextRef)bgHolds_[refs[nextRef]].idx-=uint32_t(removed);
+        for(;nextRef<refs.size();++nextRef)bgHolds_[refs[nextRef]].idx-=removed;
         std::move(v.begin()+stop,v.end(),v.begin()+write);
         pagedResident_-=removed;v.resize(old-removed);
         auto& cursor=cursor_[s][l];cursor=0;

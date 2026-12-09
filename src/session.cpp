@@ -264,10 +264,10 @@ void Session::startHold(int side, int lane, size_t idx, double songMs,const Even
         if (v[old].t + v[old].len <= songMs) {
             finishHold(side, lane, old,visitor);  // it ended this very frame
         } else if (v[old].t + v[old].len > v[idx].t + v[idx].len) {
-            bgHolds_.push_back({uint8_t(side), uint16_t(lane), uint32_t(idx)});  // the new one ends first
+            bgHolds_.push_back({uint8_t(side), uint16_t(lane), idx});  // the new one ends first
             return;
         } else {
-            bgHolds_.push_back({uint8_t(side), uint16_t(lane), uint32_t(old)});
+            bgHolds_.push_back({uint8_t(side), uint16_t(lane), old});
         }
     }
     ah = (long long)idx;

@@ -8,6 +8,7 @@ on:
       - 'tools/ghx_pages_main.cpp'
       - 'tools/ghx_edit_main.cpp'
       - 'tools/ghx_paged_play_main.cpp'
+      - 'tools/ghx_scale_generate_main.cpp'
       - 'tools/ghx_graphical_main.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/ghx-integration.yml'

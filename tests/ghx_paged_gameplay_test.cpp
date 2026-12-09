@@ -282,6 +282,26 @@ int main(int argc,char** argv) {
          bool rejected=false;try{ghxCheckGraphicalClock(c,1e20);}catch(const std::runtime_error&){rejected=true;}
          check(rejected,"graphical step overflow accepted");
          ghxCheckScriptIdentityRange(c,UINT64_MAX);}
+        // Exercise the real UINT32 ordinal boundary through overlapping
+        // hold references, compaction, a copied session and completion.
+        {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;cfg.practice=true;
+         Session a;a.initPaged(meta,cfg,Count(4),Count());
+         constexpr uint64_t base=uint64_t(UINT32_MAX)-1;
+         Note n;n.side=1;n.time=0;n.length=0;a.appendPaged(n,base);
+         n.time=10;n.length=500;a.appendPaged(n,base+1);
+         n.time=20;n.length=1000;a.appendPaged(n,base+2);
+         n.time=30;n.length=0;a.appendPaged(n,base+3);
+         a.finishPagedInput();a.update(30);
+         check(a.events.size()==4,"ordinal boundary hit count");
+         for(size_t i=0;i<4;++i)check(a.events[i].id==base+i&&a.events[i].stack==1,"ordinal boundary hit");
+         a.events.clear();Session reference=a;a.compactPaged(100);
+         check(a.pagedResidentNotes()==2&&a.lane(1,0)[0].id==base+1&&a.lane(1,0)[1].id==base+2,"ordinal boundary remap");
+         for(double time:{510.,1020.}){
+             a.update(time);reference.update(time);same(a,reference);
+             check(a.events.size()==1&&a.events[0].id==(time==510.?base+1:base+2),"ordinal boundary hold");
+             a.events.clear();reference.events.clear();
+         }
+         a.compactPaged(1021);check(a.allResolved()&&a.pagedResidentNotes()==0,"ordinal boundary resolution");}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());

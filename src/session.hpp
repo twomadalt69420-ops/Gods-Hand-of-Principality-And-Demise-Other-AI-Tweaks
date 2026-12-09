@@ -186,7 +186,7 @@ private:
     struct BgHold {
         uint8_t side;
         uint16_t lane;
-        uint32_t idx;
+        size_t idx; // native lane-local vector index, not a physical note ID
     };
     std::vector<BgHold> bgHolds_;
 
