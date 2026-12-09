@@ -522,6 +522,12 @@ std::vector<std::string> PlayState::pauseItems(bool psychNames) const {
     std::vector<std::string> v = {"Resume", psychNames ? "Restart Song" : "Restart", "Options"};
     if (chartHasMultipliers_ && !app().settings.wrMode)
         v.push_back(app().mods.noMultipliers ? "Keep Note Multipliers" : "Remove Note Multipliers");
+#ifdef GH_ENABLE_GHX
+    if(paged_ && !psych_ && chart_.events.empty() && cfg_.practice && songStarted_) {
+        v.push_back("GHX -10 seconds (reset score)");
+        v.push_back("GHX +10 seconds (reset score)");
+    }
+#endif
     v.push_back("Exit to menu");
     return v;
 }
@@ -1369,6 +1375,35 @@ void PlayState::resume() {
     if (scripts_) scripts_->call("onResume");
 }
 
+#ifdef GH_ENABLE_GHX
+void PlayState::seekPagedPractice(double deltaMs) {
+    if(!paged_||psych_||!chart_.events.empty()||!cfg_.practice||!songStarted_||phase_!=Phase::Paused)return;
+    App& a=app();
+    const double offset=chart_.songOffsetMs-a.settings.offsetMs*rate_;
+    const double end=std::max(offset,std::min(chart_.lengthMs,songEndMs()));
+    const double target=std::clamp(songMs_+deltaMs,offset,end);
+    if(!std::isfinite(target))return;
+    try {
+        stopPauseMusic();freePauseShot();mixer().stop();
+        // Reset classic presentation and input state, then position the verified
+        // source. This is a new practice attempt, not restoration of old score.
+        restart();
+        if(phase_==Phase::Error)return;
+        paged_->seekPractice(target,cfg_);
+        songMs_=pagedClock_=target;
+        pagedScriptRefs_.clear();pagedScriptDirty_=true;
+        lastBeat_=int(std::floor(chart_.beatAt(target)))-1;
+        lastStep_=int(std::floor(chart_.beatAt(target)*4))-1;
+        lastCount_=int(std::floor(chart_.beatAt(target-countdownToMs())));
+        lastSection_=chart_.sectionAt(target)-1;lastFocus_=-1;
+        songStarted_=countdownStarted_=true;songStartAt_=a.now;
+        mixer().play((target-offset)/1000.0);
+        phase_=Phase::Playing;
+        notices_.push_back({"GHX practice","Score reset; skipped "+std::to_string(paged_->skippedNotes())+" earlier records.",a.now,1});
+    }catch(const std::exception& e){phase_=Phase::Error;error_=e.what();mixer().stop();}
+}
+#endif
+
 void PlayState::updatePause() {
     App& a = app();
     const std::vector<std::string> items = pauseItems(false);
@@ -1389,6 +1424,10 @@ void PlayState::updatePause() {
         if (it == "Resume") resume();
         else if (it == "Restart") restartSong();
         else if (it == "Options") openOptions();
+#ifdef GH_ENABLE_GHX
+        else if (it == "GHX -10 seconds (reset score)") seekPagedPractice(-10000);
+        else if (it == "GHX +10 seconds (reset score)") seekPagedPractice(10000);
+#endif
         else if (it == "Remove Note Multipliers" || it == "Keep Note Multipliers") {
             // The song again from the start, with the multipliers off (or back on).
             a.mods.noMultipliers = !a.mods.noMultipliers;

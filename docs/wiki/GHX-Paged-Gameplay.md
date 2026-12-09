@@ -143,3 +143,11 @@ seek and crossing sustain count with:
 ```sh
 ghx-paged-play chart.ghx --seek-ms 30000
 ```
+
+Classic event-free GHX Freeplay exposes GHX -10 seconds / +10 seconds in
+the pause menu after the song starts. Both actions reset score, held input
+and classic presentation and start a new practice attempt at the target.
+They are not checkpoint rewinds. Psych scenes and charts with events do
+not expose these options; scene/mixer/script checkpoint restoration and
+an arbitrary graphical timeline control remain future work. The graphical
+menu path still requires interactive validation.

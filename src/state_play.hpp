@@ -129,6 +129,9 @@ private:
     void pause();
     void resume();
     void updatePause();
+#ifdef GH_ENABLE_GHX
+    void seekPagedPractice(double deltaMs);
+#endif
     void updateDead();
     void die();
     void exitToMenu();
