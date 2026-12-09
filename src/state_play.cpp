@@ -361,7 +361,7 @@ void PlayState::update(double dt) {
         for (int64_t s = std::max(lastStep_ + 1, step - 8); s <= step; ++s) onStep(s);
         lastStep_ = step;
     }
-    if (!chart_.sections.empty()) {  // the chart's own sections (any length)
+    if (chart_.hasSections()) {  // the chart's own sections (any length)
         const int sec = chart_.sectionAt(songMs_);
         if (sec > lastSection_) onSection(sec);
     }
@@ -382,7 +382,7 @@ void PlayState::update(double dt) {
         lastFocus_ = focus;
         // Charts with sections move the camera at each section (onSection).
         // (V-Slice charts move it with their FocusCamera events, offsets and eases included.)
-        if (psych_ && chart_.sections.empty() && !scene_->camForced && !vsliceFocus_) psychFocus(focus);
+        if (psych_ && !chart_.hasSections() && !scene_->camForced && !vsliceFocus_) psychFocus(focus);
     }
     if (!psych_) {
         updateIconBounce(dt);
@@ -801,7 +801,7 @@ void PlayState::restart() {
     lastBeat_ = clockIndex(chart_.beatAt(countdownToMs() - leadMs_)) - 1;  // where the clock starts (beginCountdown)
     lastStep_ = clockIndex(double(lastBeat_)*4.0+3.0);
     lastCount_ = clockIndex(chart_.beatAt(-leadMs_)) - 1;
-    lastSection_ = chart_.sections.empty() ? -100000 : 0;  // Psych: sectionHit from section 1 on
+    lastSection_ = !chart_.hasSections() ? -100000 : 0;  // Psych: sectionHit from section 1 on
     lastFocus_ = -1;
     eventIdx_ = 0;
     if (!req_.preview) {
@@ -1256,7 +1256,7 @@ void PlayState::onBeat(int64_t b) {
     stage_.onBeat(b);
     beatPulse_ = 1.0f;
     if (b >= 0) vis_.beat();
-    if (chart_.sections.empty()) syncScriptBpm();
+    if (!chart_.hasSections()) syncScriptBpm();
     if (psych_) {
         psychBeat(b);
         return;
@@ -1274,7 +1274,7 @@ void PlayState::onStep(int64_t s) {
     scripts_->setGlobal("curDecStep", chart_.beatAt(songMs_) * 4.0);
     scripts_->call("onStepHit", {scene::Value(double(s))});
     if (scripts_->kadeMode) scripts_->call("stepHit", {scene::Value(double(s))});
-    if (chart_.sections.empty() && s >= 0 && s % 16 == 0) onSection(s / 16);
+    if (!chart_.hasSections() && s >= 0 && s % 16 == 0) onSection(s / 16);
 }
 
 // Psych's sectionHit: a change of tempo reaches the scripts' curBpm, crochet
@@ -3385,7 +3385,7 @@ void PlayState::drawDebugOverlay() {
     rows.push_back({"CHART", chart_.title + " - " + chart_.difficulty + TextFormat("  |  %dK  |  speed %.2f  |  BPM %.1f", chart_.keys,
                                                                                     scrollSpeed(), chart_.bpmAt(std::max(0.0, songMs_)))});
     rows.push_back({"", "notes P " + chart_.playerNotes.shown() + "  O " + chart_.opponentNotes.shown() + "  (in the file " +
-                            chart_.rawNoteCount.shown() + ")  sections " + num(double(chart_.sections.size()))});
+                            chart_.rawNoteCount.shown() + ")  sections " + num(double(chart_.sectionCount()))});
     rows.push_back({"CLOCK", TextFormat("%.3f s / %.1f s  |  beat %.2f  |  step %lld  |  section %lld  |  rate %.2fx", songMs_ / 1000.0,
                                         chart_.lengthMs / 1000.0, chart_.beatAt(songMs_), static_cast<long long>(lastStep_), static_cast<long long>(lastSection_), rate_)});
     auto track = [](const char* name, const PcmPtr& p) -> std::string {

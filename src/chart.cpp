@@ -41,23 +41,27 @@ static size_t tempoIndexAtMs(const std::vector<TempoPoint>& t, double ms) {
 }
 
 double Chart::bpmAt(double ms) const {
+    if(sectionTimeline)return sectionTimeline->tempoAt(ms).bpm;
     if (tempo.empty()) return 120.0;
     return tempo[tempoIndexAtMs(tempo, ms)].bpm;
 }
 
 double Chart::beatAt(double ms) const {
+    if(sectionTimeline){auto p=sectionTimeline->tempoAt(ms);return p.beat+(ms-p.timeMs)*p.bpm/60000.0;}
     if (tempo.empty()) return ms * 120.0 / 60000.0;
     const TempoPoint& p = tempo[tempoIndexAtMs(tempo, ms)];
     return p.beat + (ms - p.timeMs) * p.bpm / 60000.0;
 }
 
 double Chart::beatsSinceTempoChange(double ms) const {
+    if(sectionTimeline){auto p=sectionTimeline->tempoAt(ms);return (ms-p.timeMs)*p.bpm/60000.0;}
     if (tempo.empty()) return ms * 120.0 / 60000.0;
     const TempoPoint& p = tempo[tempoIndexAtMs(tempo, ms)];
     return (ms - p.timeMs) * p.bpm / 60000.0;
 }
 
 double Chart::msAtBeat(double beat) const {
+    if(sectionTimeline){auto p=sectionTimeline->tempoAtBeat(beat);return p.timeMs+(beat-p.beat)*60000.0/p.bpm;}
     if (tempo.empty()) return beat * 60000.0 / 120.0;
     size_t lo = 0, hi = tempo.size();
     while (hi - lo > 1) {
@@ -69,6 +73,7 @@ double Chart::msAtBeat(double beat) const {
 }
 
 int Chart::focusAt(double ms) const {
+    if(sectionTimeline){if(!hasSections())return 0;auto i=sectionTimeline->at(ms);return int(sectionTimeline->section(size_t(std::max(0,i))).mustHit)^int(timelineFocusMirrored);}
     if (focus.empty()) return 0;
     size_t lo = 0, hi = focus.size();
     if (focus[0].timeMs > ms) return focus[0].side;
@@ -80,6 +85,7 @@ int Chart::focusAt(double ms) const {
 }
 
 int Chart::sectionAt(double ms) const {
+    if(sectionTimeline)return sectionTimeline->at(ms);
     if (sections.empty() || ms < sections[0].timeMs) return -1;
     size_t lo = 0, hi = sections.size();
     while (hi - lo > 1) {
@@ -246,6 +252,7 @@ uint16_t Chart::typeIndex(const std::string& name) {
 void Chart::mirror() {
     for (Note& n : notes) n.side ^= 1;
     for (FocusPoint& f : focus) f.side ^= 1;
+    if(sectionTimeline)timelineFocusMirrored=!timelineFocusMirrored;
     std::swap(player, opponent);
     std::swap(playerNotes, opponentNotes);
     std::swap(sideKeys[0], sideKeys[1]);

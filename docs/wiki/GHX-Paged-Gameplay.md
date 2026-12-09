@@ -402,3 +402,15 @@ section-paged versions (including trained codec 27 and BPM/flag changes).
 Linux graphical CI also exercises a revision 7 song through the regular
 library and PlayState with the existing deterministic automation clock.
 These checks do not imply arbitrary section counts fit in RAM.
+
+Opt-in native disk section timeline (`GHX_DISK_SECTIONS=1` desktop or
+`--disk-sections` headless) for revisions 6/7 stores interpreted section
+rows and tempo changes in anonymous fixed-width disk indices. It shares
+immutable ownership across chart copies; binary searches support beat,
+BPM, inverse beat, focus and section lookup. Note mapping retains the
+individual flags and physical IDs. No full resident section/tempo/focus
+vectors are retained in this mode. It intentionally refuses Psych scripts
+and Psych-triggering events (including external events) and crossFade
+section metadata; raw extras remain in the archive and editor. The resident
+path remains default. Section counts remain signed-int-indexed. Disk
+space, page parsing, OS caches and other budgets remain necessary.

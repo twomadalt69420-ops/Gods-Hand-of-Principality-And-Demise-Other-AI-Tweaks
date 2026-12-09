@@ -167,6 +167,34 @@ int main(int argc,char** argv) {
          check(refused,"section metadata budget");
          refused=false;try{GhxGameplaySource bad(path("rev7-corrupt-unused.ghx"));}catch(const std::runtime_error&){refused=true;}
          check(refused,"corrupt unused page admitted to gameplay");}
+        // Native disk indices match resident timing and note mapping; chart
+        // copies retain the same immutable index, including checkpoint use.
+        for(auto name:{"mapping-native-rev6.ghx","mapping-asymmetric-rev6.ghx","rev7.ghx"}){
+            GhxPageOptions disk;disk.diskSectionTimeline=true;disk.sectionMetadataBytes=1;
+            GhxGameplaySource resident(path(name),"Normal",true,{},2),paged(path(name),"Normal",true,disk,2);
+            const auto& a=resident.metadata();Chart b=paged.metadata();
+            check(b.sectionTimeline&&b.sections.empty()&&b.tempo.empty()&&b.focus.empty()&&a.sectionCount()==b.sectionCount(),"disk timeline shape");
+            for(size_t i=0;i<a.sectionCount();++i){
+                auto x=a.sectionInfo(i),y=b.sectionInfo(i);
+                check(x.timeMs==y.timeMs&&x.mustHit==y.mustHit&&x.gf==y.gf&&x.alt==y.alt&&x.beats==y.beats&&x.bpm==y.bpm,"disk section fields");
+            }
+            for(double ms=-100;ms<15000;ms+=37.25){
+                check(a.sectionAt(ms)==b.sectionAt(ms)&&a.bpmAt(ms)==b.bpmAt(ms)&&a.beatAt(ms)==b.beatAt(ms)&&a.beatsSinceTempoChange(ms)==b.beatsSinceTempoChange(ms)&&a.focusAt(ms)==b.focusAt(ms),"disk timing");
+                const auto beat=a.beatAt(ms);check(a.msAtBeat(beat)==b.msAtBeat(beat),"disk inverse timing");
+            }
+            for(size_t i=0;i<a.sectionCount();++i){auto ms=a.sections[i].timeMs;check(a.sectionAt(ms)==b.sectionAt(ms)&&a.beatAt(ms)==b.beatAt(ms)&&a.bpmAt(ms)==b.bpmAt(ms),"disk exact section boundary");}
+            while(!resident.done()){
+                auto& x=resident.next();auto& y=paged.next();check(x.size()==y.size(),"disk note count");
+                for(size_t i=0;i<x.size();++i)check(x[i].id==y[i].id&&x[i].note.flags==y[i].note.flags&&x[i].note.side==y[i].note.side&&x[i].note.lane==y[i].note.lane&&x[i].note.time==y[i].note.time&&x[i].note.length==y[i].note.length,"disk mapped note");
+            }
+            check(paged.done(),"disk page completion");
+            Chart copy=b;copy.mirror();check(copy.focusAt(0)==(b.focusAt(0)^1),"disk mirror copy");
+        }
+        {GhxPageOptions disk;disk.diskSectionTimeline=true;
+         for(auto name:{"mapping-rich-rev6.ghx","rev7-corrupt-unused.ghx","indexed.ghx"}){
+            bool rejected=false;try{GhxGameplaySource unsupported(path(name),"Normal",true,disk);}catch(const std::runtime_error&){rejected=true;}
+            check(rejected,"unsupported disk section source");
+         }}
         // Exact ordinal access is independent of temporal order and
         // does not collapse coincident note heads.
         for(size_t bytes:{size_t(0),size_t(1u<<20)}){

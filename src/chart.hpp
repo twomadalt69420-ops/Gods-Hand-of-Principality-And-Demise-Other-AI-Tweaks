@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -64,6 +65,17 @@ struct SectionInfo {
     std::string extras;
 };
 
+// Immutable interpreted native section timeline. Implementations may keep
+// their indices on disk and are shared by Chart copies and checkpoints.
+class ChartSectionTimeline {
+public:
+    virtual ~ChartSectionTimeline()=default;
+    virtual size_t size() const noexcept=0;
+    virtual SectionInfo section(size_t index) const=0;
+    virtual int at(double ms) const=0;
+    virtual TempoPoint tempoAt(double ms) const=0;
+    virtual TempoPoint tempoAtBeat(double beat) const=0;
+};
 struct Chart {
     std::string title;
     std::string difficulty;
@@ -111,6 +123,11 @@ struct Chart {
     std::vector<TempoPoint> tempo;
     std::vector<FocusPoint> focus;
     std::vector<SectionInfo> sections;  // empty for V-Slice charts and built-in songs
+    std::shared_ptr<const ChartSectionTimeline> sectionTimeline;
+    bool timelineFocusMirrored=false;
+    size_t sectionCount()const noexcept{return sectionTimeline?sectionTimeline->size():sections.size();}
+    bool hasSections()const noexcept{return sectionCount()!=0;}
+    SectionInfo sectionInfo(size_t i)const{return sectionTimeline?sectionTimeline->section(i):sections.at(i);}
     double lengthMs = 0;       // end of the last note
     Count playerNotes, opponentNotes;  // stacked notes included, exact at any size
     Count rawNoteCount;  // notes in the file, before stacked notes were merged

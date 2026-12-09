@@ -60,7 +60,7 @@ inline void ghxCheckGraphicalClock(const Chart& c,double ms){
     const double step=c.beatAt(ms)*4.0;
     if(!std::isfinite(ms)||std::abs(ms/1000.0)>limit||
        !std::isfinite(step)||std::abs(step)>limit||
-       c.sections.size()>size_t(std::numeric_limits<int>::max()))
+       c.sectionCount()>size_t(std::numeric_limits<int>::max()))
         throw std::runtime_error("Paged GHX: chart exceeds exact graphical clock/section range");
 }
 inline bool ghxNeedsPsych(const Chart& c) {

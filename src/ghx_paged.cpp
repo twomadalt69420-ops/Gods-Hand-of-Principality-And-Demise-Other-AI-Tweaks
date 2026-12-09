@@ -2,6 +2,8 @@
 #ifdef GH_ENABLE_GHX
 #include "ghx/reader.hpp"
 #include "ghx_page_index.hpp"
+#include "ghx_psych_policy.hpp"
+#include <mutex>
 #include "chart_stream.hpp"
 #include "json.hpp"
 #include "sha256.hpp"
@@ -15,6 +17,52 @@
 namespace gh {
 namespace {
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+// Local, immutable after seal. Compact POD indices avoid retaining strings
+// for every section. Original extras remain in authenticated archive pages;
+// this adapter is restricted to native gameplay, not the Psych editor/API.
+class DiskSectionTimeline final : public ChartSectionTimeline {
+    struct Row {double time,beats,bpm;bool must,gf,alt;};
+    GhxPageIndex<Row> sections_{0};
+    GhxPageIndex<TempoPoint> tempo_{0};
+    TempoPoint last_{};
+    bool sealed_=false;
+    mutable std::mutex mutex_;
+    mutable size_t cached_=SIZE_MAX;
+    mutable Row row_{};
+public:
+    explicit DiskSectionTimeline(double bpm):last_{0,bpm,0}{tempo_.append(last_);}
+    void append(const SectionInfo& s,bool tempoChanged){
+        require(!sealed_,"sealed GHX section timeline");
+        if(tempoChanged){
+            TempoPoint next{s.timeMs,s.bpm,last_.beat+(s.timeMs-last_.timeMs)*last_.bpm/60000.0};
+            require(std::isfinite(next.beat)&&next.beat>=last_.beat,"GHX tempo clock overflow");
+            tempo_.append(next);last_=next;
+        }
+        sections_.append({s.timeMs,s.beats,s.bpm,s.mustHit,s.gf,s.alt});
+    }
+    void seal(){if(!sealed_){sections_.seal();tempo_.seal();sealed_=true;}}
+    size_t size()const noexcept override{return sections_.size();}
+    SectionInfo section(size_t i)const override{
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(cached_!=i){row_=sections_.at(i);cached_=i;}
+        return {row_.time,row_.must,row_.gf,row_.alt,row_.beats,row_.bpm,{}};
+    }
+    int at(double ms)const override{
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto n=sections_.partition([&](const Row& x){return x.time<=ms;});
+        return n?int(n-1):-1;
+    }
+    TempoPoint tempoAt(double ms)const override{
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto n=tempo_.partition([&](const TempoPoint& x){return x.timeMs<=ms;});
+        return tempo_.at(n?n-1:0);
+    }
+    TempoPoint tempoAtBeat(double beat)const override{
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto n=tempo_.partition([&](const TempoPoint& x){return x.beat<=beat;});
+        return tempo_.at(n?n-1:0);
+    }
+};
 struct RawNote {double time,length;int lane;std::string type;bool alt=false;};
 RawNote parseRecord(std::string_view raw,json::Document& doc) {
     require(doc.parse(raw),"invalid GHX note");
@@ -72,6 +120,7 @@ struct GhxGameplaySource::Impl {
         std::vector<bool> sectionFocus,normalType{true};
         std::string skeleton;
         Chart sectionMeta;
+        std::shared_ptr<DiskSectionTimeline> diskTimeline;
         bool pagedSections=false;
         uint64_t expectedSections=0,sectionPagesSeen=0;
         size_t sectionCharge=0;
@@ -97,8 +146,9 @@ struct GhxGameplaySource::Impl {
             if(!first&&r.time<previous)sorted=false;
             first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
             prefixEnd=std::max(prefixEnd,r.time+double(float(r.length)));
-            require(section<(pagedSections?sectionMeta.sections.size():sectionFocus.size()),"invalid GHX section");
-            const auto lane=size_t(r.lane);const auto focus=(pagedSections?sectionMeta.sections[section].mustHit:sectionFocus[section])?1u:0u;
+            if(diskTimeline)diskTimeline->seal();
+            require(section<(diskTimeline?diskTimeline->size():pagedSections?sectionMeta.sections.size():sectionFocus.size()),"invalid GHX section");
+            const auto lane=size_t(r.lane);const auto focus=(diskTimeline?diskTimeline->section(section).mustHit:pagedSections?sectionMeta.sections[section].mustHit:sectionFocus[section])?1u:0u;
             ++stats.dataCount[lane];++all[focus][lane];
             uint16_t type=0;
             if(!r.type.empty()){
@@ -127,11 +177,12 @@ struct GhxGameplaySource::Impl {
                 require(count&&count->type==json::Type::Number&&count->num>=0&&count->num<=double(INT32_MAX)&&std::floor(count->num)==count->num,"section count exceeds engine indexing");
                 expectedSections=uint64_t(count->num);
                 constexpr size_t minimumCharge=sizeof(SectionInfo)+sizeof(TempoPoint)+sizeof(FocusPoint);
-                require(expectedSections<=opts.sectionMetadataBytes/minimumCharge,"GHX resident section metadata budget exceeded");
+                if(!opts.diskSectionTimeline)require(expectedSections<=opts.sectionMetadataBytes/minimumCharge,"GHX resident section metadata budget exceeded");
                 curBpm=json::Document::num(doc.get(*song,"bpm"),100.);
                 if(!(curBpm>0)||!std::isfinite(curBpm))curBpm=100.;
-                sectionMeta.tempo.push_back({0,curBpm,0});
-            }
+                if(opts.diskSectionTimeline)diskTimeline=std::make_shared<DiskSectionTimeline>(curBpm);
+                else sectionMeta.tempo.push_back({0,curBpm,0});
+            }else require(!opts.diskSectionTimeline,"disk section timeline requires GHX revision 6 or 7");
             sectionFocus.reserve(doc.size(*sections));
             for(size_t i=0;i<doc.size(*sections);++i){
                 const auto& sec=doc.at(*sections,i);
@@ -145,10 +196,17 @@ struct GhxGameplaySource::Impl {
             const auto& array=doc.root();require(array.type==json::Type::Array,"invalid GHX section array");
             for(size_t i=0;i<doc.size(array);++i){
                 const auto& sec=doc.at(array,i);
-                require(sec.type==json::Type::Object&&sectionMeta.sections.size()<expectedSections,"invalid GHX section");
+                require(sec.type==json::Type::Object&&(diskTimeline?diskTimeline->size():sectionMeta.sections.size())<expectedSections,"invalid GHX section");
+                if(diskTimeline){
+                    // CrossFade section behavior is not implemented in the
+                    // native disk adapter. Refuse even a non-boolean flag.
+                    require(!doc.get(sec,"crossFade"),"GHX disk sections do not support crossFade metadata");
+                    sectionMeta.sections.clear();sectionMeta.tempo.clear();sectionMeta.focus.clear();
+                }
                 appendPsychSectionMetadata(doc,sec,sectionMeta,secStart,curBpm);
                 const auto& s=sectionMeta.sections.back();
                 require(std::isfinite(secStart)&&std::isfinite(s.timeMs)&&std::isfinite(s.bpm),"GHX section clock overflow");
+                if(diskTimeline){diskTimeline->append(s,!sectionMeta.tempo.empty());continue;}
                 constexpr size_t fixed=sizeof(SectionInfo)+sizeof(TempoPoint)+sizeof(FocusPoint);
                 require(fixed<=opts.sectionMetadataBytes-sectionCharge&&s.extras.size()<=opts.sectionMetadataBytes-sectionCharge-fixed,"GHX resident section metadata budget exceeded");
                 sectionCharge+=fixed+s.extras.size();
@@ -161,7 +219,14 @@ struct GhxGameplaySource::Impl {
         std::string err;
         if(!parseChartStreamed(skeleton,stats,difficulty,chart,err,extraKeys))throw std::runtime_error(err);
         require(chart.preserveIndividualNotes&&chart.notes.empty(),"unsupported GHX chart metadata");
-        if(pagedSections){
+        if(diskTimeline){
+            diskTimeline->seal();
+            require(chart.sections.empty()&&diskTimeline->size()==expectedSections,"GHX section count mismatch");
+            require(!ghxNeedsPsych(chart),"GHX disk sections require native gameplay without Psych scripts/events");
+            chart.sectionTimeline=diskTimeline;
+            std::vector<TempoPoint>().swap(chart.tempo);
+            std::vector<FocusPoint>().swap(chart.focus);
+        }else if(pagedSections){
             require(chart.sections.empty()&&sectionMeta.sections.size()==expectedSections,"GHX section count mismatch");
             chart.sections=std::move(sectionMeta.sections);
             chart.tempo=std::move(sectionMeta.tempo);
@@ -189,8 +254,11 @@ struct GhxGameplaySource::Impl {
         return v1?lane<chart.keys:(lane<chart.keys?must:!must);
     }
     Note map(const RawNote& r,uint32_t section) {
-        require(section<chart.sections.size(),"invalid GHX section");
-        const auto& sec=chart.sections[section];
+        require(section<chart.sectionCount(),"invalid GHX section");
+        // Avoid copying resident section extras on every note.
+        SectionInfo disk;
+        if(chart.sectionTimeline)disk=chart.sectionInfo(section);
+        const auto& sec=chart.sectionTimeline?disk:chart.sections[section];
         Note n;n.time=r.time;n.length=float(r.length);n.lane=uint16_t(r.lane%chart.keys);
         n.side=uint8_t(sideFor(r.lane,sec.mustHit));
         if(chart.sideKeys[0])n.lane=uint16_t(r.lane%chart.sideKeys[n.side]);

@@ -1107,6 +1107,7 @@ void PlayState::moveCameraSection(int sec) {
 
 // For each section: are most notes of the side it is on sung by GF?
 void PlayState::findGfSections() {
+    if(chart_.sectionTimeline){gfSection_.clear();return;}
     gfSection_.assign(chart_.sections.size(), false);
     if (chart_.sections.empty()) return;
     std::vector<uint32_t> gf(chart_.sections.size(), 0), all(chart_.sections.size(), 0);

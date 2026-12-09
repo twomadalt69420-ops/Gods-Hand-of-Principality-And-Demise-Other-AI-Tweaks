@@ -194,6 +194,8 @@ def main():
           {"sectionNotes":[],"mustHitSection":True,"sectionBeats":2.5,"changeBPM":True,"bpm":90}]
     archive(root/"mapping-rich.ghx",mapping,True,True,chunk=2,song_extra={"notes":rich,"events":[[100,[["Hey!","1",""]]]]})
     paged_archive(root/"mapping-rich.ghx",root/"mapping-rich-rev6.ghx",revision=6)
+    archive(root/"mapping-native.ghx",mapping,True,True,chunk=2,song_extra={"notes":rich})
+    paged_archive(root/"mapping-native.ghx",root/"mapping-native-rev6.ghx",revision=6)
     paged_archive(root/"rev3-source.ghx",root/"rev5.ghx",revision=5)
     paged_archive(root/"rev3-source.ghx",root/"rev5-bad-bank.ghx",revision=5,bad_bank=True)
     archive(root/"trained-source.ghx",[(0,[0,0,0])]*3,True,True,chunk=1)

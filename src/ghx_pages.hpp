@@ -22,6 +22,7 @@ struct GhxPageOptions {
     size_t gameplayIndexBytes=32u<<20;
     // Logical charge for resident interpreted section metadata (rev6/7).
     size_t sectionMetadataBytes=64u<<20;
+    bool diskSectionTimeline=false; // opt-in native-only rev6/7 timeline
 };
 // Desktop opt-in only. CLI tools continue to use explicit flags and the
 // ordinary default. Reject malformed or zero limits, never silently wrap.
@@ -41,6 +42,10 @@ inline GhxPageOptions ghxDesktopAdmission(){
         if(text.empty()||r.ec!=std::errc{}||r.ptr!=text.data()+text.size()||!value||value>SIZE_MAX)
             throw std::runtime_error("invalid GHX_SECTION_METADATA_BYTES (expected positive native-size integer)");
         o.sectionMetadataBytes=size_t(value);
+    }
+    if(const char* disk=std::getenv("GHX_DISK_SECTIONS")){
+        std::string_view flag(disk);if(flag!="0"&&flag!="1")throw std::runtime_error("GHX_DISK_SECTIONS must be 0 or 1");
+        o.diskSectionTimeline=flag=="1";
     }
     return o;
 }

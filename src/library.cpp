@@ -260,7 +260,7 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
     }
 #ifdef GH_ENABLE_GHX
     if (p.paged) {
-        try {ghxMinScrollMultiplier(p.chart);}
+        try {ghxMinScrollMultiplier(p.chart);if(p.chart.sectionTimeline&&ghxNeedsPsych(p.chart))throw std::runtime_error("GHX disk sections require native gameplay without Psych scripts/events");}
         catch(const std::exception& ex){p.error=ex.what();p.paged.reset();return p;}
         if (!p.paged->count()) {p.error="chart has no notes";return p;}
         if (!p.inst && !p.voiceP && !p.voiceO) {p.error="Paged GHX requires playable audio";return p;}
