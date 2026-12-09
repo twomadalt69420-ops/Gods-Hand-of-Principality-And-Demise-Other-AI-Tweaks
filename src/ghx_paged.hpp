@@ -24,6 +24,8 @@ public:
     const std::vector<GhxPageNote>& restorePage(size_t pageIndex);
     // Return page-local offset of first head >= target; original physical IDs retained.
     size_t seek(double target);
+    // Locate an exact global physical ordinal, independent of timestamp.
+    size_t seekOrdinal(uint64_t ordinal);
     const std::vector<GhxPageNote>& currentPage() const;
     uint64_t currentOrdinal() const;
     // Read-only crossing sustains (head < target < end). Does not move the gameplay cursor.

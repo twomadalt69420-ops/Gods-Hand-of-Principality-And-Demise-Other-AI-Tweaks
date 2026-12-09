@@ -265,6 +265,11 @@ if(GH_BUILD_TESTS)
     target_link_libraries(ghx_page_test PRIVATE gh_core)
     add_executable(ghx_paged_gameplay_test tests/ghx_paged_gameplay_test.cpp)
     target_link_libraries(ghx_paged_gameplay_test PRIVATE gh_core)
+    if(MSVC)
+      # Numerous independent Session snapshots in this regression executable.
+      # Each has arrays for 1024 lanes; avoid exhausting the default 1 MiB stack.
+      target_link_options(ghx_paged_gameplay_test PRIVATE /STACK:16777216)
+    endif()
   endif()
 endif()
 

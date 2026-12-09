@@ -50,6 +50,8 @@ static void run(const std::string& path,bool manual,bool large=false) {
              <<" score="<<page.session().score.str()<<'\n';
 }
 int main(int argc,char** argv) {
+    // Flush diagnostics before a possible OS-level failure (notably MSVC).
+    std::cout<<std::unitbuf;std::cerr<<std::unitbuf;
     try {
         check(argc==2,"expected fixture directory");
         auto dir=std::filesystem::path(argv[1]);auto path=[&](const char* n){return(dir/n).string();};
@@ -108,6 +110,21 @@ int main(int argc,char** argv) {
          e.name="Set Property";c.events.push_back(e);refused=false;
          try{ghxMinScrollMultiplier(c);}catch(const std::runtime_error&){refused=true;}
          check(refused,"arbitrary event not rejected");}
+        // Exact ordinal access is independent of temporal order and
+        // does not collapse coincident note heads.
+        for(size_t bytes:{size_t(0),size_t(1u<<20)}){
+            GhxPageOptions o;o.gameplayIndexBytes=bytes;
+            GhxGameplaySource s(path("indexed.ghx"),"Normal",true,o,2);
+            for(uint64_t id:{4ULL,0ULL,3ULL,1ULL,2ULL}){
+                auto row=s.seekOrdinal(id);
+                check(s.currentPage().at(row).id==id,"ordinal lookup");
+            }
+            bool rejected=false;try{s.seekOrdinal(5);}catch(const std::runtime_error&){rejected=true;}
+            check(rejected,"out-of-range ordinal");
+            GhxGameplaySource empty(path("empty.ghx"),"Normal",true,o,2);
+            rejected=false;try{empty.seekOrdinal(0);}catch(const std::runtime_error&){rejected=true;}
+            check(rejected,"empty ordinal lookup");
+        }
         // A nonzero in-memory prefix must survive migration to the spool.
         {GhxPageIndex<uint64_t> index(2*sizeof(uint64_t));
          index.append(10);index.append(20);check(!index.diskBacked(),"premature spill");

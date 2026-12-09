@@ -1,5 +1,9 @@
 name: GHX native extreme scale
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ghx-native-scale.yml'
   workflow_dispatch:
     inputs:
       notes:
@@ -25,7 +29,7 @@ jobs:
       - run: cmake --build build/ghx --target ghx-scale-generate ghx-paged-play --parallel 2
       - name: Write and fully verify native explicit archive
         env:
-          NOTES: ${{ inputs.notes }}
+          NOTES: ${{ inputs.notes || '4294967297' }}
         run: |
           set -o pipefail
           mkdir -p build/native-scale
@@ -33,11 +37,11 @@ jobs:
           python3 -c 'import json,sys; assert json.load(open("build/native-scale/write.json"))["verified_notes"] == int(sys.argv[1])' "$NOTES"
       - name: Full gameplay admission with disk-backed index
         env:
-          NOTES: ${{ inputs.notes }}
+          NOTES: ${{ inputs.notes || '4294967297' }}
         run: |
           set -o pipefail
-          /usr/bin/time -v -o build/native-scale/admission-time.txt build/ghx/ghx-paged-play build/native-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 | tee build/native-scale/admission.json
-          python3 -c 'import json,sys; x=json.load(open("build/native-scale/admission.json")); assert x["verified_notes"] == int(sys.argv[1]) and x["disk_backed"]' "$NOTES"
+          /usr/bin/time -v -o build/native-scale/admission-time.txt build/ghx/ghx-paged-play build/native-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 --verify-ordinals | tee build/native-scale/admission.json
+          python3 -c 'import json,sys; x=json.load(open("build/native-scale/admission.json")); n=int(sys.argv[1]); assert x["verified_notes"] == n and x["disk_backed"]; assert x["verified_ordinals"] == sorted({0,n-1}|{i for i in (2**32-2,2**32-1,2**32) if i<n})' "$NOTES"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

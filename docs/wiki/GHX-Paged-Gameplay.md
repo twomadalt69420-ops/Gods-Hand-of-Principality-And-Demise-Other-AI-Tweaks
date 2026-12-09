@@ -310,3 +310,13 @@ reference can increase the background-hold entry size; no memory savings
 are claimed. A regression crosses the actual UINT32_MAX physical ordinal
 boundary while resolving overlapping holds and compacting a copied session.
 Generator-only changes also trigger the integration smoke workflow.
+
+The gameplay source now supports exact physical ordinal lookup through the
+verified RAM/disk page index, independent of coincident timestamps. Native
+scale admission additionally reads and verifies the first/last records and
+all available ordinals surrounding UINT32_MAX (`--verify-ordinals`).
+The workflow change starts a 2^32+1-record synthetic run. MSVC regression
+executables with many local Session snapshots receive a 16 MiB stack and
+flush diagnostics immediately; this addresses a plausible Windows stack
+limit, but the prior exit-code-1 failure had no diagnostic and its root
+cause remains unconfirmed until a new Windows run passes.

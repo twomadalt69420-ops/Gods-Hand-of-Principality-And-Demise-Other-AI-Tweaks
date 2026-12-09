@@ -172,6 +172,16 @@ size_t GhxGameplaySource::seek(double target) {
     const auto& v=restorePage(index);
     return size_t(std::lower_bound(v.begin(),v.end(),target,[](const GhxPageNote& n,double t){return n.note.time<t;})-v.begin());
 }
+size_t GhxGameplaySource::seekOrdinal(uint64_t ordinal){
+    require(ordinal<count(),"GHX physical ordinal outside archive");
+    auto after=impl_->fingerprints.partition([&](const auto& page){return page.first<=ordinal;});
+    require(after>0,"GHX ordinal index missing prefix");
+    const auto& page=restorePage(after-1);
+    require(!page.empty()&&ordinal>=page.front().id&&ordinal-page.front().id<page.size(),"GHX ordinal index mismatch");
+    auto row=size_t(ordinal-page.front().id);
+    require(page[row].id==ordinal,"GHX physical ordinal mismatch");
+    return row;
+}
 const std::vector<GhxPageNote>& GhxGameplaySource::currentPage() const{return impl_->cache;}
 uint64_t GhxGameplaySource::currentOrdinal() const{return impl_->ordinal-impl_->cache.size();}
 std::vector<GhxPageNote> GhxGameplaySource::crossingAt(double target,size_t maxRecords) {
