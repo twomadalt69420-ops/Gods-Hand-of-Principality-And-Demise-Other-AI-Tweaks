@@ -183,6 +183,15 @@ int main(int argc,char** argv) {
                 const auto beat=a.beatAt(ms);check(a.msAtBeat(beat)==b.msAtBeat(beat),"disk inverse timing");
             }
             for(size_t i=0;i<a.sectionCount();++i){auto ms=a.sections[i].timeMs;check(a.sectionAt(ms)==b.sectionAt(ms)&&a.beatAt(ms)==b.beatAt(ms)&&a.bpmAt(ms)==b.bpmAt(ms),"disk exact section boundary");}
+            // Reverse, repeated and nonmonotone queries must not reuse
+            // an interval from a different section or tempo change.
+            for(unsigned repeat=0;repeat<3;++repeat)for(size_t i=a.sectionCount();i>0;--i){
+                auto boundary=a.sections[i-1].timeMs;
+                for(double ms:{boundary+0.125,boundary,boundary-0.125,boundary+0.125}){
+                    check(a.sectionAt(ms)==b.sectionAt(ms)&&a.focusAt(ms)==b.focusAt(ms)&&a.bpmAt(ms)==b.bpmAt(ms)&&a.beatAt(ms)==b.beatAt(ms),"disk cached interval");
+                    auto beat=a.beatAt(ms);check(a.msAtBeat(beat)==b.msAtBeat(beat),"disk cached inverse");
+                }
+            }
             while(!resident.done()){
                 auto& x=resident.next();auto& y=paged.next();check(x.size()==y.size(),"disk note count");
                 for(size_t i=0;i<x.size();++i)check(x[i].id==y[i].id&&x[i].note.flags==y[i].note.flags&&x[i].note.side==y[i].note.side&&x[i].note.lane==y[i].note.lane&&x[i].note.time==y[i].note.time&&x[i].note.length==y[i].note.length,"disk mapped note");
@@ -191,6 +200,10 @@ int main(int argc,char** argv) {
             Chart copy=b;copy.mirror();check(copy.focusAt(0)==(b.focusAt(0)^1),"disk mirror copy");
         }
         {GhxPageOptions disk;disk.diskSectionTimeline=true;
+         GhxGameplaySource psych(path("songs/ghx-disk-psych/ghx-disk-psych.ghx"),"Normal",true,disk);
+         const auto& meta=psych.metadata();
+         check(meta.sectionTimeline&&meta.sectionTimeline->crossFade(0)&&!meta.sectionTimeline->crossFade(1),"disk CrossFade flags");
+         check(meta.sectionInfo(1).alt&&meta.sectionInfo(2).gf,"disk Psych flags");
          for(auto name:{"rev7-corrupt-unused.ghx","indexed.ghx"}){
             bool rejected=false;try{GhxGameplaySource unsupported(path(name),"Normal",true,disk);}catch(const std::runtime_error&){rejected=true;}
             check(rejected,"unsupported disk section source");

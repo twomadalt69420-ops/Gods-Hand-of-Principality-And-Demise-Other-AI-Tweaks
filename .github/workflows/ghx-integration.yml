@@ -159,6 +159,17 @@ jobs:
           grep -F '[ghx-editor] events=0' build/ghx/timeline.log
           grep -F '[ghx-editor] audio ready' build/ghx/timeline.log
           grep -F '[ghx-editor] audio playback started' build/ghx/timeline.log
+      - name: Disk section timeline Psych scripts and section callbacks
+        run: |
+          GHX_DISK_SECTIONS=1 ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-disk-psych Normal --automation-wall-clock --quit-after 18 > build/ghx/disk-psych.log 2>&1
+          cat build/ghx/disk-psych.log
+          grep -F 'GHX_LUA_ADMITTED' build/ghx/disk-psych.log
+          grep -F 'GHX_LUA_WINDOW_OK' build/ghx/disk-psych.log
+          grep -F 'GHX_LUA_SPEED_EVENT' build/ghx/disk-psych.log
+          grep -F 'GHX_LUA_EXTERNAL_EVENT' build/ghx/disk-psych.log
+          grep -F 'GHX_DISK_SECTION_ONE' build/ghx/disk-psych.log
+          grep -F 'GHX_DISK_SECTION_TWO' build/ghx/disk-psych.log
+          grep -F '[ghx-paged] complete=1 loaded=5' build/ghx/disk-psych.log
       - name: Paged Psych opt-in script and native/external events
         run: |
           ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-psych Normal --automation-wall-clock --quit-after 18 > build/ghx/psych.log 2>&1

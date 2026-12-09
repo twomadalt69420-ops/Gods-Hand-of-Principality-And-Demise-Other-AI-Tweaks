@@ -278,6 +278,32 @@ function onEvent(name, v1, v2)
     if name == 'Change Song Name' then debugPrint('GHX_LUA_EXTERNAL_EVENT') end
 end
 """,encoding="utf-8")
+    # Same opt-in Psych song, now section-paged, with short sections
+    # so the ordinary graphical test observes onSectionHit.
+    disk_psych=root/"songs"/"ghx-disk-psych";disk_psych.mkdir(parents=True,exist_ok=True)
+    sections=[{"sectionNotes":[],"mustHitSection":True,"sectionBeats":0.125,"crossFade":True},
+              {"sectionNotes":[],"mustHitSection":False,"sectionBeats":0.125,"altAnim":True},
+              {"sectionNotes":[],"mustHitSection":True,"sectionBeats":4,"gfSection":True}]
+    archive(root/"disk-psych-source.ghx",notes,True,True,song_extra={
+        "ghxPagedScripts":True,"notes":sections,
+        "events":[[50,[["Change Scroll Speed","0.5","0"]]],
+                  [150,[["Change Scroll Speed","1","0.05"]]],
+                  [250,[["Add Camera Zoom","0.01","0.02"]]]]
+    })
+    paged_archive(root/"disk-psych-source.ghx",disk_psych/"ghx-disk-psych.ghx",revision=7)
+    for name in ("Inst.wav","events.json"):
+        shutil.copyfile(psych/name,disk_psych/name)
+    script=(psych/"paged.lua").read_text(encoding="utf-8")
+    (disk_psych/"paged.lua").write_text(script+"""
+function onSectionHit()
+    if curSection == 1 and mustHitSection == false and altAnim == true then
+        debugPrint('GHX_DISK_SECTION_ONE')
+    end
+    if curSection == 2 and mustHitSection == true and gfSection == true then
+        debugPrint('GHX_DISK_SECTION_TWO')
+    end
+end
+""",encoding="utf-8")
     bad=root/"songs"/"ghx-multiplier";bad.mkdir(parents=True,exist_ok=True)
     archive(bad/"ghx-multiplier.ghx",notes,True,True,song_extra={
         "events":[[50,[["Change Note Multiplier","100",""]]]]

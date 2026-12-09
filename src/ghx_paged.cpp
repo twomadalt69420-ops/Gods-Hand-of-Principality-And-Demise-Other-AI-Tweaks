@@ -29,6 +29,28 @@ class DiskSectionTimeline final : public ChartSectionTimeline {
     mutable std::mutex mutex_;
     mutable size_t cached_=SIZE_MAX;
     mutable Row row_{};
+    // Cache the exact half-open range for which an upper-bound lookup
+    // returns the same prefix count. Separate caches for time and beats.
+    template<class T> struct Lookup {
+        double lower=0,upper=0;
+        size_t count=0;
+        T value{};
+        bool valid=false;
+    };
+    mutable Lookup<Row> sectionLookup_;
+    mutable Lookup<TempoPoint> timeLookup_,beatLookup_;
+    template<class T,class Key>
+    static const Lookup<T>& locate(const GhxPageIndex<T>& index,Lookup<T>& cache,double query,Key key){
+        if(cache.valid&&query>=cache.lower&&query<cache.upper)return cache;
+        const auto n=index.partition([&](const T& x){return key(x)<=query;});
+        cache.count=n;
+        if(index.size())cache.value=index.at(n?n-1:0);
+        const auto inf=std::numeric_limits<double>::infinity();
+        cache.lower=n?key(cache.value):-inf;
+        cache.upper=n<index.size()?(n?key(index.at(n)):key(cache.value)):inf;
+        cache.valid=std::isfinite(query);
+        return cache;
+    }
 public:
     explicit DiskSectionTimeline(double bpm):last_{0,bpm,0}{tempo_.append(last_);}
     void append(const SectionInfo& s,bool tempoChanged,bool crossFade){
@@ -54,18 +76,17 @@ public:
     }
     int at(double ms)const override{
         std::lock_guard<std::mutex> lock(mutex_);
-        auto n=sections_.partition([&](const Row& x){return x.time<=ms;});
-        return n?int(n-1):-1;
+        const auto& hit=locate(sections_,sectionLookup_,ms,[](const Row& x){return x.time;});
+        if(hit.count){cached_=hit.count-1;row_=hit.value;}
+        return hit.count?int(hit.count-1):-1;
     }
     TempoPoint tempoAt(double ms)const override{
         std::lock_guard<std::mutex> lock(mutex_);
-        auto n=tempo_.partition([&](const TempoPoint& x){return x.timeMs<=ms;});
-        return tempo_.at(n?n-1:0);
+        return locate(tempo_,timeLookup_,ms,[](const TempoPoint& x){return x.timeMs;}).value;
     }
     TempoPoint tempoAtBeat(double beat)const override{
         std::lock_guard<std::mutex> lock(mutex_);
-        auto n=tempo_.partition([&](const TempoPoint& x){return x.beat<=beat;});
-        return tempo_.at(n?n-1:0);
+        return locate(tempo_,beatLookup_,beat,[](const TempoPoint& x){return x.beat;}).value;
     }
 };
 struct RawNote {double time,length;int lane;std::string type;bool alt=false;};

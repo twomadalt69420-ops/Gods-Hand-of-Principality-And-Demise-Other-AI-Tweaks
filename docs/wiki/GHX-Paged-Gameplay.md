@@ -433,3 +433,11 @@ internal/external events is removed; the existing GHX script opt-in and
 event whitelist still apply. The paged GF-majority behavior is unchanged
 (no full resident note scan). Arbitrary extras remain in archive pages;
 this runtime timeline exposes only fields interpreted by gameplay.
+
+Disk section and tempo searches cache their last exact half-open interval,
+with independent time/beat caches; repeated frame queries avoid binary
+search and file seeks. Exact boundaries, backwards and repeated lookups
+remain covered by tests. A revision 7 graphical fixture exercises the
+existing restricted GHX Lua window, internal/external events, CrossFade
+flags and section callbacks with short sections. Full Psych compatibility
+is not implied; the existing supported-script restrictions still apply.
