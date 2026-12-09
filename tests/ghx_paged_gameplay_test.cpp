@@ -264,6 +264,38 @@ int main(int argc,char** argv) {
          check(refused,"wide index wrapped into resident prefix");
          static_assert(std::is_same_v<decltype(index.size()),uint64_t>);
          static_assert(std::is_same_v<decltype(index.partition([](auto){return true;})),uint64_t>);}
+        // Hierarchical fences and bounded contiguous reads: identical
+        // partition counts with duplicate values, random/backward seeks,
+        // and forced fence coarsening. Compare against uncached disk I/O.
+        {
+            constexpr uint64_t n=32771;
+            GhxPageIndex<uint64_t> plain(0,0,sizeof(uint64_t));
+            GhxPageIndex<uint64_t> fast(0),coarse(5*sizeof(uint64_t),8*sizeof(uint64_t),256);
+            for(uint64_t i=0;i<n;++i){plain.append(i/17);fast.append(i/17);coarse.append(i/17);}
+            plain.seal();fast.seal();coarse.seal();
+            check(coarse.fenceStride()>256,"fence coarsening not exercised");
+            for(uint64_t k=0;k<256;++k){
+                const uint64_t query=(k*104729+31)%2000;
+                for(bool inclusive:{false,true}){
+                    const uint64_t expected=std::min(n,(query+uint64_t(inclusive))*17);
+                    auto before=[&](uint64_t x){return inclusive?x<=query:x<query;};
+                    check(plain.partition(before)==expected&&fast.partition(before)==expected&&coarse.partition(before)==expected,
+                          "hierarchical exact partition");
+                }
+            }
+            check(fast.diskReadCalls()*4<plain.diskReadCalls(),"hierarchical disk reads not reduced");
+            check(coarse.at(n-1)==(n-1)/17&&coarse.at(0)==0&&coarse.at(257)==257/17,"block cache random access");
+            check(fast.partition([](auto){return false;})==0&&fast.partition([](auto){return true;})==n,
+                  "hierarchical extreme prefix");
+            GhxPageIndex<uint64_t> empty(0);empty.seal();
+            check(empty.partition([](auto){return true;})==0,"empty hierarchical index");
+            GhxPageIndex<uint64_t> equal(0,2*sizeof(uint64_t),32);
+            for(unsigned i=0;i<2049;++i)equal.append(7);
+            equal.seal();
+            check(equal.partition([](auto x){return x<7;})==0&&equal.partition([](auto x){return x<=7;})==2049,
+                  "duplicate fence boundary");
+            std::cout<<"hierarchical disk reads: "<<fast.diskReadCalls()<<" vs "<<plain.diskReadCalls()<<'\n';
+        }
         // Cross-block page boundaries must match admission's physical cursors.
         for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev3-unindexed.ghx"}){
             for(size_t rows:{1u,2u,5u,6u}){
