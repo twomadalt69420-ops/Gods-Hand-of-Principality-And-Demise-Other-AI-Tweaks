@@ -170,3 +170,11 @@ and each gameplay page still checks its SHA-256 fingerprint and ordinal.
 Temporary disk exhaustion or I/O errors fail admission/read rather than
 silently dropping integrity checks. The index is not persistent and does
 not allow skipping the initial full validation on reopening.
+
+Diagnostic `ghx-paged-play FILE --admission-only --max-notes N
+--gameplay-index-bytes 0` measures full gameplay admission without simulating
+frames. The scale workflow tests this forced-disk route on 100M synthetic
+records, then runs the existing exact JSON roundtrip and edit checks. Only
+generated JSON intermediates are deleted after their digests have been
+checked/retained; archives and reports remain. This is not a real-time
+100M-note gameplay test, and it does not lift the active-note cap.

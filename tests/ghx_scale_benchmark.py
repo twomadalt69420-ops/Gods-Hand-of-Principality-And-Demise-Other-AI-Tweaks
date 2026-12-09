@@ -62,17 +62,18 @@ def run(stage, args, folder, stages):
         raise RuntimeError(f"{stage} failed: {p.stderr}")
     return record
 
-def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib, page_rows):
+def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib, page_rows, discard_json, gameplay_admission):
     folder.mkdir()
     stages = {}
     report = {"notes": count, "profile": profile, "block_size": block_size,
               "platform": platform.platform(), "cpu_count": os.cpu_count(),
               "index_mib": index_mib, "cache_mib": cache_mib, "page_rows": page_rows,
+              "discard_json": discard_json, "gameplay_admission": gameplay_admission,
               "stages": stages, "status": "incomplete"}
     try:
         # Conservative free-space guard, including the native temporary outputs.
         free = shutil.disk_usage(folder).free
-        if free < count * 160 + (64 << 20):
+        if free < count * (64 if discard_json else 160) + (64 << 20):
             raise RuntimeError("insufficient free disk space for benchmark")
         source, archive = folder / "source.json", folder / "chart.ghx"
         exported, edited = folder / "export.json", folder / "edited.json"
@@ -94,6 +95,8 @@ def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib, 
         report["revision"] = revision
         report["ghx_bytes"] = archive.stat().st_size
         report["compression_ratio"] = report["source_bytes"] / report["ghx_bytes"]
+        print(json.dumps({k:report[k] for k in ("notes","revision","source_bytes","ghx_bytes","compression_ratio")}),flush=True)
+        if discard_json:source.unlink()
         # Dense page and full-chart traversal distinguish query from admission.
         for stage, begin, end, expected_count in [
             ("dense_query", 0, 1, min(count, GROUP)),
@@ -107,15 +110,27 @@ def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib, 
             if stats["peak_page_records"] > PAGE or stats["peak_page_raw_bytes"] > 8 << 20:
                 raise RuntimeError("page budget exceeded")
             r["query"] = stats
+        if gameplay_admission:
+            r = run("gameplay_admission", [binary / "ghx-paged-play", archive,
+                    "--admission-only", "--max-notes", count, "--page-records", 8192,
+                    "--gameplay-index-bytes", 0], folder, stages)
+            stats = json.loads(r["stdout"])
+            if stats["verified_notes"] != count or not stats["disk_backed"]:
+                raise RuntimeError("disk gameplay admission mismatch")
+            r["gameplay"] = stats
         run("export", [*admission, archive, "export-json", exported], folder, stages)
         if digest(exported) != report["source_sha256"]:
             raise RuntimeError("canonical source/export byte digest mismatch")
+        if discard_json:exported.unlink()
         ops = folder / "ops.txt"
         ops.write_text('replace 0 0 [0.000000000000000000001,0,0,"Benchmark edit"]\n', encoding="utf-8")
         run("edited_export", [*admission, archive, "apply", ops, edited], folder, stages)
         generate(expected, count, edited=True)
-        if digest(edited) != digest(expected):
+        expected_digest = digest(expected)
+        report["edited_sha256"] = expected_digest
+        if digest(edited) != expected_digest:
             raise RuntimeError("edited export differs from independent expected chart")
+        if discard_json:edited.unlink();expected.unlink()
         changed = folder / "edited.ghx"
         r = run("incremental_save", [*admission, archive, "apply", ops, changed, "--reuse-blocks",
                                       "--profile", profile, "--block-size", block_size, "--page-rows", page_rows], folder, stages)
@@ -125,8 +140,9 @@ def benchmark(binary, folder, count, profile, block_size, index_mib, cache_mib, 
         r["save"] = stats
         reexport = folder / "edited-reexport.json"
         run("incremental_verify", [*admission, changed, "export-json", reexport], folder, stages)
-        if digest(reexport) != digest(expected):
+        if digest(reexport) != expected_digest:
             raise RuntimeError("incremental archive differs from expected chart")
+        if discard_json:reexport.unlink()
         report["status"] = "passed"
     finally:
         (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -140,6 +156,8 @@ def main():
     p.add_argument("--profile", choices=["fast", "balanced", "max", "absolute"], default="fast")
     p.add_argument("--block-size", type=int, default=1 << 20)
     p.add_argument("--page-rows", type=int, default=0)
+    p.add_argument("--discard-json", action="store_true", help="remove generated JSON intermediates after hashing")
+    p.add_argument("--gameplay-admission", action="store_true", help="test full gameplay admission with disk-backed fingerprint index")
     p.add_argument("--index-mib", type=int, default=64)
     p.add_argument("--cache-mib", type=int, default=32)
     a = p.parse_args()
@@ -150,7 +168,7 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     reports = []
     for n in a.notes:
-        reports.append(benchmark(a.bin.resolve(), a.out.resolve() / f"n{n}", n, a.profile, a.block_size, a.index_mib, a.cache_mib, a.page_rows))
+        reports.append(benchmark(a.bin.resolve(), a.out.resolve() / f"n{n}", n, a.profile, a.block_size, a.index_mib, a.cache_mib, a.page_rows, a.discard_json, a.gameplay_admission))
     (a.out / "summary.json").write_text(json.dumps(reports, indent=2) + "\n", encoding="utf-8")
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ on:
           - '1000000'
           - '10000000'
           - '100000000'
-        default: '10000000'
+        default: '100000000'
       profile:
         type: choice
         options:
@@ -31,12 +31,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx-edit ghx-pages --parallel 2
+      - run: cmake --build build/ghx --target ghx-edit ghx-pages ghx-paged-play --parallel 2
       - name: Explicit note scale benchmark
         env:
-          NOTES: ${{ inputs.notes || '10000000' }}
+          NOTES: ${{ inputs.notes || '100000000' }}
           PROFILE: ${{ inputs.profile || 'fast' }}
-        run: python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes "$NOTES" --profile "$PROFILE" --page-rows 32
+        run: python3 tests/ghx_scale_benchmark.py --bin build/ghx --out build/scale --notes "$NOTES" --profile "$PROFILE" --page-rows 32 --discard-json --gameplay-admission
       - uses: actions/upload-artifact@v4
         if: always()
         with:

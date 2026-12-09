@@ -13,11 +13,18 @@ static uint64_t number(std::string_view text) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N]\n";return 2;}
+        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--gameplay-index-bytes N]\n";return 2;}
         GhxPagingConfig p;uint64_t step=4,maxSteps=10000000;
-        double begin=-1000;bool seek=false;
+        double begin=-1000;bool seek=false,admissionOnly=false;
         for(int i=2;i<argc;++i) {
-            std::string_view opt=argv[i];if(i+1==argc)throw std::runtime_error("missing option value");
+            std::string_view opt=argv[i];
+            if(opt=="--admission-only"){admissionOnly=true;continue;}
+            if(i+1==argc)throw std::runtime_error("missing option value");
+            if(opt=="--gameplay-index-bytes"){
+                std::string_view v=argv[++i];auto n=v=="0"?0:number(v);
+                if(n>SIZE_MAX)throw std::runtime_error("gameplay index budget exceeds native size");
+                p.sourceOptions.gameplayIndexBytes=size_t(n);continue;
+            }
             if(opt=="--seek-ms") {
                 std::string v=argv[++i];size_t pos=0;begin=std::stod(v,&pos);
                 if(pos!=v.size()||!std::isfinite(begin))throw std::runtime_error("invalid seek time");
@@ -30,6 +37,16 @@ int main(int argc,char** argv) {
             else if(opt=="--page-records"&&n<=65536)p.maxPageNotes=size_t(n);
             else if(opt=="--max-steps")maxSteps=n;
             else throw std::runtime_error("unknown option or invalid limit");
+        }
+        if(admissionOnly){
+            auto t0=std::chrono::steady_clock::now();
+            GhxGameplaySource source(argv[1],"Normal",true,p.sourceOptions,p.maxPageNotes);
+            if(!source.chronological())throw std::runtime_error("unordered gameplay chart");
+            auto t1=std::chrono::steady_clock::now();
+            std::cout<<"{\"verified_notes\":"<<source.count()<<",\"index_pages\":"<<source.indexPages()
+                     <<",\"disk_backed\":"<<(source.diskBackedIndex()?"true":"false")
+                     <<",\"index_seconds\":"<<std::chrono::duration<double>(t1-t0).count()<<"}\n";
+            return 0;
         }
         SessionConfig cfg;cfg.botplay=true;cfg.practice=seek;
         auto t0=std::chrono::steady_clock::now();GhxPagedSession session(argv[1],cfg,p);
