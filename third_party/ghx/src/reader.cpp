@@ -185,11 +185,11 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     U size=static_cast<U>(static_cast<std::streamoff>(end));
     seek(file_,0); auto header=read(file_,8);
     auto revision=le(header,4,4);
-    check(V(header).substr(0,4)=="GHX1" && (revision>=1 && revision<=5),"unsupported GHX header");
+    check(V(header).substr(0,4)=="GHX1" && (revision>=1 && revision<=7),"unsupported GHX header");
     revision_=static_cast<unsigned>(revision);
     seek(file_,size-52); auto footer=read(file_,52);
     auto tag=V(footer).substr(0,4);
-    check(revision_>=3?tag==(revision_==5?"GHP5":revision_==4?"GHP4":"GHP3"):(tag=="GHXE" || tag=="GHXZ"),"invalid GHX footer");
+    check(revision_>=3?tag==(revision_==7?"GHP7":revision_==6?"GHP6":revision_==5?"GHP5":revision_==4?"GHP4":"GHP3"):(tag=="GHXE" || tag=="GHXZ"),"invalid GHX footer");
     manifest_offset_=le(footer,4,8); U length=le(footer,12,8);
     check(manifest_offset_>=8 && manifest_offset_<=size-52 && length>0 &&
           length<=limits::manifest_bytes()+(revision_>=3?9u:0u) && length==size-52-manifest_offset_,"invalid manifest bounds");
@@ -236,9 +236,9 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         raw.resize(std::size_t(n));manifest_=std::move(raw);
     }
     auto root=parse(manifest_,limits::manifest_nodes());
-    check(root.type==Node::Object && root.object.size()==(revision_==5?9u:revision_>=3?8u:revision_==2?4u:3u),"invalid manifest schema");
+    check(root.type==Node::Object && root.object.size()==(revision_==7?14u:revision_==6?13u:revision_==5?9u:revision_>=3?8u:revision_==2?4u:3u),"invalid manifest schema");
     total_=unsigned_number(root.at("notes"));
-    if(revision_==5){
+    if(revision_==5||revision_==7){
         const auto& bank=root.at("models");
         check(bank.type==Node::Array&&bank.array.size()==5,"invalid model bank");
         for(unsigned i=0;i<5;++i){
@@ -266,7 +266,10 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
               (block_count || (manifest_offset_==8 && total_==0)),"invalid paged layout");
         paged_blocks_=static_cast<std::size_t>(block_count);page_rows_=static_cast<std::size_t>(rows);
         page_count_=paged_blocks_/page_rows_+(paged_blocks_%page_rows_!=0);
-        check((root_pos-directory_)%56==0 && (root_pos-directory_)/56==page_count_,"invalid paged directory extent");
+        U directory_end=revision_>=6?unsigned_number(root.at("section_start")):root_pos;
+        check(directory_<=directory_end && directory_end<=root_pos &&
+              (directory_end-directory_)%56==0 && (directory_end-directory_)/56==page_count_,
+              "invalid paged directory extent");
         const auto& digest=root.at("directory_sha256");
         check(digest.type==Node::String && digest.text.size()==64,"invalid directory hash");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
@@ -286,6 +289,33 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         std::string hex;constexpr char alphabet[]="0123456789abcdef";
         for(auto b:bytes){hex+=alphabet[b>>4];hex+=alphabet[b&15];}
         check(next==directory_ && hex==digest.text,"directory hash or extent mismatch");
+        if(revision_>=6){
+            section_count_=unsigned_number(root.at("section_count"));
+            auto section_rows=unsigned_number(root.at("section_rows"));
+            section_start_=directory_end;
+            section_directory_=unsigned_number(root.at("section_directory"));
+            check(section_count_<=(U(1)<<32) && section_rows>=1 && section_rows<=4096 &&
+                  section_start_<=section_directory_ && section_directory_<=root_pos,"invalid section bounds");
+            section_rows_=static_cast<std::size_t>(section_rows);
+            section_pages_=section_count_/section_rows_+(section_count_%section_rows_!=0);
+            check((root_pos-section_directory_)%48==0 &&
+                  (root_pos-section_directory_)/48==section_pages_,"invalid section directory extent");
+            const auto& expected=root.at("section_directory_sha256");
+            check(expected.type==Node::String && expected.text.size()==64,"invalid section directory hash");
+            check(EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"section directory hash init failed");
+            seek(file_,section_directory_);next=section_start_;
+            for(U i=0;i<section_pages_;++i){
+                auto entry=read(file_,48);
+                check(EVP_DigestUpdate(ctx.get(),entry.data(),entry.size())==1,"section directory hash failed");
+                auto pos=le(entry,0,8),stored=le(entry,8,4),raw=le(entry,12,4);
+                check(pos==next && stored>0 && stored<=raw && raw<=max_block &&
+                      next<=section_directory_ && stored<=section_directory_-next,"invalid section directory entry");
+                next+=stored;
+            }
+            check(EVP_DigestFinal_ex(ctx.get(),bytes.data(),&len)==1 && len==32,"section directory hash failed");
+            hex.clear();for(auto b:bytes){hex+=alphabet[b>>4];hex+=alphabet[b&15];}
+            check(next==section_directory_ && hex==expected.text,"section directory hash or extent mismatch");
+        }
     } else {
     const auto& blocks=root.at("blocks");
     check(blocks.type==Node::Array,"invalid block directory");
@@ -313,7 +343,7 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
     }
     }
     const auto& sections=root.at("chart").at("song").at("notes");
-    check(sections.type==Node::Array,"invalid chart sections");
+    check(sections.type==Node::Array && (revision_<6||sections.array.empty()),"invalid chart sections");
     for(const auto& section:sections.array) {
         check(section.type==Node::Object,"invalid section");
         auto it=section.object.find("sectionNotes");
@@ -322,6 +352,39 @@ Reader::Reader(const std::filesystem::path& path):file_(path,std::ios::binary) {
         section_notes_.push_back(present);
     }
 }
+void Reader::load_section_page(U page) {
+    check(revision_>=6 && page<section_pages_,"section page index out of range");
+    if(page==cached_section_page_)return;
+    seek(file_,section_directory_+page*48);auto entry=read(file_,48);
+    auto pos=le(entry,0,8),stored=le(entry,8,4),raw=le(entry,12,4);
+    check(pos>=section_start_ && pos<=section_directory_ &&
+          stored>0 && stored<=raw && raw<=max_block && stored<=section_directory_-pos,
+          "invalid section page entry");
+    seek(file_,pos);auto payload=read(file_,static_cast<std::size_t>(stored));
+    hash(payload,V(entry).substr(16,32));
+    auto data=stored==raw?std::move(payload):decode_block(1,payload,static_cast<std::size_t>(raw));
+    auto root=parse(data,limits::manifest_nodes());
+    auto count=std::min<U>(section_rows_,section_count_-page*section_rows_);
+    check(root.type==Node::Array && root.array.size()==count,"invalid section page count");
+    std::vector<bool> notes;notes.reserve(static_cast<std::size_t>(count));
+    for(const auto& section:root.array){
+        check(section.type==Node::Object,"invalid section page skeleton");
+        auto it=section.object.find("sectionNotes");bool present=it!=section.object.end();
+        check(!present || (it->second.type==Node::Array && it->second.array.empty()),"invalid section page notes");
+        notes.push_back(present);
+    }
+    section_page_json_=std::move(data);section_page_notes_=std::move(notes);cached_section_page_=page;
+}
+bool Reader::section_has_notes(U index){
+    check(index<sections(),"section index out of range");
+    if(revision_<6)return section_notes_[static_cast<std::size_t>(index)];
+    load_section_page(index/section_rows_);
+    return section_page_notes_[static_cast<std::size_t>(index%section_rows_)];
+}
+std::string Reader::section_page_json(U page){
+    load_section_page(page);return section_page_json_;
+}
+void Reader::validate_sections(){for(U i=0;i<section_pages_;++i)load_section_page(i);}
 void Reader::load_page(std::size_t page) {
     check(revision_>=3 && page<page_count_,"page index out of range");
     if(page==cached_page_)return;
@@ -444,7 +507,7 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
     check(raw>0&&raw<=max_block&&stored>0&&stored<=max_block&&
           count>0&&count<=raw/8&&count<=budget,"invalid block sizes or budget");
     auto packed=read(file_,static_cast<std::size_t>(stored));
-    check(codec!=27||revision_==5,"trained codec requires revision 5");
+    check(codec!=27||revision_==5||revision_==7,"trained codec requires revision 5 or 7");
     auto bytes=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
     hash(bytes,checksum);
     V data(bytes); std::size_t pos=0; U found=0,previous=0;
@@ -454,7 +517,7 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
     while(pos<data.size()) {
         check(data.size()-pos>=8,"truncated note record");
         U section=le(data,pos,4), n=le(data,pos+4,4); pos+=8;
-        check(section<section_notes_.size() && section_notes_[static_cast<std::size_t>(section)] &&
+        check(section<sections() && section_has_notes(section) &&
               (!found || section>=previous) && n>0 && n<=max_note && n<=data.size()-pos,
               "invalid note record");
         check(++found<=count && found<=budget,"actual note count exceeds declaration");
@@ -493,6 +556,7 @@ U Reader::visit_all(const NoteVisitor& visitor,U budget) {
 }
 U Reader::visit_all_addressed(const AddressedVisitor& visitor,U budget) {
     check(total_<=budget,"declared note count exceeds budget");
+    validate_sections();
     U count=0,previous=0; bool first=true;
     for(std::size_t i=0;i<blocks();++i) {
         U row=0;std::size_t offset=0;

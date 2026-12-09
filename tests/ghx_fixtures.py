@@ -89,7 +89,7 @@ def trained_zero_stream(size):
         state=(state//frequency<<12)+state%frequency
     return struct.pack("<I",state)+bytes(reversed(stream))
 
-def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revision=3, trained=False, bad_bank=False, entropy=False, wrong_bank=False):
+def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revision=3, trained=False, bad_bank=False, entropy=False, wrong_bank=False, corrupt_section=False):
     # Independent rev3 directory construction from a flat rev2 fixture.
     data=source.read_bytes()
     tag,offset,length,_=struct.unpack("<4sQQ32s",data[-52:])
@@ -145,9 +145,28 @@ def paged_archive(source, dest, rows=2, indexed=True, corrupt_bounds=False, revi
     manifest={"chart":root["chart"],"notes":root["notes"],"blocks":len(root["blocks"]),
               "page_rows":rows,"block_end":offset,"directory":directory,
               "directory_sha256":hashlib.sha256(directory_bytes).hexdigest(),"indexed":indexed}
-    if revision==5:
+    if revision in (5,7):
         model=[3841]+[1]*255 if entropy and not wrong_bank else [1 if bad_bank else 16]*256
         manifest["models"]=[model[:] for _ in range(5)]
+    if revision>=6:
+        sections=manifest["chart"]["song"]["notes"]
+        manifest["chart"]["song"]["notes"]=[]
+        manifest["section_count"]=len(sections)
+        manifest["section_rows"]=1
+        manifest["section_start"]=len(out)
+        section_entries=[]
+        for i,section in enumerate(sections):
+            raw=json.dumps([section],separators=(",",":")).encode()
+            packed=zlib.compress(raw)
+            if len(packed)>=len(raw):packed=raw
+            section_entries.append(struct.pack("<QII32s",len(out),len(packed),len(raw),hashlib.sha256(packed).digest()))
+            if corrupt_section and i==len(sections)-1:
+                packed=bytes([packed[0]^1])+packed[1:]
+            out+=packed
+        manifest["section_directory"]=len(out)
+        directory_bytes=b"".join(section_entries)
+        manifest["section_directory_sha256"]=hashlib.sha256(directory_bytes).hexdigest()
+        out+=directory_bytes
     raw=json.dumps(manifest,separators=(",",":")).encode()
     envelope=b"\0"+struct.pack("<Q",len(raw))+raw
     pos=len(out);out+=envelope
@@ -175,6 +194,9 @@ def main():
     paged_archive(root/"trained-source.ghx",root/"rev5-trained.ghx",revision=5,trained=True)
     archive(root/"entropy-source.ghx",[(0,[0,0,0])]*384,True,True,chunk=128)
     paged_archive(root/"entropy-source.ghx",root/"rev5-entropy.ghx",revision=5,entropy=True)
+    paged_archive(root/"entropy-source.ghx",root/"rev6.ghx",revision=6)
+    paged_archive(root/"entropy-source.ghx",root/"rev7.ghx",revision=7,entropy=True)
+    paged_archive(root/"entropy-source.ghx",root/"rev7-corrupt-unused.ghx",revision=7,entropy=True,corrupt_section=True)
     paged_archive(root/"entropy-source.ghx",root/"rev5-wrong-model.ghx",revision=5,entropy=True,wrong_bank=True)
     paged_archive(root/"rev3-source.ghx",root/"rev3-wrong-bounds.ghx",corrupt_bounds=True)
     paged_archive(root/"rev3-source.ghx",root/"rev3-unindexed.ghx",indexed=False)

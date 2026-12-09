@@ -45,6 +45,21 @@ int main(int argc,char** argv){
             rejects([&]{rd.read_verified_raw_block(rd.blocks());});
         }
         {ghx::Reader wrong(dir/"rev3-wrong-bounds.ghx");rejects([&]{wrong.read_verified_raw_block(0);});}
+        // Section metadata pages, including unused sections, are checked
+        // independently of note blocks. Root song.notes stays empty.
+        for(auto name:{"rev6.ghx","rev7.ghx"}){
+            auto file=dir/name;ghx::Reader rd(file);
+            check(rd.revision()>=6&&rd.sections()==3&&rd.section_pages()==3&&rd.section_page_rows()==1,"section directory");
+            check(rd.section_has_notes(2)&&rd.section_page_json(1)=="[{\"sectionNotes\":[],\"mustHitSection\":false}]","section page contents");
+            check(rd.visit_all()==384,"section-paged note count");
+            ghx::TemporalReader temporal(file);check(temporal.fully_verified()&&temporal.query("-1","1")==384,"section-paged temporal query");
+            rejects([&]{rd.section_page_json(3);});rejects([&]{rd.section_has_notes(3);});
+            rejects([&]{GhxEditor unsupported(file);});
+        }
+        {ghx::Reader corrupt(dir/"rev7-corrupt-unused.ghx");
+         check(corrupt.visit_block(0)==128,"unused section should not block local access");
+         rejects([&]{corrupt.visit_all();});
+         rejects([&]{ghx::TemporalReader invalid(dir/"rev7-corrupt-unused.ghx");});}
         GhxEditor e(src);check(e.count()==5,"original count");
         e.reset("99","101");auto firstCursor=e.cursor();
         auto page=e.next(1);check(page.records.size()==1&&!page.done,"page one");

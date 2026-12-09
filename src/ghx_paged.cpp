@@ -110,6 +110,7 @@ struct GhxGameplaySource::Impl {
             ++total;++pageCount;pageBytes+=cost;
         },[&](std::string_view manifest){
             json::Document doc;require(doc.parse(manifest),"invalid GHX manifest");
+            require(!doc.get(doc.root(),"section_count"),"section-paged GHX gameplay not yet supported");
             auto root=doc.get(doc.root(),"chart");require(root&&root->type==json::Type::Object,"missing GHX chart");
             auto song=doc.get(*root,"song");require(song&&song->type==json::Type::Object,"missing GHX song");
             auto sections=doc.get(*song,"notes");

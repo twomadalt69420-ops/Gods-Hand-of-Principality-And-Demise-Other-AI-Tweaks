@@ -186,6 +186,7 @@ struct GhxEditor::Impl {
     size_t historyUsed=0;
     Impl(const fs::path& p,GhxEditOptions o)
       :path(p),opts(o),sourceHash(fileHash(p)),reader(p),pages(utf8(p),o.reader),chart(skeleton(reader.manifest_json())) {
+        require(reader.revision()<6,"section-paged GHX editor not yet supported");
         require(o.maxEdits>0&&o.editBytes>0,"invalid edit budget");
         require(reader.declared_notes()==pages.notes()&&sourceHash==fileHash(path),"source changed during admission");
         json::Document doc;require(doc.parse(chart),"unsupported chart metadata");

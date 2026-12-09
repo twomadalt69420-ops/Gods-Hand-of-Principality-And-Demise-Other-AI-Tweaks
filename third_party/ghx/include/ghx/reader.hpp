@@ -60,6 +60,13 @@ public:
     std::array<std::string,3> block_bounds(std::size_t index);
     std::size_t directory_pages() const noexcept { return page_count_; }
     std::size_t directory_page_rows() const noexcept { return page_rows_; }
+    std::uint64_t sections() const noexcept {return revision_>=6?section_count_:section_notes_.size();}
+    std::uint64_t section_pages() const noexcept {return section_pages_;}
+    std::size_t section_page_rows() const noexcept {return section_rows_;}
+    bool section_has_notes(std::uint64_t index);
+    std::string section_page_json(std::uint64_t page);
+    void validate_sections();
+    // Rev6/7 root contains empty song.notes; sections live in authenticated pages.
     const std::string& manifest_json() const noexcept { return manifest_; }
     // Visit one block, checking its hash, framing and records. Does not
     // establish integrity of other blocks or the declared global count.
@@ -89,6 +96,12 @@ private:
     std::uint64_t directory_=0;
     bool paged_indexed_=false;
     ModelBank models_{};
+    std::uint64_t section_count_=0,section_pages_=0,section_start_=0,section_directory_=0;
+    std::size_t section_rows_=0;
+    std::uint64_t cached_section_page_=static_cast<std::uint64_t>(-1);
+    std::vector<bool> section_page_notes_;
+    std::string section_page_json_;
+    void load_section_page(std::uint64_t page);
     void load_page(std::size_t page);
     std::uint64_t block_offset(std::size_t index);
 };

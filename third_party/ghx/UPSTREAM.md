@@ -17,3 +17,5 @@ The forced codec test independently constructs explicit raw records and
 checks exact roundtrips for each supported ID, plus the absolute profile.
 
 Codec implementation synchronized to standalone 71d28b8e5f2e875141fbee4934afc5461d2b5719. Forced standalone block roundtrips now cover IDs 0–26; the trained-model decoder (27) requires a manifest model bank and is not yet admitted by the fork's archive reader. Revision 4/5 header integration is separate.
+
+Section-paged revision 6/7 reader synchronized to standalone ad9a3481154093d7457dc7775f7d1f236d0e448d. Retains the fork's addressed visits, verified raw buffers, SAX note validator and integer bounds. Separate section directory and one-page cache; full admission checks unused pages. Low-level temporal queries support 6/7, while resident import, gameplay and editor explicitly reject until their metadata adapters are implemented. No revision 6/7 writer yet.
