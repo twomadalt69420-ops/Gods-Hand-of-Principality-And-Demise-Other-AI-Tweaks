@@ -1,6 +1,8 @@
 #include "ghx/temporal.hpp"
 #include "ghx/codec.hpp"
 #include <algorithm>
+#include <charconv>
+#include <limits>
 #include <future>
 #include <list>
 #include <numeric>
@@ -169,26 +171,64 @@ std::array<std::string,3> temporal_bounds(V raw) {
     };
     return {spelling(lo),spelling(hi),spelling(end)};
 }
-std::string shift_note_time(V note,std::int64_t delta_ms) {
+namespace {
+Time add_integer(Time a,std::int64_t delta) {
+    if(!delta)return a;
+    auto b=Time::parse(std::to_string(delta));
+    if(b.sign<0){a.sign=-a.sign;b.sign=-b.sign;auto sum=endpoint(a,b);sum.sign=-sum.sign;return sum;}
+    return endpoint(a,b);
+}
+std::string decimal_token(const Time& t) {
+    if(!t.sign)return "0";
+    auto exponent=t.point-static_cast<std::int64_t>(t.digits.size());
+    check(exponent>=-1000000000&&exponent<=1000000000,"edit exponent exceeds limit");
+    return (t.sign<0?std::string("-"):std::string())+t.digits+"e"+std::to_string(exponent);
+}
+}
+std::string transform_note(V note,std::int64_t time_delta,std::int64_t lane_delta,std::int64_t sustain_delta) {
     validate_note_json(note);
-    if(!delta_ms)return std::string(note);
+    if(!time_delta&&!lane_delta&&!sustain_delta)return std::string(note);
     std::size_t p=0;while(p<note.size()&&space(note[p]))++p;
     check(p<note.size()&&note[p++]=='[',"invalid note array");
-    while(p<note.size()&&space(note[p]))++p;
-    auto first=p;
-    while(p<note.size()&&note[p]!=','&&!space(note[p]))++p;
-    auto a=Time::parse(note.substr(first,p-first));
-    auto b=Time::parse(std::to_string(delta_ms));
-    Time sum;
-    if(b.sign<0){a.sign=-a.sign;b.sign=-b.sign;sum=endpoint(a,b);sum.sign=-sum.sign;}
-    else sum=endpoint(a,b);
-    auto exponent=sum.point-static_cast<std::int64_t>(sum.digits.size());
-    check(exponent>=-1000000000&&exponent<=1000000000,"shift exponent exceeds limit");
-    auto token=sum.sign?(sum.sign<0?std::string("-"):std::string())+sum.digits+"e"+std::to_string(exponent):std::string("0");
-    std::string result(note.substr(0,first));result+=token;result+=note.substr(p);
-    check(result.size()<=max_note,"shifted note exceeds size limit");
+    std::array<std::pair<std::size_t,std::size_t>,3> spans{};
+    for(std::size_t i=0;i<spans.size();++i){
+        while(p<note.size()&&space(note[p]))++p;
+        auto first=p;
+        while(p<note.size()&&note[p]!=','&&note[p]!=']'&&!space(note[p]))++p;
+        spans[i]={first,p};
+        while(p<note.size()&&space(note[p]))++p;
+        if(i<2)check(p<note.size()&&note[p++]==',',"invalid note separator");
+    }
+    std::array<std::string,3> replacements;
+    auto token=[&](std::size_t i){return note.substr(spans[i].first,spans[i].second-spans[i].first);};
+    if(time_delta)replacements[0]=decimal_token(add_integer(Time::parse(token(0)),time_delta));
+    if(lane_delta){
+        std::int64_t lane=0;auto s=token(1);
+        auto r=std::from_chars(s.data(),s.data()+s.size(),lane);
+        check(r.ec==std::errc{}&&r.ptr==s.data()+s.size(),"raw lane exceeds edit range");
+        check(lane_delta>0?lane<=std::numeric_limits<std::int64_t>::max()-lane_delta:
+            lane>=std::numeric_limits<std::int64_t>::min()-lane_delta,"raw lane overflow");
+        lane+=lane_delta;check(lane>=0,"raw lane cannot be negative");
+        replacements[1]=std::to_string(lane);
+    }
+    if(sustain_delta){
+        auto duration=add_integer(Time::parse(token(2)),sustain_delta);
+        check(duration.sign>=0,"sustain cannot be negative");
+        replacements[2]=decimal_token(duration);
+    }
+    std::string result;std::size_t cursor=0;
+    for(std::size_t i=0;i<spans.size();++i){
+        if(replacements[i].empty())continue;
+        result.append(note.substr(cursor,spans[i].first-cursor));result+=replacements[i];
+        cursor=spans[i].second;
+    }
+    result.append(note.substr(cursor));
+    check(result.size()<=max_note,"transformed note exceeds size limit");
     validate_note_json(result);interval(result);
     return result;
+}
+std::string shift_note_time(V note,std::int64_t delta_ms) {
+    return transform_note(note,delta_ms,0,0);
 }
 bool note_matches_interval(V note,V start,V stop,QueryMode mode) {
     auto begin=Time::parse(start),end=Time::parse(stop);

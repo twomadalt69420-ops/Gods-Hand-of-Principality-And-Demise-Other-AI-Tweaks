@@ -130,3 +130,9 @@ preview is visual only; release commits one exact integer-millisecond batch,
 Escape or focus loss cancels it. The drag is limited to one viewport width
 (1000 ms per gesture); use M for larger signed shifts. Ctrl+click can deselect
 all records. Single-record JSON edit/revert requires exactly one selection.
+
+The core `transformMany` applies time, raw lane and sustain deltas together
+as one atomic undo step. Only modified numeric tokens are rewritten. Lane
+arithmetic is checked signed 64-bit integer arithmetic; a negative resulting
+lane or duration, overflow or exact decimal span failure rejects the entire
+transaction. No automatic lane wrapping or section relocation is performed.

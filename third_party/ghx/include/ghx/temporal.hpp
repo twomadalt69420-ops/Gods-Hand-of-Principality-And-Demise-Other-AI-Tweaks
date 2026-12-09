@@ -15,6 +15,11 @@ struct StreamingOptions {
 enum class QueryMode { starts, overlaps };
 // Shift only the timestamp token, using bounded exact decimal arithmetic.
 std::string shift_note_time(std::string_view note,std::int64_t delta_ms);
+// Exact relative edits to the first three fields. Unchanged tokens and all
+// other bytes are preserved. Lane and resulting duration must be nonnegative
+// if edited; no gameplay lane wrapping or section reassignment is implicit.
+std::string transform_note(std::string_view note,std::int64_t time_delta,
+                           std::int64_t lane_delta,std::int64_t sustain_delta);
 // Match one structurally validated note with the archive's exact decimal semantics.
 bool note_matches_interval(std::string_view note,std::string_view begin,
                            std::string_view end,QueryMode mode=QueryMode::starts);

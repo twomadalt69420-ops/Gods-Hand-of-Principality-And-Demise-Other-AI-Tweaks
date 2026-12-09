@@ -387,9 +387,12 @@ void GhxEditor::eraseMany(const std::vector<GhxEditAddress>& addresses){
     p.recordTransaction(std::move(tx));
 }
 void GhxEditor::shiftMany(const std::vector<GhxEditAddress>& addresses,int64_t deltaMs){
+    transformMany(addresses,deltaMs,0,0);
+}
+void GhxEditor::transformMany(const std::vector<GhxEditAddress>& addresses,int64_t timeDelta,int64_t laneDelta,int64_t sustainDelta){
     auto& p=*impl_;
     require(addresses.size()<=p.opts.maxEdits,"batch exceeds edit count budget");
-    if(!deltaMs)return;
+    if(!timeDelta&&!laneDelta&&!sustainDelta)return;
     std::map<GhxEditAddress,bool> seen;
     Impl::Transaction tx;size_t historyCharge=64;
     for(auto a:addresses){
@@ -399,7 +402,7 @@ void GhxEditor::shiftMany(const std::vector<GhxEditAddress>& addresses,int64_t d
         if(a.appended()){
             op.section=p.addition(a.row).section;op.before=Impl::Entry(std::in_place,*value);
         }else op.before=p.entry(a);
-        auto shifted=ghx::shift_note_time(*value,deltaMs);validateNote(shifted);
+        auto shifted=ghx::transform_note(*value,timeDelta,laneDelta,sustainDelta);validateNote(shifted);
         op.after=Impl::Entry(std::in_place,std::move(shifted));tx.actions.push_back(std::move(op));
         auto cost=tx.actions.back().charge();
         require(historyCharge<=p.opts.historyBytes&&cost<=p.opts.historyBytes-historyCharge,"batch exceeds undo budget");historyCharge+=cost;
