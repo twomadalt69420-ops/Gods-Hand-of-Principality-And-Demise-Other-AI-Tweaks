@@ -5,6 +5,8 @@
 namespace ghx {
 // Exact min start, max start, max endpoint for a raw record block.
 std::array<std::string,3> temporal_bounds(std::string_view raw);
+void validate_temporal_bounds(const std::array<std::string,3>& bounds);
+void compare_temporal_bounds(const std::array<std::string,3>& expected,const std::array<std::string,3>& actual);
 struct StreamingOptions {
     std::uint64_t max_notes = default_note_budget;
     std::size_t cache_bytes = 32u << 20;
@@ -35,6 +37,7 @@ using PageVisitor=std::function<void(RecordAddress,const NoteRecord&)>;
 struct StreamingStats {
     std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
     std::size_t cached_bytes=0, cached_blocks=0;
+    std::size_t page_summaries=0; // zero if no summary or budget fallback
 };
 class TemporalReader {
 public:

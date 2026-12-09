@@ -171,6 +171,13 @@ std::array<std::string,3> temporal_bounds(V raw) {
     };
     return {spelling(lo),spelling(hi),spelling(end)};
 }
+void validate_temporal_bounds(const std::array<std::string,3>& b) {
+    auto lo=Time::parse(b[0]),hi=Time::parse(b[1]),end=Time::parse(b[2]);
+    check(!(hi<lo) && !(end<hi),"invalid embedded temporal bounds");
+}
+void compare_temporal_bounds(const std::array<std::string,3>& a,const std::array<std::string,3>& b) {
+    for(unsigned i=0;i<3;++i)check(equal(Time::parse(a[i]),Time::parse(b[i])),"embedded temporal bounds mismatch");
+}
 namespace {
 Time add_integer(Time a,std::int64_t delta) {
     if(!delta)return a;
@@ -243,16 +250,25 @@ struct TemporalReader::Impl {
     std::filesystem::path path;
     StreamingOptions options;
     Reader reader;
-    std::vector<Bounds> bounds;
+    std::vector<Bounds> bounds,page_bounds;
     std::vector<std::size_t> order,prefix_max,prefix_end;
     std::list<Cached> cache;
     StreamingStats stat;
     U total=0;
-    bool verified=false;
+    bool verified=false,paged=false;
     Impl(const std::filesystem::path& p,StreamingOptions o):path(p),options(o),reader(p) {
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
         auto count=reader.blocks();
+        paged=reader.revision()==3;
+        if(paged) {
+            if(o.trust_embedded_index && reader.indexed())total=reader.declared_notes();
+            else {
+                total=reader.visit_all({},o.max_notes);verified=true;
+                build_page_bounds();
+            }
+            return;
+        }
         constexpr auto entry=sizeof(Bounds)+3*sizeof(std::size_t);
         check(count<=o.index_bytes/entry,"temporal index exceeds budget");
         bounds.reserve(count); order.reserve(count); prefix_max.reserve(count); prefix_end.reserve(count);
@@ -303,6 +319,51 @@ struct TemporalReader::Impl {
             else prefix_end.push_back(prefix_end.back());
         }
     }
+    void build_page_bounds() {
+        // Derived only after full validation. No new on-disk bytes.
+        auto pages=reader.directory_pages(),width=reader.directory_page_rows();
+        if(!reader.indexed() || !pages || pages>options.index_bytes/sizeof(Bounds))return;
+        page_bounds.reserve(pages);
+        if(page_bounds.capacity()>options.index_bytes/sizeof(Bounds)) {
+            std::vector<Bounds>().swap(page_bounds);return;
+        }
+        auto used=page_bounds.capacity()*sizeof(Bounds);
+        for(std::size_t page=0;page<pages;++page) {
+            Bounds b;bool first=true;
+            auto start=page*width,count=std::min(width,reader.blocks()-start);
+            for(std::size_t j=0;j<count;++j) {
+                auto row=reader.block_bounds(start+j);
+                Bounds next{Time::parse(row[0]),Time::parse(row[1]),Time::parse(row[2])};
+                if(first || next.min<b.min)b.min=std::move(next.min);
+                if(first || b.max<next.max)b.max=std::move(next.max);
+                if(first || b.end<next.end)b.end=std::move(next.end);
+                first=false;
+            }
+            auto remaining=options.index_bytes-used;
+            for(const auto* t:{&b.min,&b.max,&b.end}) {
+                if(t->digits.capacity()>remaining) {
+                    std::vector<Bounds>().swap(page_bounds);return;
+                }
+                remaining-=t->digits.capacity();
+            }
+            used=options.index_bytes-remaining;
+            page_bounds.push_back(std::move(b));
+        }
+        stat.page_summaries=page_bounds.size();
+    }
+    template<class Visitor>
+    void visit_paged_candidates(const Time& begin,const Time& end,QueryMode mode,Visitor visitor,std::size_t firstBlock=0) {
+        auto width=reader.directory_page_rows();
+        for(std::size_t page=firstBlock/width;page<reader.directory_pages();++page) {
+            if(!page_bounds.empty()) {
+                const auto& b=page_bounds[page];
+                if(!(b.min<end) || (mode==QueryMode::overlaps?b.end:b.max)<begin)continue;
+            }
+            auto start=page*width,count=std::min(width,reader.blocks()-start);
+            for(std::size_t j=0;j<count;++j)
+                if(start+j>=firstBlock && paged_candidate(start+j,begin,end,mode) && !visitor(start+j))return;
+        }
+    }
     static void extend(Bounds& b,const Interval& n,bool& empty) {
         if(empty || n.start<b.min) b.min=n.start;
         if(empty || b.max<n.start) b.max=n.start;
@@ -313,7 +374,7 @@ struct TemporalReader::Impl {
         return equal(a.min,b.min) && equal(a.max,b.max) && equal(a.end,b.end);
     }
     void check_cached(std::size_t id,V bytes) const {
-        if(verified) return;
+        if(verified || paged) return; // Reader verifies every visited paged block's bounds
         Bounds actual; bool empty=true;
         std::size_t p=0;
         while(p<bytes.size()) {
@@ -323,6 +384,11 @@ struct TemporalReader::Impl {
             p+=static_cast<std::size_t>(n);
         }
         check(!empty && same(actual,bounds[id]),"embedded temporal index mismatch");
+    }
+    bool paged_candidate(std::size_t id,const Time& begin,const Time& end,QueryMode mode) {
+        if(!reader.indexed())return true;
+        auto b=reader.block_bounds(id);
+        return Time::parse(b[0])<end && !(Time::parse(b[mode==QueryMode::overlaps?2:1])<begin);
     }
     std::vector<std::size_t> candidates(const Time& begin,const Time& end,QueryMode mode) const {
         check(!(end<begin),"reversed time interval");
@@ -373,7 +439,7 @@ TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o
 TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }
-std::size_t TemporalReader::blocks() const noexcept { return impl_->bounds.size(); }
+std::size_t TemporalReader::blocks() const noexcept { return impl_->reader.blocks(); }
 StreamingStats TemporalReader::stats() const noexcept { return impl_->stat; }
 void TemporalReader::clear_cache() noexcept {
     impl_->cache.clear(); impl_->stat.cached_bytes=0; impl_->stat.cached_blocks=0;
@@ -381,7 +447,9 @@ void TemporalReader::clear_cache() noexcept {
 U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,QueryMode mode) {
     auto begin=Time::parse(start),end=Time::parse(stop);
     U count=0;
-    for(auto id:impl_->candidates(begin,end,mode)) {
+    check(!(end<begin),"reversed time interval");
+    if(!(begin<end))return 0;
+    auto visit=[&](std::size_t id) {
         auto block=impl_->get(id); V bytes(*block);
         std::size_t p=0;
         while(p<bytes.size()) {
@@ -394,7 +462,10 @@ U TemporalReader::query(V start,V stop,const NoteVisitor& visitor,U budget,Query
                 if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),json});
             }
         }
-    }
+    };
+    if(impl_->paged) {
+        impl_->visit_paged_candidates(begin,end,mode,[&](std::size_t id){visit(id);return true;});
+    } else for(auto id:impl_->candidates(begin,end,mode))visit(id);
     return count;
 }
 PagePosition TemporalReader::page(V start,V stop,PagePosition position,U max_records,
@@ -403,10 +474,12 @@ PagePosition TemporalReader::page(V start,V stop,PagePosition position,U max_rec
     auto begin=Time::parse(start),end=Time::parse(stop);
     check(!(end<begin),"reversed time interval");
     if(position.done)return position;
-    check(position.next.block<=impl_->bounds.size(),"invalid page position");
+    check(position.next.block<=impl_->reader.blocks(),"invalid page position");
     U count=0;std::size_t charge=0;
-    for(auto id:impl_->candidates(begin,end,mode)) {
-        if(id<position.next.block)continue;
+    PagePosition result{{impl_->reader.blocks(),0},true};
+    if(!(begin<end))return result;
+    auto visit=[&](std::size_t id){
+        if(id<position.next.block)return true;
         auto block=impl_->get(id);V bytes(*block);
         std::size_t p=id==position.next.block?position.byte_offset:0;
         U row=id==position.next.block?position.next.row:0;
@@ -421,18 +494,27 @@ PagePosition TemporalReader::page(V start,V stop,PagePosition position,U max_rec
             if(!(t.start<end && (!(t.start<begin) || (mode==QueryMode::overlaps && begin<t.end))))continue;
             auto cost=std::size_t(n)+8;
             check(cost<=max_bytes,"individual record exceeds page byte budget");
-            if(count==max_records || cost>max_bytes-charge)return {{id,ordinal},false,record_start};
+            if(count==max_records || cost>max_bytes-charge){result={{id,ordinal},false,record_start};return false;}
             ++count;charge+=cost;
             if(visitor)visitor({id,ordinal},NoteRecord{static_cast<std::uint32_t>(section),json});
         }
-    }
-    return {{impl_->bounds.size(),0},true};
+        return true;
+    };
+    if(impl_->paged)impl_->visit_paged_candidates(begin,end,mode,visit,position.next.block);
+    else for(auto id:impl_->candidates(begin,end,mode))if(!visit(id))break;
+    return result;
 }
 void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mode) {
-    auto ids=impl_->candidates(Time::parse(start),Time::parse(stop),mode);
-    if(!impl_->options.cache_bytes || !max_blocks) return;
+    auto begin=Time::parse(start),end=Time::parse(stop);
+    check(!(end<begin),"reversed time interval");
+    if(!(begin<end) || !impl_->options.cache_bytes || !max_blocks) return;
     std::vector<std::size_t> work;
-    for(auto id:ids) {
+    if(impl_->paged) {
+        impl_->visit_paged_candidates(begin,end,mode,[&](std::size_t id){
+            if(impl_->find(id)==impl_->cache.end())work.push_back(id);
+            return work.size()<max_blocks;
+        });
+    } else for(auto id:impl_->candidates(begin,end,mode)) {
         if(impl_->find(id)==impl_->cache.end()) work.push_back(id);
         if(work.size()>=max_blocks) break;
     }
