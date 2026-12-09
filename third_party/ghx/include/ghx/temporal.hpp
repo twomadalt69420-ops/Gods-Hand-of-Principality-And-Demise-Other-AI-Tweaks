@@ -62,7 +62,7 @@ public:
     // The optional visitor sees every record in physical order during full
     // admission. Results are provisional until construction succeeds. It is
     // incompatible with trust_embedded_index; it is not called on queries.
-    explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {}, const NoteVisitor& admission = {}, const AddressedVisitor& addressed = {}, const ManifestVisitor& metadata = {});
+    explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {}, const NoteVisitor& admission = {}, const AddressedVisitor& addressed = {}, const ManifestVisitor& metadata = {}, const SectionPageVisitor& sections = {});
     ~TemporalReader();
     TemporalReader(const TemporalReader&) = delete;
     TemporalReader& operator=(const TemporalReader&) = delete;

@@ -384,7 +384,7 @@ bool Reader::section_has_notes(U index){
 std::string Reader::section_page_json(U page){
     load_section_page(page);return section_page_json_;
 }
-void Reader::validate_sections(){for(U i=0;i<section_pages_;++i)load_section_page(i);}
+void Reader::validate_sections(const SectionPageVisitor& visitor){for(U i=0;i<section_pages_;++i){load_section_page(i);if(visitor)visitor(i,section_page_json_);}}
 void Reader::load_page(std::size_t page) {
     check(revision_>=3 && page<page_count_,"page index out of range");
     if(page==cached_page_)return;
@@ -554,9 +554,9 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {
     return visit_all_addressed([&](std::size_t,U,std::size_t,const NoteRecord& n){if(visitor)visitor(n);},budget);
 }
-U Reader::visit_all_addressed(const AddressedVisitor& visitor,U budget) {
+U Reader::visit_all_addressed(const AddressedVisitor& visitor,U budget,const SectionPageVisitor& sections) {
     check(total_<=budget,"declared note count exceeds budget");
-    validate_sections();
+    validate_sections(sections);
     U count=0,previous=0; bool first=true;
     for(std::size_t i=0;i<blocks();++i) {
         U row=0;std::size_t offset=0;

@@ -71,6 +71,11 @@ struct GhxGameplaySource::Impl {
         Histogram all{},normalCounts{};
         std::vector<bool> sectionFocus,normalType{true};
         std::string skeleton;
+        Chart sectionMeta;
+        bool pagedSections=false;
+        uint64_t expectedSections=0,sectionPagesSeen=0;
+        size_t sectionCharge=0;
+        double secStart=0,curBpm=100;
         double maxEnd=0;
         uint64_t total=0,firstId=0;double previous=0;
         bool first=true;
@@ -92,8 +97,8 @@ struct GhxGameplaySource::Impl {
             if(!first&&r.time<previous)sorted=false;
             first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
             prefixEnd=std::max(prefixEnd,r.time+double(float(r.length)));
-            require(section<sectionFocus.size(),"invalid GHX section");
-            const auto lane=size_t(r.lane);const auto focus=sectionFocus[section]?1u:0u;
+            require(section<(pagedSections?sectionMeta.sections.size():sectionFocus.size()),"invalid GHX section");
+            const auto lane=size_t(r.lane);const auto focus=(pagedSections?sectionMeta.sections[section].mustHit:sectionFocus[section])?1u:0u;
             ++stats.dataCount[lane];++all[focus][lane];
             uint16_t type=0;
             if(!r.type.empty()){
@@ -110,12 +115,23 @@ struct GhxGameplaySource::Impl {
             ++total;++pageCount;pageBytes+=cost;
         },[&](std::string_view manifest){
             json::Document doc;require(doc.parse(manifest),"invalid GHX manifest");
-            require(!doc.get(doc.root(),"section_count"),"section-paged GHX gameplay not yet supported");
+            pagedSections=doc.get(doc.root(),"section_count")!=nullptr;
             auto root=doc.get(doc.root(),"chart");require(root&&root->type==json::Type::Object,"missing GHX chart");
             auto song=doc.get(*root,"song");require(song&&song->type==json::Type::Object,"missing GHX song");
             auto sections=doc.get(*song,"notes");
             require(sections&&sections->type==json::Type::Array,"missing GHX sections");
             v1=doc.strOr(doc.get(*song,"format"),"").find("psych_v1")!=std::string_view::npos;
+            if(pagedSections){
+                require(doc.size(*sections)==0,"section-paged root is not empty");
+                const auto count=doc.get(doc.root(),"section_count");
+                require(count&&count->type==json::Type::Number&&count->num>=0&&count->num<=double(INT32_MAX)&&std::floor(count->num)==count->num,"section count exceeds engine indexing");
+                expectedSections=uint64_t(count->num);
+                constexpr size_t minimumCharge=sizeof(SectionInfo)+sizeof(TempoPoint)+sizeof(FocusPoint);
+                require(expectedSections<=opts.sectionMetadataBytes/minimumCharge,"GHX resident section metadata budget exceeded");
+                curBpm=json::Document::num(doc.get(*song,"bpm"),100.);
+                if(!(curBpm>0)||!std::isfinite(curBpm))curBpm=100.;
+                sectionMeta.tempo.push_back({0,curBpm,0});
+            }
             sectionFocus.reserve(doc.size(*sections));
             for(size_t i=0;i<doc.size(*sections);++i){
                 const auto& sec=doc.at(*sections,i);
@@ -123,6 +139,20 @@ struct GhxGameplaySource::Impl {
                 sectionFocus.push_back(json::Document::boolean(doc.get(sec,"mustHitSection"),true));
             }
             doc.dump(*root,skeleton);
+        },[&](uint64_t page,std::string_view bytes){
+            require(pagedSections&&page==sectionPagesSeen++,"unexpected GHX section page");
+            json::Document doc;require(doc.parse(bytes),"invalid GHX section page");
+            const auto& array=doc.root();require(array.type==json::Type::Array,"invalid GHX section array");
+            for(size_t i=0;i<doc.size(array);++i){
+                const auto& sec=doc.at(array,i);
+                require(sec.type==json::Type::Object&&sectionMeta.sections.size()<expectedSections,"invalid GHX section");
+                appendPsychSectionMetadata(doc,sec,sectionMeta,secStart,curBpm);
+                const auto& s=sectionMeta.sections.back();
+                require(std::isfinite(secStart)&&std::isfinite(s.timeMs)&&std::isfinite(s.bpm),"GHX section clock overflow");
+                constexpr size_t fixed=sizeof(SectionInfo)+sizeof(TempoPoint)+sizeof(FocusPoint);
+                require(fixed<=opts.sectionMetadataBytes-sectionCharge&&s.extras.size()<=opts.sectionMetadataBytes-sectionCharge-fixed,"GHX resident section metadata budget exceeded");
+                sectionCharge+=fixed+s.extras.size();
+            }
         });
         // Even an empty chart has the single terminal empty page.
         finishPage();fingerprints.seal();
@@ -130,10 +160,18 @@ struct GhxGameplaySource::Impl {
         stats.rawCount=total;
         std::string err;
         if(!parseChartStreamed(skeleton,stats,difficulty,chart,err,extraKeys))throw std::runtime_error(err);
-        require(chart.preserveIndividualNotes && chart.notes.empty() && chart.sections.size()==sectionFocus.size(),
-                "unsupported GHX chart metadata");
-        for(size_t i=0;i<sectionFocus.size();++i)
-            require(chart.sections[i].mustHit==sectionFocus[i],"GHX section mapping mismatch");
+        require(chart.preserveIndividualNotes&&chart.notes.empty(),"unsupported GHX chart metadata");
+        if(pagedSections){
+            require(chart.sections.empty()&&sectionMeta.sections.size()==expectedSections,"GHX section count mismatch");
+            chart.sections=std::move(sectionMeta.sections);
+            chart.tempo=std::move(sectionMeta.tempo);
+            chart.focus=std::move(sectionMeta.focus);
+            chart.finalize(chart.tempo.front().bpm);
+        }else{
+            require(chart.sections.size()==sectionFocus.size(),"unsupported GHX chart metadata");
+            for(size_t i=0;i<sectionFocus.size();++i)
+                require(chart.sections[i].mustHit==sectionFocus[i],"GHX section mapping mismatch");
+        }
         chart.rawNoteCount=Count(total);
         uint64_t sideCounts[2]{},sideNormal[2]{};
         for(unsigned focus=0;focus<2;++focus)for(int lane=0;lane<kNoteDataValues;++lane){

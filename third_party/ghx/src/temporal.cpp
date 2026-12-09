@@ -300,8 +300,8 @@ struct TemporalReader::Impl {
     StreamingStats stat;
     U total=0;
     bool verified=false,paged=false;
-    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata):path(p),options(o),reader(p) {
-        check((!admission&&!addressed&&!metadata)||!o.trust_embedded_index,"admission visitor requires full verification");
+    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata,const SectionPageVisitor& sections):path(p),options(o),reader(p) {
+        check((!admission&&!addressed&&!metadata&&!sections)||!o.trust_embedded_index,"admission visitor requires full verification");
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
         if(metadata)metadata(reader.manifest_json());
@@ -313,7 +313,7 @@ struct TemporalReader::Impl {
                 total=reader.visit_all_addressed([&](std::size_t block,U row,std::size_t offset,const NoteRecord& n){
                     if(admission)admission(n);
                     if(addressed)addressed(block,row,offset,n);
-                },o.max_notes);verified=true;
+                },o.max_notes,sections);verified=true;
                 build_page_bounds();
             }
             return;
@@ -486,8 +486,8 @@ struct TemporalReader::Impl {
         check_cached(id,*data); insert(id,data); return data;
     }
 };
-TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata)
-    :impl_(std::make_unique<Impl>(p,o,admission,addressed,metadata)) {}
+TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed,const ManifestVisitor& metadata,const SectionPageVisitor& sections)
+    :impl_(std::make_unique<Impl>(p,o,admission,addressed,metadata,sections)) {}
 TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }

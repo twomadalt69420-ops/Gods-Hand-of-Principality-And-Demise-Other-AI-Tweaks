@@ -20,6 +20,8 @@ struct GhxPageOptions {
     unsigned workers=2;
     // Separate memory budget for gameplay page fingerprints. Zero forces disk.
     size_t gameplayIndexBytes=32u<<20;
+    // Logical charge for resident interpreted section metadata (rev6/7).
+    size_t sectionMetadataBytes=64u<<20;
 };
 // Desktop opt-in only. CLI tools continue to use explicit flags and the
 // ordinary default. Reject malformed or zero limits, never silently wrap.
@@ -51,6 +53,7 @@ struct GhxPage {
 struct GhxPageCursor {size_t block=0;uint64_t row=0;bool done=false;size_t byteOffset=0;};
 using GhxAdmissionVisitor=std::function<void(GhxPageCursor,uint32_t,std::string_view)>;
 using GhxMetadataVisitor=std::function<void(std::string_view)>;
+using GhxSectionPageVisitor=std::function<void(uint64_t,std::string_view)>;
 struct GhxPageStats {
     uint64_t hits=0,misses=0,decodedBlocks=0,evictions=0;
     size_t cachedBytes=0,cachedBlocks=0;
@@ -60,7 +63,7 @@ struct GhxPageStats {
 // the cursor; returned pages are owned by the caller.
 class GhxPageSource {
 public:
-    explicit GhxPageSource(const std::string& path,GhxPageOptions options={},const GhxAdmissionVisitor& admission={},const GhxMetadataVisitor& metadata={});
+    explicit GhxPageSource(const std::string& path,GhxPageOptions options={},const GhxAdmissionVisitor& admission={},const GhxMetadataVisitor& metadata={},const GhxSectionPageVisitor& sections={});
     ~GhxPageSource();
     GhxPageSource(const GhxPageSource&)=delete;
     GhxPageSource& operator=(const GhxPageSource&)=delete;

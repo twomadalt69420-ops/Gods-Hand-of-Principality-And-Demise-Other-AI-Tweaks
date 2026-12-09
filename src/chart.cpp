@@ -340,6 +340,40 @@ static int keysFromMetadata(const json::Document& doc, const json::Value& s, con
     return best;
 }
 
+void appendPsychSectionMetadata(const json::Document& doc,const json::Value& sec,Chart& out,double& secStart,double& curBpm){
+    const bool must = json::Document::boolean(doc.get(sec, "mustHitSection"), true);
+    if (json::Document::boolean(doc.get(sec, "changeBPM"), false)) {
+        double nb = json::Document::num(doc.get(sec, "bpm"), curBpm);
+        if (nb > 0 && std::isfinite(nb) && std::fabs(nb - curBpm) > 1e-9) {
+            curBpm = nb;
+            out.tempo.push_back({secStart, nb, 0});
+        }
+    }
+    double beats = json::Document::num(doc.get(sec, "sectionBeats"), -1);
+    if (!(beats > 0) || !std::isfinite(beats)) {
+        beats = json::Document::num(doc.get(sec, "lengthInSteps"), 16) / 4.0;
+        if (!(beats > 0) || !std::isfinite(beats)) beats = 4;
+    }
+    const uint8_t fside = must ? 1 : 0;
+    if (out.focus.empty() || out.focus.back().side != fside) out.focus.push_back({secStart, fside});
+    const bool altSec = json::Document::boolean(doc.get(sec, "altAnim"), false);
+    const bool gfSec = json::Document::boolean(doc.get(sec, "gfSection"), false);
+    out.sections.push_back({secStart, must, gfSec, altSec, beats, curBpm, {}});
+    // The section's other keys, as they came (the chart editor writes them back).
+    for (size_t k = 0; k < doc.size(sec); ++k) {
+        const std::string_view key = doc.keyAt(sec, k);
+        if (key == "sectionNotes" || key == "sectionBeats" || key == "lengthInSteps" || key == "mustHitSection" ||
+            key == "changeBPM" || key == "bpm" || key == "altAnim" || key == "gfSection")
+            continue;
+        std::string& ex = out.sections.back().extras;
+        if (!ex.empty()) ex += ", ";
+        json::Document::dumpString(key, ex);
+        ex += ": ";
+        doc.dump(doc.valAt(sec, k), ex);
+    }
+
+    secStart += beats * 60000.0 / curBpm;
+}
 static bool parsePsych(const json::Document& doc, Chart& out, std::string& err, const StreamedNotes* sn = nullptr,
                        bool extraKeys = true) {
     BigCountCopier cells(sn, out);  // a count chart's cells
@@ -473,36 +507,9 @@ static bool parsePsych(const json::Document& doc, Chart& out, std::string& err, 
     for (size_t i = 0; i < sectionCount; ++i) {
         const json::Value& sec = sectionAt(i);
         if (sec.type != Type::Object) continue;
-        const bool must = json::Document::boolean(doc.get(sec, "mustHitSection"), true);
-        if (json::Document::boolean(doc.get(sec, "changeBPM"), false)) {
-            double nb = json::Document::num(doc.get(sec, "bpm"), curBpm);
-            if (nb > 0 && std::isfinite(nb) && std::fabs(nb - curBpm) > 1e-9) {
-                curBpm = nb;
-                out.tempo.push_back({secStart, nb, 0});
-            }
-        }
-        double beats = json::Document::num(doc.get(sec, "sectionBeats"), -1);
-        if (!(beats > 0) || !std::isfinite(beats)) {
-            beats = json::Document::num(doc.get(sec, "lengthInSteps"), 16) / 4.0;
-            if (!(beats > 0) || !std::isfinite(beats)) beats = 4;
-        }
-        const uint8_t fside = must ? 1 : 0;
-        if (out.focus.empty() || out.focus.back().side != fside) out.focus.push_back({secStart, fside});
-        const bool altSec = json::Document::boolean(doc.get(sec, "altAnim"), false);
-        const bool gfSec = json::Document::boolean(doc.get(sec, "gfSection"), false);
-        out.sections.push_back({secStart, must, gfSec, altSec, beats, curBpm, {}});
-        // The section's other keys, as they came (the chart editor writes them back).
-        for (size_t k = 0; k < doc.size(sec); ++k) {
-            const std::string_view key = doc.keyAt(sec, k);
-            if (key == "sectionNotes" || key == "sectionBeats" || key == "lengthInSteps" || key == "mustHitSection" ||
-                key == "changeBPM" || key == "bpm" || key == "altAnim" || key == "gfSection")
-                continue;
-            std::string& ex = out.sections.back().extras;
-            if (!ex.empty()) ex += ", ";
-            json::Document::dumpString(key, ex);
-            ex += ": ";
-            doc.dump(doc.valAt(sec, k), ex);
-        }
+        appendPsychSectionMetadata(doc,sec,out,secStart,curBpm);
+        const auto& info=out.sections.back();
+        const bool must=info.mustHit,altSec=info.alt,gfSec=info.gf;
         const double stepMs = 15000.0 / curBpm;
 
         const json::Value* sv = doc.get(sec, "sectionNotes");
@@ -538,7 +545,6 @@ static bool parsePsych(const json::Document& doc, Chart& out, std::string& err, 
                 addNote(t, int(d), l, must, stepMs, altSec, gfSec, tn, hasTn, altB, 0);
             }
         }
-        secStart += beats * 60000.0 / curBpm;
     }
     out.rawNoteCount = sn ? sn->rawCount : out.notes.size();
     if (sn && sn->compressedSpam) out.compressedSpam = true;  // an earlier .ghc/.ghb's count chart cells

@@ -188,6 +188,12 @@ def main():
              (2,[350,1,100,"GF Sing"]),(2,[400,9,0,None])]
     for name,extra in (("normal",{}),("v1",{"format":"psych_v1"}),("asymmetric",{"keyCount":3,"playerKeyCount":5}),("inferred",{"keyCount":0})):
         archive(root/f"mapping-{name}.ghx",mapping,True,True,chunk=2,song_extra=extra)
+        paged_archive(root/f"mapping-{name}.ghx",root/f"mapping-{name}-rev6.ghx",revision=6)
+    rich=[{"sectionNotes":[],"mustHitSection":True,"sectionBeats":3,"altAnim":True,"foo":{"x":1}},
+          {"sectionNotes":[],"mustHitSection":False,"changeBPM":True,"bpm":180,"lengthInSteps":12,"gfSection":True},
+          {"sectionNotes":[],"mustHitSection":True,"sectionBeats":2.5,"changeBPM":True,"bpm":90}]
+    archive(root/"mapping-rich.ghx",mapping,True,True,chunk=2,song_extra={"notes":rich,"events":[[100,[["Hey!","1",""]]]]})
+    paged_archive(root/"mapping-rich.ghx",root/"mapping-rich-rev6.ghx",revision=6)
     paged_archive(root/"rev3-source.ghx",root/"rev5.ghx",revision=5)
     paged_archive(root/"rev3-source.ghx",root/"rev5-bad-bank.ghx",revision=5,bad_bank=True)
     archive(root/"trained-source.ghx",[(0,[0,0,0])]*3,True,True,chunk=1)

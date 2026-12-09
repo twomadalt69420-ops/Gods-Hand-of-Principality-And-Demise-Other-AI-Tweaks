@@ -22,6 +22,7 @@ void validate_json_value(std::string_view);
 void validate_event_json(std::string_view);
 void validate_events_json(std::string_view);
 using NoteVisitor = std::function<void(const NoteRecord&)>;
+using SectionPageVisitor = std::function<void(std::uint64_t,std::string_view)>;
 using AddressedVisitor = std::function<void(std::size_t block,std::uint64_t row,std::size_t byte_offset,const NoteRecord&)>;
 // A bounded, verified block snapshot produced only by Reader. Its original
 // compressed bytes and validated raw records cannot be changed by callers.
@@ -65,7 +66,7 @@ public:
     std::size_t section_page_rows() const noexcept {return section_rows_;}
     bool section_has_notes(std::uint64_t index);
     std::string section_page_json(std::uint64_t page);
-    void validate_sections();
+    void validate_sections(const SectionPageVisitor& visitor={});
     // Rev6/7 root contains empty song.notes; sections live in authenticated pages.
     const std::string& manifest_json() const noexcept { return manifest_; }
     // Visit one block, checking its hash, framing and records. Does not
@@ -80,7 +81,7 @@ public:
     // not transactional: a later error can invalidate the whole operation.
     std::uint64_t visit_all(const NoteVisitor& visitor = {},
                             std::uint64_t budget = default_note_budget);
-    std::uint64_t visit_all_addressed(const AddressedVisitor&,std::uint64_t budget=default_note_budget);
+    std::uint64_t visit_all_addressed(const AddressedVisitor&,std::uint64_t budget=default_note_budget,const SectionPageVisitor& sections={});
 private:
     std::uint64_t read_block(std::size_t,const NoteVisitor&,std::uint64_t,VerifiedBlock*,std::string* raw_result=nullptr);
     std::ifstream file_;

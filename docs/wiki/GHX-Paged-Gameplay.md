@@ -381,3 +381,15 @@ access with suspended physical note pagination. This is diagnostic/API
 support; graphical gameplay/editor still refuse revisions 6/7 until their
 metadata consumers are adapted. The current reader retains one metadata
 page, but parsing and returned copies add overhead within that page.
+
+Revision 6/7 paged gameplay now consumes authenticated section pages before
+record admission, using the same Psych section interpretation as flat
+charts. It does not construct an expanded root manifest. Interpreted
+SectionInfo, tempo, focus and extras remain resident under a 64 MiB default
+logical charge budget (GhxPageOptions::sectionMetadataBytes), not a process
+RSS guarantee; signed engine section indexing is also enforced. Actual
+notes stay individually paged. Tests compare flat and paged metadata,
+BPM changes, section duration, focus, flags, asymmetric/inferred keys and
+individual mapped notes, and reject unused-page corruption. Resident
+import and editor still refuse rev6/7. This is not yet a fully disk-backed
+section timeline.

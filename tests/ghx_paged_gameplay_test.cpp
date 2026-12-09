@@ -131,6 +131,42 @@ int main(int argc,char** argv) {
                 check(normal[0]==source.normalOpponentNotes()&&normal[1]==source.normalPlayerNotes(),"admission mapped normal totals");
             }
         }
+        // Compare paged metadata to the independently parsed flat chart.
+        // Section tempo, camera focus, flags, extras and note identities
+        // must agree even when the sections are not in the root manifest.
+        for(auto pair:std::vector<std::pair<std::string,std::string>>{
+            {"mapping-normal.ghx","mapping-normal-rev6.ghx"},
+            {"mapping-v1.ghx","mapping-v1-rev6.ghx"},
+            {"mapping-asymmetric.ghx","mapping-asymmetric-rev6.ghx"},
+            {"mapping-inferred.ghx","mapping-inferred-rev6.ghx"},
+            {"mapping-rich.ghx","mapping-rich-rev6.ghx"},
+            {"rev5-entropy.ghx","rev7.ghx"}}){
+            for(bool extra:{false,true}){
+                GhxGameplaySource flat(path(pair.first.c_str()),"Normal",extra,{},2);
+                GhxGameplaySource paged(path(pair.second.c_str()),"Normal",extra,{},2);
+                const auto& a=flat.metadata();const auto& b=paged.metadata();
+                check(a.keys==b.keys&&a.sideKeys[0]==b.sideKeys[0]&&a.sideKeys[1]==b.sideKeys[1]&&a.lengthMs==b.lengthMs&&a.rawNoteCount==b.rawNoteCount&&a.playerNotes==b.playerNotes&&a.opponentNotes==b.opponentNotes,"paged metadata stats");
+                check(a.sections.size()==b.sections.size()&&a.tempo.size()==b.tempo.size()&&a.focus.size()==b.focus.size()&&a.events.size()==b.events.size(),"paged metadata shape");
+                for(size_t i=0;i<a.sections.size();++i){
+                    const auto& x=a.sections[i];const auto& y=b.sections[i];
+                    check(x.timeMs==y.timeMs&&x.mustHit==y.mustHit&&x.gf==y.gf&&x.alt==y.alt&&x.beats==y.beats&&x.bpm==y.bpm&&x.extras==y.extras,"paged section fields");
+                }
+                for(size_t i=0;i<a.tempo.size();++i)check(a.tempo[i].timeMs==b.tempo[i].timeMs&&a.tempo[i].bpm==b.tempo[i].bpm&&a.tempo[i].beat==b.tempo[i].beat,"paged tempo");
+                for(size_t i=0;i<a.focus.size();++i)check(a.focus[i].timeMs==b.focus[i].timeMs&&a.focus[i].side==b.focus[i].side,"paged focus");
+                check(flat.normalPlayerNotes()==paged.normalPlayerNotes()&&flat.normalOpponentNotes()==paged.normalOpponentNotes(),"paged normal counts");
+                while(!flat.done()){
+                    auto& x=flat.next();auto& y=paged.next();check(x.size()==y.size(),"paged row count");
+                    for(size_t i=0;i<x.size();++i){const auto& m=x[i].note;const auto& n=y[i].note;
+                        check(x[i].id==y[i].id&&m.time==n.time&&m.length==n.length&&m.side==n.side&&m.lane==n.lane&&m.kind==n.kind&&m.flags==n.flags&&m.type==n.type,"paged mapped record");}
+                }
+                check(paged.done(),"paged termination");
+            }
+        }
+        {GhxPageOptions small;small.sectionMetadataBytes=1;bool refused=false;
+         try{GhxGameplaySource bad(path("rev6.ghx"),"Normal",true,small);}catch(const std::runtime_error&){refused=true;}
+         check(refused,"section metadata budget");
+         refused=false;try{GhxGameplaySource bad(path("rev7-corrupt-unused.ghx"));}catch(const std::runtime_error&){refused=true;}
+         check(refused,"corrupt unused page admitted to gameplay");}
         // Exact ordinal access is independent of temporal order and
         // does not collapse coincident note heads.
         for(size_t bytes:{size_t(0),size_t(1u<<20)}){
