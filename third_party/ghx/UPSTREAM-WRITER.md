@@ -5,3 +5,5 @@ Encoder updated to standalone ab5ee41be3e0247e4fc499251754a48de28f3f61
 23 patched residuals). No note multiplier or deduplication added.
 
 Encoder synchronized to 71d28b8e5f2e875141fbee4934afc5461d2b5719, adding compact directory codec 24, cross-column codec 25 and preset model codec 26. Archive-level model banks and compact headers require separate integration. No physical records are aggregated.
+
+Codec/encoder implementation and helper headers synchronized to standalone 1637184a80e2feee028666b51d3b86d7d9625417. Adds codec 30 exact higher-order predictors, upstream decoder entry bounds and checked training arithmetic. Compatibility aliases preserve existing fork callers. Standalone archive revision 8 grouped directories are NOT integrated by this codec-only change; existing fork reader/writer, section paging, temporal cursors and verified record visits remain intact. Codec-level tests cover polynomial/duplicate heads, previous Absolute profile and uint64 normalization limits.

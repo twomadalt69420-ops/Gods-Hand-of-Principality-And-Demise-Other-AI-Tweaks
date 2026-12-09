@@ -1,4 +1,5 @@
 #include "preset_model.hpp"
+#include "predictor_model.hpp"
 #include "cross_model.hpp"
 #include "raw_lzma.hpp"
 #include "context_model.hpp"
@@ -231,6 +232,52 @@ struct Predictor {
         return s;
     }
 };
+struct HighPredictor {
+    Cursor cur;unsigned mode,order=0;U row=0;
+    std::array<detail::History,208> state{};
+    explicit HighPredictor(V data,bool context=true):cur{data},mode(cur.byte()){
+        check(mode<=11 && (context || mode<5 || mode==10),"invalid predictor mode");
+    }
+    S next(V lane={}){
+        if(row++%128==0){order=mode>=10?cur.byte():mode%5;check(order<=4,"invalid predictor order");}
+        auto scale=cur.byte();
+        if(scale==13)return S(cur.blob());
+        check(scale<=12,"invalid predictor scale");
+        auto& history=state[detail::context(lane,scale,(mode>=5 && mode<=9)||mode==11)];
+        I value=detail::reconstruct(history.predict(order),cur.var());history.push(value);
+        S token=std::to_string(value<0?-value:value);
+        if(token.size()<=scale)token.insert(0,scale+1-token.size(),'0');
+        if(scale)token.insert(token.size()-scale,1,'.');
+        if(value<0)token.insert(token.begin(),'-');
+        return token;
+    }
+};
+S predictor_columns(V data,std::size_t n){
+    Cursor c{data};auto rows=c.var();check(rows>0 && rows<=n/8,"invalid predictor rows");
+    struct Entry{unsigned codec;U raw,stored;};std::array<Entry,5> entries{};
+    U total=0;
+    for(auto& e:entries){
+        e={c.byte(),c.var(),c.var()};
+        check(e.codec<=3 && e.raw>=rows && e.raw<=max_block && e.stored>0 && e.stored<=e.raw,"invalid predictor entry");
+        total+=e.raw;check(total<=max_block,"predictor columns exceed limit");
+    }
+    std::array<S,5> cols;
+    for(unsigned j=0;j<5;++j){auto e=entries[j];cols[j]=standard(e.codec,c.take(static_cast<std::size_t>(e.stored)),static_cast<std::size_t>(e.raw));}
+    check(c.done(),"trailing predictor data");
+    Cursor section{cols[0]},tail{cols[4]};
+    HighPredictor time(cols[1]),lane(cols[2],false),sustain(cols[3]);
+    S out;out.reserve(n);I sec=0;
+    for(U i=0;i<rows;++i){
+        sec=add(sec,signed_var(section.var()));check(sec>=0 && U(sec)<=0xffffffffu,"invalid predictor section");
+        auto l=lane.next(),t=time.next(l),d=sustain.next(l);auto extra=tail.blob();
+        check(extra.empty() || extra.front()==',',"invalid predictor suffix");
+        auto size=4+t.size()+l.size()+d.size()+extra.size();
+        check(size<=max_note && out.size()+8+size<=n,"predictor output limit");
+        put32(out,U(sec));put32(out,size);out+="["+t+","+l+","+d;out.append(extra);out+=']';
+    }
+    check(out.size()==n && section.done() && tail.done() && time.cur.done() && lane.cur.done() && sustain.cur.done(),"predictor extent mismatch");
+    return out;
+}
 S restore(U rows,const std::array<V,5>& views,std::size_t n,int cross=-1,bool extended=false) {
     check(rows>0 && rows<=n/8,"invalid row count");
     std::array<Cursor,5> c{};
@@ -592,6 +639,7 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 24: return binary_columns(data,expected,3,true,true,true,true);
         case 25: return cross_columns(data,expected,true);
         case 26: return binary_columns(data,expected,3,true,true,true,true,true);
+        case 30: return predictor_columns(data,expected);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);

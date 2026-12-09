@@ -63,6 +63,30 @@ int main(){
             check(rejected,"empty compressed input accepted");
             std::cout<<"codec "<<codec<<" passed, "<<packed.size()<<" bytes\n";
         }
+        // Codec 30 exact higher-order predictor on polynomial clocks,
+        // varying lanes, duplicate heads and sustain lengths.
+        std::string polynomial;
+        for(uint32_t i=0;i<4096;++i){
+            const auto t=uint64_t(i/2)*uint64_t(i/2)+17;
+            const auto note="["+std::to_string(t)+","+std::to_string(i%8)+","+std::to_string(i%13)+"]";
+            le(polynomial,i/1024);le(polynomial,uint32_t(note.size()));polynomial+=note;
+        }
+        auto predicted=encode_block_as(30,polynomial);
+        check(!predicted.empty()&&decode_block(30,predicted,polynomial.size())==polynomial,"codec 30 polynomial exact roundtrip");
+        bool rejected=false;try{(void)decode_block(30,{},polynomial.size());}catch(const std::runtime_error&){rejected=true;}
+        check(rejected,"codec 30 empty input");
+        auto previous=encode_block(polynomial,CompressionProfile::v26_absolute);
+        auto latest=encode_block(polynomial,CompressionProfile::absolute);
+        check(latest.payload.size()<=previous.payload.size()&&decode_block(latest.codec,latest.payload,polynomial.size())==polynomial,
+              "codec 30 absolute profile");
+        TrainingHistogram overflow{};
+        overflow[0][0]=UINT64_MAX-1;overflow[0][1]=1;
+        auto edge=normalize_training(overflow);
+        check(edge[0][0]==3841&&edge[0][1]==1&&edge[1][0]==16,"wide training normalization");
+        overflow[0][1]=2;rejected=false;
+        try{(void)normalize_training(overflow);}catch(const std::runtime_error&){rejected=true;}
+        check(rejected,"training histogram overflow accepted");
+        std::cout<<"codec 30 polynomial bytes "<<predicted.size()<<" absolute "<<latest.payload.size()<<'\n';
         ModelHistogram hist{};collect_models(raw,hist);
         auto bank=normalize_models(hist);
         for(const auto& model:bank){unsigned sum=0;for(auto n:model){check(n>0,"zero model frequency");sum+=n;}check(sum==4096,"model sum");}
