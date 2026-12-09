@@ -371,3 +371,13 @@ through one callback per record. Neither optimization changes wire bytes,
 record identity, count, cache budget, or block/hash verification. Tests
 cover INT64_MIN/MAX, endpoint overflow, mixed precision, negative/zero
 durations and byte-identical cache materialization across revisions 1–5.
+
+The low-level temporal and engine page-source APIs expose revision, section
+count, page count, rows per metadata page, and exact section-page JSON for
+revision 6/7 without constructing a full section array. The diagnostics
+`ghx-pages FILE --sections` and `ghx-pages FILE --section-page 0` require
+full admission before returning metadata. Tests interleave page metadata
+access with suspended physical note pagination. This is diagnostic/API
+support; graphical gameplay/editor still refuse revisions 6/7 until their
+metadata consumers are adapted. The current reader retains one metadata
+page, but parsing and returned copies add overhead within that page.

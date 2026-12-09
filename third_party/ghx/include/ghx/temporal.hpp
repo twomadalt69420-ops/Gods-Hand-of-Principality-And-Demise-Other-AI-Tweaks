@@ -70,6 +70,11 @@ public:
     std::uint64_t notes() const noexcept; // declared count when not fully verified
     std::size_t blocks() const noexcept;
     const std::string& manifest_json() const noexcept;
+    unsigned revision() const noexcept;
+    std::uint64_t sections() const noexcept;
+    std::uint64_t section_pages() const noexcept;
+    std::size_t section_page_rows() const noexcept;
+    std::string section_page_json(std::uint64_t page);
     // Exact decimal timestamp comparison, [begin,end), archive order.
     // Includes duplicates and unsorted notes; overlaps includes active positive sustains.
     std::uint64_t query(std::string_view begin, std::string_view end,

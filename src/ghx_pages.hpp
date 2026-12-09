@@ -67,6 +67,12 @@ public:
     uint64_t notes() const;
     size_t blocks() const;
     const std::string& manifestJson() const;
+    unsigned revision() const;
+    uint64_t sections() const;
+    uint64_t sectionPages() const;
+    size_t sectionPageRows() const;
+    // Exact authenticated metadata page, without materializing other sections.
+    std::string sectionPageJson(uint64_t page);
     void reset(std::string begin,std::string end,bool overlaps=false);
     GhxPage next(size_t maxRecords=65536,size_t maxRawBytes=8u<<20);
     GhxPageCursor cursor() const;

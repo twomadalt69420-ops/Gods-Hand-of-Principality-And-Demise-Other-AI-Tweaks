@@ -27,6 +27,11 @@ GhxPageSource::~GhxPageSource()=default;
 uint64_t GhxPageSource::notes() const{return impl_->reader.notes();}
 size_t GhxPageSource::blocks() const{return impl_->reader.blocks();}
 const std::string& GhxPageSource::manifestJson() const{return impl_->reader.manifest_json();}
+unsigned GhxPageSource::revision() const{return impl_->reader.revision();}
+uint64_t GhxPageSource::sections() const{return impl_->reader.sections();}
+uint64_t GhxPageSource::sectionPages() const{return impl_->reader.section_pages();}
+size_t GhxPageSource::sectionPageRows() const{return impl_->reader.section_page_rows();}
+std::string GhxPageSource::sectionPageJson(uint64_t page){return impl_->reader.section_page_json(page);}
 void GhxPageSource::reset(std::string begin,std::string end,bool overlaps) {
     // Validate syntax and interval ordering even on an empty chart, without
     // decoding blocks. A bad reset leaves the prior cursor unchanged.
@@ -75,6 +80,11 @@ GhxPageSource::~GhxPageSource()=default;
 uint64_t GhxPageSource::notes() const{return 0;}
 size_t GhxPageSource::blocks() const{return 0;}
 const std::string& GhxPageSource::manifestJson() const{throw std::runtime_error("GHX support disabled");}
+unsigned GhxPageSource::revision() const{return 0;}
+uint64_t GhxPageSource::sections() const{return 0;}
+uint64_t GhxPageSource::sectionPages() const{return 0;}
+size_t GhxPageSource::sectionPageRows() const{return 0;}
+std::string GhxPageSource::sectionPageJson(uint64_t){throw std::runtime_error("GHX support disabled");}
 void GhxPageSource::reset(std::string,std::string,bool){throw std::runtime_error("GHX support disabled");}
 GhxPage GhxPageSource::next(size_t,size_t){throw std::runtime_error("GHX support disabled");}
 GhxPageCursor GhxPageSource::cursor() const{throw std::runtime_error("GHX support disabled");}

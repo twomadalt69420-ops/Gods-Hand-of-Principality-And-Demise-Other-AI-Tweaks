@@ -7,16 +7,30 @@
 #include <stdexcept>
 #include <string_view>
 using namespace gh;
-static uint64_t number(std::string_view text) {
+static uint64_t number(std::string_view text,bool allowZero=false) {
     uint64_t n=0;auto p=std::from_chars(text.data(),text.data()+text.size(),n);
-    if(p.ec!=std::errc{} || p.ptr!=text.data()+text.size() || n==0)
+    if(p.ec!=std::errc{} || p.ptr!=text.data()+text.size() || (!allowZero&&n==0))
         throw std::runtime_error("expected positive integer argument");
     return n;
 }
 int main(int argc,char** argv){
     try {
+        if(argc==4&&std::string_view(argv[2])=="--section-page"){
+            // Full admission, including unused sections, precedes output.
+            GhxPageSource source(argv[1],ghxDesktopAdmission());
+            std::cout<<source.sectionPageJson(number(argv[3],true))<<'\n';
+            return 0;
+        }
+        if(argc==3&&std::string_view(argv[2])=="--sections"){
+            GhxPageSource source(argv[1],ghxDesktopAdmission());
+            std::cout<<"{\"revision\":"<<source.revision()<<",\"sections\":"<<source.sections()
+                     <<",\"section_pages\":"<<source.sectionPages()<<",\"section_rows\":"<<source.sectionPageRows()
+                     <<",\"verified_notes\":"<<source.notes()<<"}\n";
+            return 0;
+        }
         if(argc<4) {
             std::cerr<<"usage: ghx-pages FILE BEGIN_MS END_MS [--overlaps] [--page-records N] [--page-bytes N] [--max-notes N] [--index-mib N] [--cache-mib N]\n";
+            std::cerr<<"       ghx-pages FILE --sections | --section-page INDEX\n";
             return 2;
         }
         GhxPageOptions options;size_t rows=65536,bytes=8u<<20;bool overlaps=false;

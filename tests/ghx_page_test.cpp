@@ -78,6 +78,24 @@ int main(int argc,char** argv){
             empty.reset("0","1");
             check(empty.notes()==0 && empty.next().done,"empty archive");
         }
+        // Interleave lazy section metadata reads with a suspended note
+        // query. Neither metadata cache eviction nor a rejected section
+        // lookup may advance the note continuation.
+        for(auto name:{"rev6.ghx","rev7.ghx"}){
+            GhxPageSource paged((dir/name).string(),opts);
+            check(paged.revision()>=6&&paged.sections()==3&&paged.sectionPages()==3&&paged.sectionPageRows()==1,"section source shape");
+            paged.reset("-1","1");auto a=paged.next(1);auto cursor=paged.cursor();
+            check(paged.sectionPageJson(2)=="[{\"sectionNotes\":[],\"mustHitSection\":true}]","unused section bytes");
+            check(paged.sectionPageJson(1)=="[{\"sectionNotes\":[],\"mustHitSection\":false}]","section cache switch");
+            bool refused=false;try{paged.sectionPageJson(3);}catch(const std::runtime_error&){refused=true;}
+            check(refused,"invalid section page");
+            auto after=paged.cursor();
+            check(after.block==cursor.block&&after.row==cursor.row&&after.byteOffset==cursor.byteOffset&&after.done==cursor.done,"metadata changed note cursor");
+            auto b=paged.next(1);
+            check(a.records.size()==1&&b.records.size()==1&&a.records[0].row!=b.records[0].row&&a.records[0].json==b.records[0].json,"section interleaving changed records");
+            uint64_t count=2;while(!paged.cursor().done)count+=paged.next(17).records.size();
+            check(count==384,"section interleaved full query");
+        }
         std::cout<<"GHX page cursor, duplicate IDs, overlap, budgets, corrupt index, dense paging and cache verified\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

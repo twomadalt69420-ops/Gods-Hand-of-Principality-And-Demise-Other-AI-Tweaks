@@ -492,6 +492,11 @@ TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }
 std::size_t TemporalReader::blocks() const noexcept { return impl_->reader.blocks(); }
+unsigned TemporalReader::revision() const noexcept{return impl_->reader.revision();}
+std::uint64_t TemporalReader::sections() const noexcept{return impl_->reader.sections();}
+std::uint64_t TemporalReader::section_pages() const noexcept{return impl_->reader.section_pages();}
+std::size_t TemporalReader::section_page_rows() const noexcept{return impl_->reader.section_page_rows();}
+std::string TemporalReader::section_page_json(std::uint64_t page){return impl_->reader.section_page_json(page);}
 const std::string& TemporalReader::manifest_json() const noexcept {return impl_->reader.manifest_json();}
 StreamingStats TemporalReader::stats() const noexcept { return impl_->stat; }
 void TemporalReader::clear_cache() noexcept {
