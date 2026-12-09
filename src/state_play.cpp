@@ -1142,8 +1142,10 @@ void PlayState::splash(int side, int lane) {
 void PlayState::handleNoteEvents() {
     App& a = app();
     const double now = a.now;
-    std::vector<GameEvent> evs;
-    evs.swap(session_.events);
+    // Keep an independent batch during callbacks, but recycle ordinary
+    // frame capacity instead of allocating and freeing it every frame.
+    auto& evs=noteEventScratch_;
+    evs.clear();evs.swap(session_.events);
     for (const GameEvent& ev : evs) {
         const int dir = singDir(chart_.keysOf(ev.type == GameEvent::OpponentHit ? 0 : 1), ev.lane);
         if (ev.type == GameEvent::PlayerHit || ev.type == GameEvent::OpponentHit) zoomingOn_ = true;
@@ -1209,6 +1211,10 @@ void PlayState::handleNoteEvents() {
         }
     }
     if (psych_ && !evs.empty()) updateStatGlobals();
+    evs.clear();
+    // Do not retain enormous one-off bursts in both buffers.
+    if(evs.capacity()>65536)std::vector<GameEvent>().swap(evs);
+    if(session_.events.empty()&&session_.events.capacity()<evs.capacity())evs.swap(session_.events);
     // Psych's updateScore: scoreTxt's text, once a frame however many notes were judged.
     if (psych_ && scoreDirty_) {
         updateScoreText(scoreDirtyMiss_);

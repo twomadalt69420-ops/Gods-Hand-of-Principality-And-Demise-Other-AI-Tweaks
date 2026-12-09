@@ -130,6 +130,10 @@ void GhxPagedSession::update(double songMs) {
     try{prepare(songMs);session_.update(songMs);lastJudged_=songMs;judged_=true;}
     catch(...){failed_=true;throw;}
 }
+void GhxPagedSession::updateStreaming(double songMs,const Session::EventVisitor& visitor){
+    try{prepare(songMs);session_.updateStreaming(songMs,visitor);lastJudged_=songMs;judged_=true;}
+    catch(...){failed_=true;throw;}
+}
 void GhxPagedSession::press(int lane,double songMs) {
     try{prepare(songMs);session_.press(lane,songMs);}catch(...){failed_=true;throw;}
 }

@@ -72,7 +72,10 @@ void Session::addHealth(double v) {
     if (health <= 0.0 && !cfg_.practice && !cfg_.botplay) dead = true;
 }
 
-void Session::hitNote(int lane, size_t idx, double songMs, bool bot) {
+void Session::emit(const GameEvent& event,const EventVisitor* visitor){
+    if(visitor)(*visitor)(event);else events.push_back(event);
+}
+void Session::hitNote(int lane, size_t idx, double songMs, bool bot,const EventVisitor* visitor) {
     std::vector<LaneNote>& v = lanes_[1][lane];
     LaneNote& n = v[idx];
     // Psych judges |strumTime - songPosition + ratingOffset| / playbackRate.
@@ -84,7 +87,7 @@ void Session::hitNote(int lane, size_t idx, double songMs, bool bot) {
     // A note on a key whose sustain still runs leaves that sustain going.
     if (n.len > 0) {
         n.state = kHolding;
-        startHold(1, lane, idx, songMs);
+        startHold(1, lane, idx, songMs,visitor);
     } else {
         n.state = kHit;
     }
@@ -122,10 +125,10 @@ void Session::hitNote(int lane, size_t idx, double songMs, bool bot) {
     e.noteType = n.type;
     e.id = n.id;
     e.stack = uint32_t(std::min<uint64_t>(base.sat64(), UINT32_MAX));
-    events.push_back(e);
+    emit(e,visitor);
 }
 
-void Session::missNote(int lane, size_t idx) {
+void Session::missNote(int lane, size_t idx,const EventVisitor* visitor) {
     LaneNote& n = lanes_[1][lane][idx];
     n.state = kMissed;
     Count small;
@@ -142,7 +145,7 @@ void Session::missNote(int lane, size_t idx) {
     e.noteType = n.type;
     e.id = n.id;
     e.stack = uint32_t(std::min<uint64_t>(c.sat64(), UINT32_MAX));
-    events.push_back(e);
+    emit(e,visitor);
 }
 
 void Session::press(int lane, double songMs) {
@@ -253,13 +256,13 @@ void Session::letGo(int lane, size_t idx, double songMs) {
     events.push_back(e);
 }
 
-void Session::startHold(int side, int lane, size_t idx, double songMs) {
+void Session::startHold(int side, int lane, size_t idx, double songMs,const EventVisitor* visitor) {
     std::vector<LaneNote>& v = lanes_[side][lane];
     long long& ah = activeHold_[side][lane];
     if (ah >= 0 && size_t(ah) != idx) {
         const size_t old = size_t(ah);
         if (v[old].t + v[old].len <= songMs) {
-            finishHold(side, lane, old);  // it ended this very frame
+            finishHold(side, lane, old,visitor);  // it ended this very frame
         } else if (v[old].t + v[old].len > v[idx].t + v[idx].len) {
             bgHolds_.push_back({uint8_t(side), uint16_t(lane), uint32_t(idx)});  // the new one ends first
             return;
@@ -270,7 +273,7 @@ void Session::startHold(int side, int lane, size_t idx, double songMs) {
     ah = (long long)idx;
 }
 
-void Session::finishHold(int side, int lane, size_t idx) {
+void Session::finishHold(int side, int lane, size_t idx,const EventVisitor* visitor) {
     LaneNote& n = lanes_[side][lane][idx];
     n.state = kHeldDone;
     if (side != 1) return;
@@ -280,10 +283,15 @@ void Session::finishHold(int side, int lane, size_t idx) {
     e.lane = uint16_t(lane);
     e.time = n.t;
     e.length = n.len;
-    events.push_back(e);
+    emit(e,visitor);
 }
 
-void Session::update(double songMs) {
+void Session::update(double songMs){updateImpl(songMs,nullptr);}
+void Session::updateStreaming(double songMs,const EventVisitor& visitor){
+    if(!paged_||!events.empty()||!visitor)throw std::runtime_error("streamed judgment requires paged session and empty event queue");
+    updateImpl(songMs,&visitor);
+}
+void Session::updateImpl(double songMs,const EventVisitor* visitor) {
     const double dt = lastMs_ > -1e17 ? std::max(0.0, songMs - lastMs_) : 0.0;
     lastMs_ = songMs;
     const double win = cfg_.windows[kSinful] * cfg_.rate;
@@ -294,7 +302,7 @@ void Session::update(double songMs) {
         if (h >= 0) {
             LaneNote& n = v[size_t(h)];
             if (songMs >= n.t + n.len) {
-                finishHold(1, lane, size_t(h));
+                finishHold(1, lane, size_t(h),visitor);
                 h = -1;
             } else {
                 addHealth(0.00018 * dt / cfg_.rate);
@@ -305,14 +313,14 @@ void Session::update(double songMs) {
             for (size_t j = c; j < v.size() && v[j].t <= songMs; ++j) {
                 if (v[j].state != kPending) continue;
                 if (v[j].kind == kMine || (v[j].flags & kFlagIgnore)) v[j].state = kMinePassed;
-                else hitNote(lane, j, v[j].t, true);
+                else hitNote(lane, j, v[j].t, true,visitor);
             }
         }
         while (c < v.size() && v[c].state != kPending) ++c;
         for (size_t j = c; j < v.size() && v[j].t < songMs - win; ++j) {
             if (v[j].state != kPending) continue;
             if (v[j].kind == kMine || (v[j].flags & kFlagIgnore)) v[j].state = kMinePassed;
-            else missNote(lane, j);
+            else missNote(lane, j,visitor);
         }
         while (c < v.size() && v[c].state != kPending) ++c;
 
@@ -333,7 +341,7 @@ void Session::update(double songMs) {
                     if (cfg_.drain != 0 && (cfg_.drainAlways || health > cfg_.drainFloor * double(mult_[0])))
                         addHealth(-cfg_.drain * double(mult_[0]));
                     n.state = n.len > 0 ? kHolding : kHit;
-                    if (n.len > 0) startHold(0, lane, oc, songMs);  // a sustain still running goes on
+                    if (n.len > 0) startHold(0, lane, oc, songMs,visitor);  // a sustain still running goes on
                     GameEvent e{};
                     e.type = GameEvent::OpponentHit;
                     e.lane = uint16_t(lane);
@@ -343,7 +351,7 @@ void Session::update(double songMs) {
                     e.noteType = n.type;
                     e.id = n.id;
                     e.stack = uint32_t(std::min<uint64_t>(c.sat64(), UINT32_MAX));
-                    events.push_back(e);
+                    emit(e,visitor);
                 }
             }
             ++oc;
@@ -362,7 +370,7 @@ void Session::update(double songMs) {
         LaneNote& n = lanes_[b.side][b.lane][b.idx];
         if (n.state != kHolding) continue;
         if (songMs >= n.t + n.len) {
-            finishHold(b.side, b.lane, b.idx);
+            finishHold(b.side, b.lane, b.idx,visitor);
         } else {
             if (b.side == 1) addHealth(0.00018 * dt / cfg_.rate);
             bgHolds_[kept++] = b;

@@ -323,6 +323,7 @@ private:
     std::string error_;
     Chart chart_;
     Session session_;
+    std::vector<GameEvent> noteEventScratch_;
 #ifdef GH_ENABLE_GHX
     std::unique_ptr<GhxPagedSession> paged_;
     double pagedClock_=0;

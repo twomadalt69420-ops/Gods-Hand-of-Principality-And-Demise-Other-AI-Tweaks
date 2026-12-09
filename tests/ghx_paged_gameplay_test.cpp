@@ -245,6 +245,27 @@ int main(int argc,char** argv) {
          compare();a.compactPaged(2900);reference.compactPaged(2900);compare();
          check(a.nextOverlapCandidate(1,0,a.lane(1,0).size(),3000)==a.lane(1,0).size(),"endpoint terminal");
          check(reference.nextOverlapCandidate(1,0,1,100000)==1,"mutable lane conservative fallback");}
+        // Streaming diagnostics must preserve event fields, order, state
+        // and individual IDs, including holds and misses.
+        {for(bool bot:{false,true}){
+         SessionConfig cfg;cfg.botplay=bot;cfg.practice=true;
+         GhxPagingConfig p;p.maxPageNotes=1;p.lookAheadMs=500;
+         GhxPagedSession queued(path("indexed.ghx"),cfg,p),streamed(path("indexed.ghx"),cfg,p);
+         for(double time=-1000;time<=1500;time+=5){
+             queued.update(time);size_t i=0;
+             streamed.updateStreaming(time,[&](const GameEvent& x){
+                 check(i<queued.session().events.size(),"unexpected streamed event");
+                 const auto& y=queued.session().events[i++];
+                 check(x.type==y.type&&x.id==y.id&&x.lane==y.lane&&x.rating==y.rating&&x.time==y.time&&x.errMs==y.errMs&&x.length==y.length&&x.flags==y.flags&&x.noteType==y.noteType&&x.stack==1&&y.stack==1,"streamed event mismatch");
+             });
+             check(i==queued.session().events.size()&&streamed.session().events.empty(),"streamed event count or queue");
+             queued.clearEvents();same(queued.session(),streamed.session());
+         }
+         check(queued.allResolved()&&streamed.allResolved(),"streamed resolution");
+         streamed.saveCheckpoint();check(streamed.hasCheckpoint(),"streamed checkpoint");}
+         SessionConfig cfg;cfg.botplay=true;GhxPagedSession failed(path("indexed.ghx"),cfg);
+         bool refused=false;try{failed.updateStreaming(100,[](const GameEvent&){throw std::runtime_error("sink failed");});}catch(const std::runtime_error&){refused=true;}
+         check(refused&&failed.failed()&&!failed.allResolved(),"stream visitor failure not fatal");}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());

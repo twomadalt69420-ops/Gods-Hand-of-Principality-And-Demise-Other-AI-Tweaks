@@ -245,3 +245,14 @@ margin as a conservative threshold, retains the original per-note pixel
 checks and clamps the skip to the original viewport boundary. Head drawing
 and modified-note rendering are unchanged. Changes to the native-scale
 workflow itself now trigger its 1B run on main; manual runs remain available.
+
+The graphical event consumer recycles normal vector capacity across frames,
+releasing unusually large bursts after consumption rather than retaining two
+large buffers. Callback timing and event order remain unchanged. The separate
+headless `ghx-paged-play --stream-events` diagnostic delivers each judgment
+event synchronously to a read-only visitor without storing a frame event
+vector. It reports exact event count and peak queued events; default mode
+still uses the vector. A throwing visitor invalidates the paged session.
+Streaming is deliberately not used for graphical/Lua dispatch because those
+callbacks expect completed-frame state. Tests compare all fields and IDs
+against the queued mode and verify checkpoint and failure behavior.

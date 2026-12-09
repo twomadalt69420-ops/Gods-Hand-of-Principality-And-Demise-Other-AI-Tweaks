@@ -9,6 +9,7 @@
 #include <array>
 #include <bitset>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <stdexcept>
 #include <vector>
@@ -95,6 +96,11 @@ public:
     void press(int lane, double songMs);
     void release(int lane, double songMs);
     void update(double songMs);
+    using EventVisitor=std::function<void(const GameEvent&)>;
+    // Paged diagnostic path only: receives the exact ordered frame events
+    // synchronously, without retaining them. Visitor must not mutate Session.
+    // If it throws, the partially processed frame must be discarded.
+    void updateStreaming(double songMs,const EventVisitor& visitor);
     // Notes from `songMs` on can be played again (JS Engine loopTheSong); stats stay.
     void rewindTo(double songMs);
     // Starting from `songMs` (the chart editor's preview, Psych's playtest
@@ -165,15 +171,17 @@ public:
     bool allResolved() const;
 
 private:
-    void hitNote(int lane, size_t idx, double songMs, bool bot);
+    void updateImpl(double songMs,const EventVisitor* visitor);
+    void emit(const GameEvent& event,const EventVisitor* visitor=nullptr);
+    void hitNote(int lane, size_t idx, double songMs, bool bot,const EventVisitor* visitor=nullptr);
     void addHealth(double v);
-    void missNote(int lane, size_t idx);
+    void missNote(int lane, size_t idx,const EventVisitor* visitor=nullptr);
     // A hold starting while another runs in its lane (a note on a key whose
     // sustain is still going, issue #36): both go on to their own ends. The
     // one that ends later is the lane's active hold, the other runs in the
     // background (bgHolds_), so the active one covers every hold of the lane.
-    void startHold(int side, int lane, size_t idx, double songMs);
-    void finishHold(int side, int lane, size_t idx);
+    void startHold(int side, int lane, size_t idx, double songMs,const EventVisitor* visitor=nullptr);
+    void finishHold(int side, int lane, size_t idx,const EventVisitor* visitor=nullptr);
     void letGo(int lane, size_t idx, double songMs);  // the player's key up on a hold
     struct BgHold {
         uint8_t side;

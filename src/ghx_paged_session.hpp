@@ -32,6 +32,7 @@ public:
     void pressAt(int lane,double eventMs,double frameMs);
     void releaseAt(int lane,double eventMs,double frameMs);
     void update(double songMs);
+    void updateStreaming(double songMs,const Session::EventVisitor& visitor);
     void press(int lane,double songMs);
     void release(int lane,double songMs);
     const Session& session() const {return session_;}
