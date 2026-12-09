@@ -359,3 +359,15 @@ Verified reusable block snapshots retain those exact bounds for the writer.
 Unindexed/legacy blocks still compute bounds when required. Regression
 covers exact high-precision endpoints and malformed simple/complex notes.
 No format changes, note deduplication or weaker checksum verification.
+
+Exact bounds accumulation uses checked signed int64 arithmetic for blocks
+of ordinary integer timestamps/durations. On decimal/exponent tokens or
+endpoint overflow it promotes the three extrema to the existing arbitrary
+precision decimal representation and continues without rounding or
+replaying records. Integer syntax is checked; the original strict note
+validator remains mandatory. The temporal cache now takes ownership of
+the reader's verified decoded raw buffer rather than rebuilding framing
+through one callback per record. Neither optimization changes wire bytes,
+record identity, count, cache budget, or block/hash verification. Tests
+cover INT64_MIN/MAX, endpoint overflow, mixed precision, negative/zero
+durations and byte-identical cache materialization across revisions 1–5.

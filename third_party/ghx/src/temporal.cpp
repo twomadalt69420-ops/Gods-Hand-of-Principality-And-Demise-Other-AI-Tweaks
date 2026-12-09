@@ -113,7 +113,7 @@ Time endpoint(const Time& a,const Time& b) {
     return t;
 }
 struct Interval { Time start,end; };
-Interval interval(V json) {
+std::array<V,2> time_tokens(V json) {
     std::size_t p=0;
     while(p<json.size() && space(json[p])) ++p;
     check(p<json.size() && json[p++]=='[',"invalid note array");
@@ -125,17 +125,29 @@ Interval interval(V json) {
         while(p<json.size() && space(json[p])) ++p;
         return value;
     };
-    auto t=Time::parse(token());
+    auto start=token();
     check(p<json.size() && json[p++]==',',"invalid note separator");
     token(); // lane already structurally validated
     check(p<json.size() && json[p++]==',',"invalid note separator");
-    auto sustain=Time::parse(token());
+    return {start,token()};
+}
+Interval interval(const std::array<V,2>& tokens){
+    auto t=Time::parse(tokens[0]);
+    auto sustain=Time::parse(tokens[1]);
     return {t,endpoint(t,sustain)};
 }
-bool equal(const Time& a,const Time& b) { return !(a<b) && !(b<a); }
-void put32(std::string& s,U n) {
-    for(unsigned i=0;i<4;++i) s.push_back(char((n>>(8*i))&255));
+Interval interval(V json){return interval(time_tokens(json));}
+// Only canonical signed integer tokens within int64 enter this path.
+// Overflow, decimal/exponent spellings and noncanonical tokens fall back
+// to the original exact decimal parser (including its validation).
+bool plain_integer(V token,std::int64_t& value){
+    if(token.empty())return false;
+    auto digits=token.front()=='-'?token.substr(1):token;
+    if(digits.empty()||digits.size()>19||(digits.size()>1&&digits.front()=='0'))return false;
+    auto result=std::from_chars(token.data(),token.data()+token.size(),value);
+    return result.ec==std::errc{}&&result.ptr==token.data()+token.size();
 }
+bool equal(const Time& a,const Time& b) { return !(a<b) && !(b<a); }
 U get32(V s,std::size_t p) {
     check(p<=s.size() && 4<=s.size()-p,"invalid cached record");
     U n=0; for(unsigned i=0;i<4;++i) n|=U(static_cast<unsigned char>(s[p+i]))<<(8*i);
@@ -143,22 +155,40 @@ U get32(V s,std::size_t p) {
 }
 using Block=std::shared_ptr<const std::string>;
 Block read_block(Reader& reader,std::size_t id,U budget) {
-    auto out=std::make_shared<std::string>();
-    reader.visit_block(id,[&](const NoteRecord& n) {
-        check(out->size()+8+n.json.size()<=max_block,"cached block too large");
-        put32(*out,n.section); put32(*out,n.json.size()); out->append(n.json);
-    },budget);
-    return out;
+    // Move the original decoded buffer directly into cache ownership.
+    // The reader has already validated framing, records, hashes and bounds.
+    return std::make_shared<const std::string>(reader.read_verified_raw_block(id,budget));
 }
 }
 struct TemporalBoundsAccumulator::Impl {
     Time lo,hi,end;
-    bool empty=true;
+    std::int64_t ilo=0,ihi=0,iend=0;
+    bool empty=true,integer=true;
 };
 TemporalBoundsAccumulator::TemporalBoundsAccumulator():impl_(std::make_unique<Impl>()){}
 TemporalBoundsAccumulator::~TemporalBoundsAccumulator()=default;
 void TemporalBoundsAccumulator::add(V note){
-    auto t=interval(note);auto& p=*impl_;
+    auto& p=*impl_;
+    auto tokens=time_tokens(note);
+    if(p.integer){
+        std::int64_t start=0,sustain=0;
+        if(plain_integer(tokens[0],start)&&plain_integer(tokens[1],sustain)&&
+            (sustain<=0||start<=std::numeric_limits<std::int64_t>::max()-sustain)){
+            auto end=sustain<=0?start:start+sustain;
+            if(p.empty||start<p.ilo)p.ilo=start;
+            if(p.empty||start>p.ihi)p.ihi=start;
+            if(p.empty||end>p.iend)p.iend=end;
+            p.empty=false;return;
+        }
+        // Promote the exact extrema once. No replay or approximation.
+        if(!p.empty){
+            p.lo=Time::parse(std::to_string(p.ilo));
+            p.hi=Time::parse(std::to_string(p.ihi));
+            p.end=Time::parse(std::to_string(p.iend));
+        }
+        p.integer=false;
+    }
+    auto t=interval(tokens);
     if(p.empty||t.start<p.lo)p.lo=t.start;
     if(p.empty||p.hi<t.start)p.hi=t.start;
     if(p.empty||p.end<t.end)p.end=std::move(t.end);
@@ -172,6 +202,8 @@ std::array<std::string,3> TemporalBoundsAccumulator::finish() const {
         check(exponent>=-1000000000 && exponent<=1000000000,"index exponent exceeds limit");
         return (t.sign<0?std::string("-"):std::string())+t.digits+"e"+std::to_string(exponent);
     };
+    if(p.integer)return {spelling(Time::parse(std::to_string(p.ilo))),
+        spelling(Time::parse(std::to_string(p.ihi))),spelling(Time::parse(std::to_string(p.iend)))};
     return {spelling(p.lo),spelling(p.hi),spelling(p.end)};
 }
 std::array<std::string,3> temporal_bounds(V raw) {

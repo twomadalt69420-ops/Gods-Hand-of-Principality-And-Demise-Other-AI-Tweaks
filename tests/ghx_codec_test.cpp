@@ -31,6 +31,22 @@ int main(){
             check(rejected,"invalid note accepted by fast path");
         }
         {TemporalBoundsAccumulator empty;bool rejected=false;try{empty.finish();}catch(const std::runtime_error&){rejected=true;}check(rejected,"empty bounds accepted");}
+        // Integer extrema, checked overflow, signed cancellation, and
+        // promotion to arbitrary-precision decimal arithmetic mid-block.
+        auto exact=[](std::initializer_list<std::string> notes,std::array<std::string,3> expected){
+            TemporalBoundsAccumulator acc;
+            for(const auto& note:notes){validate_note_json(note);acc.add(note);}
+            compare_temporal_bounds(acc.finish(),expected);
+        };
+        exact({"[-9223372036854775808,0,9223372036854775807]","[-1,0,1]","[9223372036854775807,0,0]"},
+              {"-9223372036854775808","9223372036854775807","9223372036854775807"});
+        exact({"[9223372036854775807,0,1]","[-9223372036854775808,0,0]"},
+              {"-9223372036854775808","9223372036854775807","9223372036854775808"});
+        exact({"[100,0,50]","[-2,0,-1]","[150.000000000000000000001,0,2e-21]","[151,0,1]"},
+              {"-2","151","152"});
+        exact({"[-0,0,-0]","[0,0,0]","[-1,0,1]"},{"-1","0","0"});
+        exact({"[100,0,1]","[101.000000000000000000001,0,1e-21]"},
+              {"100","101.000000000000000000001","101.000000000000000000002"});
         std::string raw;
         for(unsigned i=0;i<500;++i){
             auto note="["+std::to_string(i*125)+","+std::to_string(i%8)+",0,\"Normal\",{\"tag\":\"a,b\"}]";

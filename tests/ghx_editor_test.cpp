@@ -32,6 +32,19 @@ int main(int argc,char** argv){
         check(argc==2,"expected fixture directory");fs::path dir=argv[1],src=dir/"indexed.ghx",dest=dir/"edited.ghx";
         fs::remove(dest);std::string before,after;
         check(sha256File(src.string(),before),"source hash");
+        // Cache materialization uses the original verified byte buffer,
+        // not reconstructed record strings. Compare every supported layout.
+        for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev4.ghx","rev5-entropy.ghx"}){
+            ghx::Reader rd(dir/name);
+            for(size_t i=0;i<rd.blocks();++i){
+                auto snapshot=rd.read_verified_block(i);
+                auto raw=rd.read_verified_raw_block(i);
+                check(raw==snapshot.raw_records(),"raw block cache bytes");
+                rejects([&]{rd.read_verified_raw_block(i,0);});
+            }
+            rejects([&]{rd.read_verified_raw_block(rd.blocks());});
+        }
+        {ghx::Reader wrong(dir/"rev3-wrong-bounds.ghx");rejects([&]{wrong.read_verified_raw_block(0);});}
         GhxEditor e(src);check(e.count()==5,"original count");
         e.reset("99","101");auto firstCursor=e.cursor();
         auto page=e.next(1);check(page.records.size()==1&&!page.done,"page one");

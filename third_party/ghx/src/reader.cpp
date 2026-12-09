@@ -406,6 +406,11 @@ VerifiedBlock Reader::read_verified_block(std::size_t index,U budget) {
     read_block(index,{},budget,&result);
     return result;
 }
+std::string Reader::read_verified_raw_block(std::size_t index,U budget){
+    std::string result;
+    read_block(index,{},budget,nullptr,&result);
+    return result;
+}
 void VerifiedBlock::visit(const NoteVisitor& visitor) const {
     if(!visitor)return;
     V data(raw_);std::size_t pos=0;
@@ -415,7 +420,7 @@ void VerifiedBlock::visit(const NoteVisitor& visitor) const {
         pos+=static_cast<std::size_t>(n);
     }
 }
-U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,VerifiedBlock* result) {
+U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,VerifiedBlock* result,std::string* raw_result) {
     check(index<blocks(),"block index out of range");
     U start=block_offset(index), end=index+1<blocks()?block_offset(index+1):manifest_offset_;
     check(end>=start&&end-start>=(revision_>=4?36u:53u),"truncated block");
@@ -480,6 +485,7 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
         result->raw_=std::move(bytes);result->count_=found;
         result->last_=static_cast<std::uint32_t>(previous);
     }
+    if(raw_result)*raw_result=std::move(bytes);
     return found;
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {

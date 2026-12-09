@@ -66,13 +66,16 @@ public:
     std::uint64_t visit_block(std::size_t index, const NoteVisitor& visitor = {},
                               std::uint64_t budget = default_note_budget);
     VerifiedBlock read_verified_block(std::size_t index,std::uint64_t budget=default_note_budget);
+    // Owned exact raw framing, only returned after full block validation.
+    // Unlike VerifiedBlock, does not retain or reconstruct compressed bytes.
+    std::string read_verified_raw_block(std::size_t index,std::uint64_t budget=default_note_budget);
     // Verify every block and the global count/order. Streaming callbacks are
     // not transactional: a later error can invalidate the whole operation.
     std::uint64_t visit_all(const NoteVisitor& visitor = {},
                             std::uint64_t budget = default_note_budget);
     std::uint64_t visit_all_addressed(const AddressedVisitor&,std::uint64_t budget=default_note_budget);
 private:
-    std::uint64_t read_block(std::size_t,const NoteVisitor&,std::uint64_t,VerifiedBlock*);
+    std::uint64_t read_block(std::size_t,const NoteVisitor&,std::uint64_t,VerifiedBlock*,std::string* raw_result=nullptr);
     std::ifstream file_;
     unsigned revision_ = 1;
     std::vector<std::array<std::string,3>> temporal_;
