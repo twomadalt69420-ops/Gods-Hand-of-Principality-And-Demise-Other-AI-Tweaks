@@ -4,6 +4,7 @@
 #include "gfx.hpp"
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <cstdio>
 #include <cmath>
 #include <future>
@@ -35,6 +36,9 @@ class GhxEditorState final:public State {
     std::unique_ptr<GhxEditor> editor_;
     GhxPage page_;
     size_t selected_=0,pageNumber_=0;
+    GhxPageCursor pageStart_{};
+    std::deque<GhxPageCursor> previous_;
+    static constexpr size_t maxPrevious_=512;
     int64_t begin_=0;
     enum class Mode{none,replace,appendSection,appendNote,seek};
     Mode mode_=Mode::none;
@@ -43,9 +47,22 @@ class GhxEditorState final:public State {
     bool confirmExit_=false,confirmClear_=false,absolute_=false;
     void reload(){
         editor_->reset(std::to_string(begin_),std::to_string(begin_+1000));
-        pageNumber_=0;next();
+        pageNumber_=0;previous_.clear();next();
     }
-    void next(){page_=editor_->next(12);selected_=0;++pageNumber_;}
+    void next(){
+        auto start=editor_->cursor();
+        if(pageNumber_)previous_.push_back(pageStart_);
+        try{page_=editor_->next(12);}catch(...){if(pageNumber_)previous_.pop_back();throw;}
+        if(previous_.size()>maxPrevious_)previous_.pop_front();
+        pageStart_=start;selected_=0;++pageNumber_;
+    }
+    void previous(){
+        if(previous_.empty()){status_="No previous page in navigation history";return;}
+        auto end=editor_->cursor(),start=previous_.back();
+        editor_->resume(start);
+        try{page_=editor_->next(12);}catch(...){editor_->resume(end);throw;}
+        previous_.pop_back();pageStart_=start;selected_=0;--pageNumber_;
+    }
     GhxEditAddress selected()const{
         if(selected_>=page_.records.size())throw std::runtime_error("select an original record");
         const auto& r=page_.records[selected_];return {r.block,r.row};
@@ -122,20 +139,32 @@ public:
         if(!editor_){if(in.back())a.change(makeFreeplay());return;}
         try{
             if(mode_!=Mode::none){
-                if(in.back()){mode_=Mode::none;return;}
+                // Input::back also matches Backspace; text editing owns that key.
+                if(in.back()&&!in.pressed(KEY_BACKSPACE)){mode_=Mode::none;return;}
                 if(in.enter()){submit();return;}
                 if(in.pressed(KEY_BACKSPACE)&&!field_.empty()){
                     size_t n=field_.size()-1;while(n&&((unsigned char)field_[n]&0xc0)==0x80)--n;field_.resize(n);
                 }
-                if(in.isDown(KEY_LEFT_CONTROL)&&in.pressed(KEY_A))field_.clear();
+                if((in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL))&&in.pressed(KEY_A))field_.clear();
                 else for(auto c:in.typed())if(field_.size()<((1u<<20)-4))appendChar(field_,c);
                 return;
             }
+            // Modal confirmations survive idle frames and cannot be triggered
+            // accidentally by an unrelated editing action.
+            if(confirmExit_){
+                if(in.back()){a.change(makeFreeplay());return;}
+                if(in.enter()){confirmExit_=false;status_="Exit cancelled";}
+                return;
+            }
+            if(confirmClear_){
+                if(in.pressed(KEY_F8)){editor_->clear();status_="All pending edits discarded";confirmClear_=false;}
+                else if(in.back()){confirmClear_=false;status_="Clear cancelled";}
+                return;
+            }
             if(in.back()){
-                if(editor_->edits()&&!confirmExit_){confirmExit_=true;status_="ESC again to leave and discard pending edits";return;}
+                if(editor_->edits()){confirmExit_=true;status_="ESC again: discard edits and exit | Enter: cancel";return;}
                 a.change(makeFreeplay());return;
             }
-            confirmExit_=false;
             if(in.arrowUp()&&selected_)--selected_;
             if(in.arrowDown()&&selected_+1<page_.records.size())++selected_;
             if(in.arrowLeft()){begin_=std::max<int64_t>(-1000000000000LL,begin_-1000);reload();}
@@ -144,20 +173,20 @@ public:
                 auto m=gfx::toCanvas(GetMousePosition());int i=int((m.y-174)/34);
                 if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())selected_=size_t(i);
             }
-            if(in.isDown(KEY_LEFT_CONTROL)&&in.pressed(KEY_Z))status_=editor_->undo()?"Edit undone":"Nothing to undo";
-            else if(in.isDown(KEY_LEFT_CONTROL)&&in.pressed(KEY_Y))status_=editor_->redo()?"Edit redone":"Nothing to redo";
+            const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
+            if(ctrl&&in.pressed(KEY_Z))status_=editor_->undo()?"Edit undone":"Nothing to undo";
+            else if(ctrl&&in.pressed(KEY_Y))status_=editor_->redo()?"Edit redone":"Nothing to redo";
             else if(in.pressed(KEY_F2))save();
-            else if(in.pressed(KEY_F3)&&!page_.done)next();
+            else if((in.pressed(KEY_F3)||in.pressed(KEY_PAGE_DOWN))&&!page_.done)next();
+            else if(in.pressed(KEY_PAGE_UP))previous();
             else if(in.pressed(KEY_F4)){auto n=editor_->effective(selected());field(Mode::replace,n?*n:page_.records[selected_].json);}
             else if(in.pressed(KEY_F5)){editor_->erase(selected());status_="Deletion queued";}
             else if(in.pressed(KEY_F6)){editor_->revert(selected());status_="Original record restored";}
             else if(in.pressed(KEY_F7))field(Mode::appendSection,page_.records.empty()?"0":std::to_string(page_.records[selected_].section));
             else if(in.pressed(KEY_F8)){
-                if(confirmClear_){editor_->clear();status_="All pending edits discarded";confirmClear_=false;}
-                else {confirmClear_=true;status_="F8 again to discard all pending edits";}
+                confirmClear_=true;status_="F8 again: discard all pending edits | Esc: cancel";
             }else if(in.pressed(KEY_F9))field(Mode::seek,std::to_string(begin_));
             else if(in.pressed(KEY_F10)){absolute_=!absolute_;status_=absolute_?"Compression: absolute":"Compression: balanced";}
-            else confirmClear_=false;
         }catch(const std::exception& e){status_=e.what();}
     }
     void draw()override{
@@ -181,7 +210,7 @@ public:
             }
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
-        text("Ctrl+Z Undo    Ctrl+Y Redo",32,611,16,LIGHTGRAY);
+        text("Ctrl+Z Undo    Ctrl+Y Redo    PgUp Previous page    PgDn Next page",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){

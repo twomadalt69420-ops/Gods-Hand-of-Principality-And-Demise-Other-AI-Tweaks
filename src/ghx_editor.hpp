@@ -32,6 +32,9 @@ public:
     size_t editBytes() const;
     void reset(std::string begin,std::string end,bool overlaps=true);
     GhxPage next(size_t rows=512);
+    // In-process continuation for the current original query only.
+    GhxPageCursor cursor() const;
+    void resume(GhxPageCursor);
     // Inspect exact original record, independently of the current query.
     GhxPageRecord original(GhxEditAddress);
     std::optional<std::string> effective(GhxEditAddress);

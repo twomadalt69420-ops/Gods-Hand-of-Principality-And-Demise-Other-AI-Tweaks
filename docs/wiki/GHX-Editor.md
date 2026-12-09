@@ -68,3 +68,10 @@ and an approximate additional 16 MiB by default; oldest history is evicted
 without changing active edits. A successful divergent edit discards redo.
 Clearing the journal (F8 twice) also clears history. Saving a copy does not
 clear history. The byte charge is not a process-wide memory bound.
+
+Page Up / Page Down navigate through the current original query; F3 is also
+next page. The editor remembers up to 512 preceding page cursors, not copies
+of note arrays. Changing the time window clears this navigation history.
+Backspace removes a UTF-8 character while editing; Escape cancels text entry.
+Exit and clear confirmations persist until confirmed or explicitly cancelled
+(Enter cancels exit; Escape cancels clear).

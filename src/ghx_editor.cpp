@@ -191,6 +191,8 @@ size_t GhxEditor::edits()const{return impl_->countEdits();}
 size_t GhxEditor::editBytes()const{return impl_->bytes;}
 void GhxEditor::reset(std::string a,std::string b,bool overlap){impl_->pages.reset(std::move(a),std::move(b),overlap);}
 GhxPage GhxEditor::next(size_t rows){return impl_->pages.next(rows);}
+GhxPageCursor GhxEditor::cursor()const{return impl_->pages.cursor();}
+void GhxEditor::resume(GhxPageCursor cursor){impl_->pages.resume(cursor);}
 GhxPageRecord GhxEditor::original(GhxEditAddress a) {
     require(a.block<impl_->reader.blocks(),"invalid edit block");
     uint64_t row=0;std::optional<GhxPageRecord> result;

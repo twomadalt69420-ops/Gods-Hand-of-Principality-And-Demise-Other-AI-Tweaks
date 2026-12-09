@@ -16,8 +16,13 @@ int main(int argc,char** argv){
         fs::remove(dest);std::string before,after;
         check(sha256File(src.string(),before),"source hash");
         GhxEditor e(src);check(e.count()==5,"original count");
-        e.reset("99","101");auto page=e.next(1);check(page.records.size()==1&&!page.done,"page one");
-        auto a=page.records[0];page=e.next(1);auto b=page.records.at(0);
+        e.reset("99","101");auto firstCursor=e.cursor();
+        auto page=e.next(1);check(page.records.size()==1&&!page.done,"page one");
+        auto a=page.records[0];auto secondCursor=e.cursor();page=e.next(1);auto b=page.records.at(0);
+        e.resume(firstCursor);auto again=e.next(1);
+        check(again.records.size()==1&&again.records[0].block==a.block&&again.records[0].row==a.row&&again.records[0].json==a.json,"resume first exact address");
+        e.resume(secondCursor);again=e.next(1);
+        check(again.records.size()==1&&again.records[0].block==b.block&&again.records[0].row==b.row&&again.records[0].json==b.json,"resume duplicate exact address");
         check(a.json==b.json&&(a.block!=b.block||a.row!=b.row),"duplicate identity");
         GhxEditAddress x{a.block,a.row},y{b.block,b.row};
         e.erase(x);check(!e.effective(x)&&e.effective(y)==b.json&&!e.preview(a)&&e.preview(b)==b.json,"independent duplicates");
