@@ -320,3 +320,11 @@ executables with many local Session snapshots receive a 16 MiB stack and
 flush diagnostics immediately; this addresses a plausible Windows stack
 limit, but the prior exit-code-1 failure had no diagnostic and its root
 cause remains unconfirmed until a new Windows run passes.
+
+Gameplay admission and page loading now reuse a thread-confined JSON DOM
+scratch object across individual records. It preserves the same parsing and
+numeric checks, with no change to physical identities or fingerprints.
+Paged temporal prefetch reuses the admitted reader instead of reopening
+and scanning the complete directory for each block. This trades parallel
+prefetch for lower directory overhead on revisions 3–5; flat multiworker
+prefetch is unchanged. Actual performance benefit requires measurement.

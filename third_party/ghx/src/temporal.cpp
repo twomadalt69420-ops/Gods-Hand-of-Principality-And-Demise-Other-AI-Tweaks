@@ -526,6 +526,19 @@ void TemporalReader::prefetch(V start,V stop,std::size_t max_blocks,QueryMode mo
         if(impl_->find(id)==impl_->cache.end()) work.push_back(id);
         if(work.size()>=max_blocks) break;
     }
+    // Paged readers validate their directory at construction. Opening one
+    // per prefetched block is proportional to the entire archive's directory.
+    // Reuse the already admitted reader for paged prefetch; exact validation
+    // of each requested block and bounded cache insertion are unchanged.
+    if(impl_->paged||impl_->options.workers==1){
+        for(auto id:work){
+            auto data=read_block(impl_->reader,id,impl_->options.max_notes);
+            ++impl_->stat.decoded_blocks;
+            impl_->check_cached(id,*data);
+            impl_->insert(id,std::move(data));
+        }
+        return;
+    }
     for(std::size_t i=0;i<work.size();) {
         auto n=std::min<std::size_t>(impl_->options.workers,work.size()-i);
         std::vector<std::future<Block>> jobs; jobs.reserve(n);

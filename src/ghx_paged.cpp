@@ -16,8 +16,8 @@ namespace gh {
 namespace {
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 struct RawNote {double time,length;int lane;std::string type;bool alt=false;};
-RawNote parseRecord(std::string_view raw) {
-    json::Document doc;require(doc.parse(raw),"invalid GHX note");
+RawNote parseRecord(std::string_view raw,json::Document& doc) {
+    require(doc.parse(raw),"invalid GHX note");
     const auto& n=doc.root();
     require(n.type==json::Type::Array && doc.size(n)>=3 && doc.size(n)<=4,"unsupported GHX note fields");
     for(size_t i=0;i<3;++i)require(doc.at(n,i).type==json::Type::Number,"GHX numeric field expected");
@@ -51,6 +51,9 @@ struct GhxGameplaySource::Impl {
     struct PageIndex {GhxPageCursor cursor;uint64_t first;double maxStart,prefixEnd;std::array<uint8_t,32> hash;};
     GhxPageIndex<PageIndex> fingerprints;
     std::vector<GhxPageNote> cache;
+    // Thread-confined scratch DOM: parse() clears logical contents but
+    // retains bounded allocations between individually validated notes.
+    json::Document noteDoc;
     size_t current=0;
     uint64_t ordinal=0;
     bool sorted=true,v1=false,finished=false;
@@ -78,7 +81,7 @@ struct GhxGameplaySource::Impl {
             const size_t cost=8+raw.size();
             require(cost<=(8u<<20),"GHX gameplay record exceeds page budget");
             if(pageCount==rows||cost>(8u<<20)-pageBytes){finishPage();cursor=address;}
-            auto r=parseRecord(raw);
+            auto r=parseRecord(raw,noteDoc);
             if(!first&&r.time<previous)sorted=false;
             first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
             prefixEnd=std::max(prefixEnd,r.time+double(float(r.length)));
@@ -136,7 +139,7 @@ struct GhxGameplaySource::Impl {
         cache.reserve(raw.records.size());
         try {
             for(const auto& r:raw.records) {
-                fingerprint(hash,r.block,r.row,r.section,r.json);cache.push_back({ordinal+cache.size(),map(parseRecord(r.json),r.section)});
+                fingerprint(hash,r.block,r.row,r.section,r.json);cache.push_back({ordinal+cache.size(),map(parseRecord(r.json,noteDoc),r.section)});
             }
             const auto entry=fingerprints.at(current);
             require(hash.finish()==entry.hash && ordinal==entry.first,"GHX page changed after validation");
