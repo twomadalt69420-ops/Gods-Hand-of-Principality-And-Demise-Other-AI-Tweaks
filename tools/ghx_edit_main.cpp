@@ -1,0 +1,58 @@
+#include "ghx_editor.hpp"
+#include <charconv>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+using namespace gh;
+namespace {
+uint64_t number(const std::string& s) {
+    uint64_t n=0;auto r=std::from_chars(s.data(),s.data()+s.size(),n);
+    if(r.ec!=std::errc{}||r.ptr!=s.data()+s.size())throw std::runtime_error("invalid integer");
+    return n;
+}
+GhxEditAddress address(std::istringstream& in){
+    std::string b,r;if(!(in>>b>>r))throw std::runtime_error("expected block row");
+    auto block=number(b);if(block>SIZE_MAX)throw std::runtime_error("block too large");
+    return {size_t(block),number(r)};
+}
+std::string tail(std::istringstream& in){std::string s;std::getline(in>>std::ws,s);return s;}
+}
+int main(int argc,char** argv){
+    try{
+        if(argc!=4&&argc!=5){
+            std::cerr<<"usage: ghx-edit SOURCE list BEGIN END\n"
+                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION\n";return 2;
+        }
+        GhxEditor editor(argv[1]);
+        std::string command=argv[2];
+        if(command=="list"&&argc==5){
+            editor.reset(argv[3],argv[4]);
+            for(;;){auto page=editor.next();for(auto& r:page.records)
+                std::cout<<r.block<<'\t'<<r.row<<'\t'<<r.section<<'\t'<<r.json<<'\n';
+                if(page.done)break;
+            }
+        }else if(command=="apply"&&argc==5){
+            std::ifstream ops(argv[3]);if(!ops)throw std::runtime_error("cannot open operations");
+            std::string line;size_t lineNo=0;
+            while(std::getline(ops,line)){
+                ++lineNo;if(line.size()>(1u<<20)+128)throw std::runtime_error("operation too long");
+                std::istringstream in(line);std::string op;if(!(in>>op)||op[0]=='#')continue;
+                try{
+                    if(op=="replace"){auto a=address(in);editor.replace(a,tail(in));}
+                    else if(op=="delete"){auto a=address(in);if(!tail(in).empty())throw std::runtime_error("extra arguments");editor.erase(a);}
+                    else if(op=="revert"){auto a=address(in);if(!tail(in).empty())throw std::runtime_error("extra arguments");editor.revert(a);}
+                    else if(op=="append"){std::string s;if(!(in>>s))throw std::runtime_error("expected section");
+                        auto sec=number(s);if(sec>UINT32_MAX)throw std::runtime_error("section too large");editor.append(uint32_t(sec),tail(in));}
+                    else throw std::runtime_error("unknown edit");
+                }catch(const std::exception& e){throw std::runtime_error("line "+std::to_string(lineNo)+": "+e.what());}
+            }
+            if(!ops.eof())throw std::runtime_error("operation read failed");
+            ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+            auto r=editor.save(argv[4],options);
+            std::cout<<"{\"original\":"<<r.original<<",\"removed\":"<<r.removed<<",\"added\":"<<r.added
+                     <<",\"replaced\":"<<r.replaced<<",\"written\":"<<r.written<<"}\n";
+        }else throw std::runtime_error("invalid command");
+        return 0;
+    }catch(const std::exception& e){std::cerr<<"GHX edit: "<<e.what()<<'\n';return 1;}
+}
