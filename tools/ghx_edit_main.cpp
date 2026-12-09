@@ -36,6 +36,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
+                     <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models]\n"
@@ -68,6 +69,21 @@ int main(int argc,char** argv){
             }
             if((train||o.section_rows||o.directory_groups)&&!o.page_rows)o.page_rows=32;
             std::cout<<ghx::pack_json(argv[1],argv[3],o,admission.reader.indexBytes,admission.reader.cacheBytes,train,force)<<" records imported\n";return 0;
+        }
+        if(command=="reframe-groups"&&argc>=4){
+            std::vector<std::size_t> widths{0,16,64,256};bool force=false;
+            for(int i=4;i<argc;++i){
+                std::string opt=argv[i];
+                if(opt=="--force"){force=true;continue;}
+                if(opt!="--directory-groups"||++i>=argc)throw std::runtime_error("invalid reframe option");
+                std::string value=argv[i];
+                if(value=="auto")widths={0,16,64,256};
+                else{auto n=number(value);if(n!=0&&n!=16&&n!=64&&n!=256)throw std::runtime_error("invalid group width");widths={size_t(n)};force=true;}
+            }
+            auto r=ghx::reframe_groups(argv[1],argv[3],widths,admission.reader.maxNotes,force);
+            std::cout<<"{\"notes\":"<<r.notes<<",\"source_bytes\":"<<r.source_bytes<<",\"bytes\":"<<r.bytes<<",\"width\":"<<r.width<<",\"candidates\":[";
+            for(size_t i=0;i<r.candidates.size();++i){if(i)std::cout<<",";std::cout<<"{\"width\":"<<r.candidates[i].first<<",\"bytes\":"<<r.candidates[i].second<<"}";}
+            std::cout<<"]}\n";return 0;
         }
         GhxEditor editor(argv[1],admission);
         if(command=="export-json"&&argc==4){std::cout<<editor.exportJson(argv[3]).written<<" records exported\n";return 0;}

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <functional>
 #include <random>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -159,6 +160,24 @@ void scan_section_page(V bytes,U first,const SectionVisitor& visitor){
     std::istringstream in{S(bytes)};const NoteVisitor noNotes;
     Parser parser(in,noNotes,0,visitor,first);parser.parse_section_page();
 }
+// Hash the exact source bytes, optionally only the note/page prefix.
+std::array<unsigned char,32> source_digest(const std::filesystem::path& path,U start=0,U length=UINT64_MAX){
+    std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open archive for hashing");
+    check(start<=U(std::numeric_limits<std::streamoff>::max()),"hash offset overflow");
+    in.seekg(static_cast<std::streamoff>(start));check(bool(in),"hash seek failed");
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+    check(ctx&&EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"source hash init failed");
+    std::array<char,65536> buf{};
+    while(length){
+        auto n=static_cast<std::streamsize>(std::min<U>(length,buf.size()));
+        in.read(buf.data(),n);auto got=in.gcount();check(!in.bad(),"source hash read failed");
+        check(EVP_DigestUpdate(ctx.get(),buf.data(),static_cast<size_t>(got))==1,"source hash update failed");
+        if(length!=UINT64_MAX){check(got==n,"truncated source prefix");length-=U(got);}
+        else if(got!=n){check(in.eof(),"source hash incomplete");break;}
+    }
+    std::array<unsigned char,32> result{};unsigned len=0;
+    check(EVP_DigestFinal_ex(ctx.get(),result.data(),&len)==1&&len==32,"source hash failed");return result;
+}
 struct Temp {
     std::filesystem::path dir;
     explicit Temp(const std::filesystem::path& destination) {
@@ -267,5 +286,46 @@ U pack_json(const std::filesystem::path& source,const std::filesystem::path& des
     std::filesystem::create_hard_link(candidate,destination);
     return total;
 }
+
+GroupResult reframe_groups(const std::filesystem::path& source,const std::filesystem::path& destination,
+                          std::vector<std::size_t> widths,U limit,bool force){
+    check(!widths.empty() && !std::filesystem::exists(destination),"invalid widths or destination exists");
+    for(auto w:widths)check(w==0 || w==16 || w==64 || w==256,"invalid group width");
+    std::sort(widths.begin(),widths.end());widths.erase(std::unique(widths.begin(),widths.end()),widths.end());
+    const auto fingerprint=source_digest(source);Temp temp(destination);
+    auto winner=temp.dir/"best.ghx",candidate=temp.dir/"candidate.ghx";
+    GroupResult result{};result.source_bytes=std::filesystem::file_size(source);result.bytes=result.source_bytes;result.width=-1;
+    {
+        Reader old(source);check(old.base_revision()>=4 && old.base_revision()<=7,"requires compact paged archive");
+        RecordDigest expected;result.notes=old.visit_all([&](const NoteRecord& n){expected.add(n.section,n.json);},limit);
+        auto digest=expected.finish();
+        const auto prefix=source_digest(source,8,old.directory_offset()-8);
+        for(auto width:widths){
+            {std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create grouped candidate");
+            write_grouped_archive(old,source,out,width);out.close();check(bool(out),"cannot close candidate");}
+            {
+                Reader next(candidate);RecordDigest actual;
+                check(next.base_revision()==old.base_revision() && next.revision()==(width?8:old.base_revision()) &&
+                      next.directory_group_width()==width && next.chart_json()==old.chart_json() &&
+                      next.model_bank()==old.model_bank() && next.sections()==old.sections() &&
+                      next.section_pages()==old.section_pages() && next.directory_pages()==old.directory_pages(),"grouped metadata mismatch");
+                check(next.visit_all([&](const NoteRecord& n){actual.add(n.section,n.json);},limit)==result.notes &&
+                      actual.finish()==digest,"grouped record digest mismatch");
+                check(next.directory_offset()==old.directory_offset()&&source_digest(candidate,8,next.directory_offset()-8)==prefix,"compressed note/page prefix changed");
+                for(std::size_t i=0;i<old.directory_pages();++i)check(old.directory_entry(i)==next.directory_entry(i),"directory entry changed");
+                for(U i=0;i<old.section_pages();++i){auto a=old.stored_section_page(i),b=next.stored_section_page(i);check(a.bytes==b.bytes && a.raw_size==b.raw_size,"section bytes changed");}
+            }
+            auto size=std::filesystem::file_size(candidate);result.candidates.emplace_back(width,size);
+            if((force && result.width<0) || size<result.bytes){
+                if(result.width>=0)std::filesystem::remove(winner);
+                std::filesystem::rename(candidate,winner);result.bytes=size;result.width=static_cast<int>(width);
+            }else std::filesystem::remove(candidate);
+        }
+    }
+    check(source_digest(source)==fingerprint,"source changed");
+    if(result.width<0){check(std::filesystem::copy_file(source,winner),"cannot copy source");check(source_digest(winner)==fingerprint,"source copy changed");}
+    std::filesystem::create_hard_link(winner,destination);return result;
+}
+
 
 }

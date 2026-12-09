@@ -56,6 +56,11 @@ public:
     unsigned base_revision() const noexcept { return revision_; }
     std::size_t directory_group_width() const noexcept { return group_width_; }
     std::string directory_entry(std::size_t page);
+    std::uint64_t directory_offset() const noexcept {return directory_;}
+    std::string chart_json() const;
+    const ModelBank& model_bank() const noexcept {return models_;}
+    struct StoredSectionPage {std::string bytes;std::size_t raw_size;};
+    StoredSectionPage stored_section_page(std::uint64_t page);
     const std::vector<std::array<std::string,3>>& temporal_index() const noexcept { return temporal_; }
     std::uint64_t declared_notes() const noexcept { return total_; }
     std::size_t blocks() const noexcept { return revision_>=3?paged_blocks_:offsets_.size(); }

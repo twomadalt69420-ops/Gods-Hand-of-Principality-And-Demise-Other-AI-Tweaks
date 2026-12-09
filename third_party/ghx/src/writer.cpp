@@ -461,4 +461,74 @@ U Writer::finish(V skeleton) {
         p.finished=true;return p.total;
     } catch(...) {p.failed=true;throw;}
 }
+void write_grouped_archive(Reader& reader,const std::filesystem::path& source,std::ostream& out,std::size_t width){
+    const auto base=reader.base_revision();
+    check(base>=4 && base<=7 && (width==0 || width==16 || width==64 || width==256),"invalid group layout");
+    U position=0;
+    auto write=[&](V data){
+        check(data.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
+        out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"archive write failed");position+=data.size();
+    };
+    S header="GHX1";le(header,width?8:base);write(header);
+    std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source");
+    in.seekg(8);U left=reader.directory_offset()-8;std::array<char,65536> buf{};
+    while(left){auto n=static_cast<std::size_t>(std::min<U>(left,buf.size()));in.read(buf.data(),static_cast<std::streamsize>(n));check(bool(in),"source prefix truncated");write(V(buf.data(),n));left-=n;}
+    U directory=position;
+    auto get=[](V v,unsigned at,unsigned n){U x=0;for(unsigned i=0;i<n;++i)x|=U(static_cast<unsigned char>(v[at+i]))<<(8*i);return x;};
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(),EVP_MD_CTX_free);
+    check(ctx && EVP_DigestInit_ex(ctx.get(),EVP_sha256(),nullptr)==1,"directory hash init failed");
+    auto entry_write=[&](V data){check(EVP_DigestUpdate(ctx.get(),data.data(),data.size())==1,"directory hash failed");write(data);};
+    if(!width){
+        for(std::size_t i=0;i<reader.directory_pages();++i)entry_write(reader.directory_entry(i));
+    }else{
+        Spool body;auto pages=reader.directory_pages();
+        U groups=pages/width+(pages%width!=0);check(groups<=std::numeric_limits<U>::max()/48,"group table overflow");
+        U offset=groups*48;
+        for(std::size_t i=0;i<pages;){
+            auto count=std::min(width,pages-i);S raw;U previous=0,next=0;
+            for(std::size_t j=0;j<count;++j){
+                auto row=reader.directory_entry(i+j);
+                auto pos=get(row,0,8),first=get(row,8,8),stored=get(row,16,4),size=get(row,20,4);
+                if(!j){var(raw,pos);next=pos;}
+                check(pos==next && first>previous && stored>0 && stored<=size && size<=max_block && stored<=std::numeric_limits<U>::max()-next,"invalid page entry");
+                var(raw,first-previous);var(raw,stored);var(raw,size-stored);raw.append(row,24,32);
+                previous=first;next+=stored;
+            }
+            auto packed=compress_manifest(raw,0);const auto& data=packed.empty()?raw:packed;
+            S entry;le(entry,offset,8);le(entry,data.size());le(entry,raw.size());entry+=hash(data);
+            entry_write(entry);body.write(data);check(data.size()<=std::numeric_limits<U>::max()-offset,"group extent overflow");offset+=data.size();i+=count;
+        }
+        body.rewind();while(auto n=body.read(buf.data(),buf.size()))write(V(buf.data(),n));
+        check(position-directory==offset,"group extent mismatch");
+    }
+    std::array<unsigned char,32> bytes{};unsigned len=0;check(EVP_DigestFinal_ex(ctx.get(),bytes.data(),&len)==1 && len==32,"directory hash failed");
+    S hex;constexpr char alphabet[]="0123456789abcdef";for(auto b:bytes){hex+=alphabet[b>>4];hex+=alphabet[b&15];}
+    // block_end is unchanged; derive it from the first page offset or the empty prefix.
+    U end=reader.directory_pages()?get(reader.directory_entry(0),0,8):8;
+    S meta="{\"chart\":";append_bounded(meta,reader.chart_json());
+    append_bounded(meta,",\"notes\":"+std::to_string(reader.declared_notes())+",\"blocks\":"+std::to_string(reader.blocks())+
+        ",\"page_rows\":"+std::to_string(reader.directory_page_rows())+",\"block_end\":"+std::to_string(end)+
+        ",\"directory\":"+std::to_string(directory)+",\"directory_sha256\":\""+hex+"\",\"indexed\":"+(reader.indexed()?"true":"false"));
+    if(base==5 || base==7){
+        append_bounded(meta,",\"models\":[");
+        const auto& models=reader.model_bank();
+        for(unsigned i=0;i<5;++i){
+            if(i)append_bounded(meta,",");append_bounded(meta,"[");
+            for(unsigned j=0;j<256;++j){if(j)append_bounded(meta,",");append_bounded(meta,std::to_string(models[i][j]));}
+            append_bounded(meta,"]");
+        }
+        append_bounded(meta,"]");
+    }
+    if(base>=6){
+        SectionSpool sections(reader.section_page_rows());U remaining=reader.sections();
+        for(U i=0;i<reader.section_pages();++i){auto page=reader.stored_section_page(i);auto n=std::min<U>(remaining,reader.section_page_rows());sections.append_stored(page.bytes,page.raw_size,n);remaining-=n;}
+        check(!remaining,"section count mismatch");append_bounded(meta,sections.finish(position,write));
+    }
+    if(width)append_bounded(meta,",\"base_revision\":"+std::to_string(base)+",\"directory_groups\":"+std::to_string(width));
+    append_bounded(meta,"}");S root(1,char(0));le(root,meta.size(),8);auto packed=compress_manifest(meta,0);
+    if(!packed.empty()){root[0]=1;root+=packed;}else root+=meta;
+    U offset=position;write(root);S footer="GHP";footer.push_back(char('0'+(width?8:base)));
+    le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);write(footer);out.flush();check(bool(out),"archive flush failed");
+}
+
 }

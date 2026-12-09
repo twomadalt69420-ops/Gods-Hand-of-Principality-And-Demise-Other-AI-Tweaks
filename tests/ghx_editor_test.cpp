@@ -382,6 +382,26 @@ int main(int argc,char** argv){
          check(original.save(repaged,o,true).revision==6,"section repaging");
          ghx::Reader rp(repaged);check(rp.sections()==4&&rp.section_page_rows()==3&&rp.visit_all()==3,"section repaging layout");
          rejects([&]{ghx::pack_json(json,trained,o);});}
+        // Payload-preserving directory conversion, including trained and
+        // section-paged bases. Automatic search includes the original.
+        for(unsigned base:{4u,5u,6u,7u}){
+            const auto tag=std::to_string(base);
+            auto source=dir/("rev8-base"+tag+"-g16.ghx");
+            auto flat=dir/("reframe-flat-"+tag+".ghx"),best=dir/("reframe-best-"+tag+".ghx");
+            fs::remove(flat);fs::remove(best);
+            auto a=ghx::reframe_groups(source,flat,{0},100,true);
+            check(a.width==0&&a.notes==5,"forced flat reframe");
+            ghx::Reader rd(flat);check(rd.revision()==base&&rd.visit_all()==5,"flat reframe base");
+            auto b=ghx::reframe_groups(flat,best,{0,16,64,256},100);
+            check(b.notes==5&&b.bytes<=b.source_bytes&&b.candidates.size()==4,"automatic complete archive comparison");
+            rejects([&]{ghx::reframe_groups(source,best);});
+        }
+        {auto source=dir/"rev8-many.ghx",dest=dir/"reframe-many.ghx";fs::remove(dest);
+         auto r=ghx::reframe_groups(source,dest,{64},100,true);
+         ghx::Reader rd(dest);check(r.notes==70&&rd.directory_group_width()==64&&rd.visit_all()==70,"multiple groups reframe");
+         auto bad=dir/"reframe-corrupt.ghx";fs::remove(bad);
+         rejects([&]{ghx::reframe_groups(dir/"rev8-many-corrupt.ghx",bad);});
+         check(!fs::exists(bad),"corrupt reframe published");}
         // Native grouped import, training and transactional edit/export.
         {
             auto json=dir/"grouped-import.json";

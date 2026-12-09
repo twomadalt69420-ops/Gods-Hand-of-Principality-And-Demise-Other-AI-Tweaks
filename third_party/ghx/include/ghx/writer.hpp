@@ -57,6 +57,17 @@ std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::pat
 // output against the intended ordered records before publication.
 std::uint64_t write_trained_candidate(const std::filesystem::path& baseline,
                                       std::ostream&,std::string_view skeleton,WriterOptions);
+struct GroupResult {
+    std::uint64_t notes;
+    std::uintmax_t source_bytes,bytes;
+    int width; // -1 means unchanged source
+    std::vector<std::pair<std::size_t,std::uintmax_t>> candidates;
+};
+// Reframe only the authenticated directory; keep the compressed note blocks.
+void write_grouped_archive(Reader&,const std::filesystem::path&,std::ostream&,std::size_t width);
+GroupResult reframe_groups(const std::filesystem::path&,const std::filesystem::path&,
+                           std::vector<std::size_t> widths={0,16,64,256},
+                           std::uint64_t max_notes=default_note_budget,bool force=false);
 struct OptimizationResult {
     std::uint64_t notes;
     std::size_t block_size;

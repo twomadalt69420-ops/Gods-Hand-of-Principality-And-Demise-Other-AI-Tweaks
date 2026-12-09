@@ -336,3 +336,7 @@ operations file performs conversion only). Existing revision 6/7 sources
 can also change the section page width. Source section order, root metadata,
 physical records and independent candidate verification are preserved.
 Legacy input metadata is still resident as required by its original layout.
+
+### Reframe grouped directories without recompressing notes
+
+`ghx-edit SOURCE reframe-groups DESTINATION` compares complete verified candidates with widths 0 (flat), 16, 64 and 256, retaining the original bytes if no candidate is smaller. `--directory-groups N` explicitly forces that layout. The command accepts compact base revisions 4–7, including revision 8 wrappers. It preserves the exact compressed note and temporal-page prefix, exact section-page payloads, the chart JSON and model bank. Every candidate is independently admitted and compared by ordered record digest, page entries and prefix hash, then the winner is published with a same-filesystem no-overwrite hard link. JSON output reports the candidate file sizes and selected width (-1 means unchanged). This is a finite directory-layout search, not a global codec optimization; each candidate still incurs a full validation scan.
