@@ -11,6 +11,13 @@ struct GhxEditAddress {
         return block<o.block||(block==o.block&&row<o.row);
     }
 };
+// In-process cursor valid only for the same query and journal state.
+struct GhxEditViewCursor {
+    GhxPageCursor original{};
+    size_t overlay=0;
+    uint64_t generation=0;
+    bool originalDone=false;
+};
 struct GhxEditOptions {
     GhxPageOptions reader{};
     size_t maxEdits=100000;
@@ -38,6 +45,13 @@ public:
     // In-process continuation for the current original query only.
     GhxPageCursor cursor() const;
     void resume(GhxPageCursor);
+    // Unchanged matching originals, then matching replacements and appends.
+    // Not sorted by time or saved-file order. Appends have query-local IDs.
+    // Successful journal mutations invalidate the effective query.
+    void resetEffective(std::string begin,std::string end,bool overlaps=true);
+    GhxPage nextEffective(size_t rows=512);
+    GhxEditViewCursor effectiveCursor() const;
+    void resumeEffective(GhxEditViewCursor);
     // Inspect exact original record, independently of the current query.
     GhxPageRecord original(GhxEditAddress);
     std::optional<std::string> effective(GhxEditAddress);

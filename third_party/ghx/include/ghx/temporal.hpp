@@ -13,6 +13,9 @@ struct StreamingOptions {
     unsigned workers = 2; // bounded to 1..4
 };
 enum class QueryMode { starts, overlaps };
+// Match one structurally validated note with the archive's exact decimal semantics.
+bool note_matches_interval(std::string_view note,std::string_view begin,
+                           std::string_view end,QueryMode mode=QueryMode::starts);
 // Physical identity within an immutable GHX archive. No timestamp-based
 // deduplication: equal notes have distinct block/row addresses.
 struct RecordAddress { std::size_t block=0; std::uint64_t row=0; };

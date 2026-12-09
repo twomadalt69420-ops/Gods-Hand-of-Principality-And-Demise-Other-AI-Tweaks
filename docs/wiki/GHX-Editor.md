@@ -88,3 +88,13 @@ reduces compression work, not the full-file I/O and verification cost.
 The save report includes `reused_blocks` and `reused_records`.
 The fork's vendored GHX reader/writer has a local verified-block extension;
 this does not change the on-disk GHX specification.
+
+F11 toggles the original-record view (with deletion overlays) and the effective
+window, which is the default. The latter filters changed originals and adds
+matching replacements and insertions using exact decimal time and sustain
+endpoint comparisons. Unchanged originals are paged first, then matching
+journal rows; this is not a chronological sort. The original index stays
+immutable; only the bounded journal is scanned on each reset. Changes and
+undo/redo reset effective pagination to the first page. Appended rows are
+visible but read-only until saved and reopened; undo/clear can discard them.
+Original row identities remain stable. Appended row IDs are query-local.

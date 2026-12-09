@@ -36,47 +36,58 @@ class GhxEditorState final:public State {
     std::unique_ptr<GhxEditor> editor_;
     GhxPage page_;
     size_t selected_=0,pageNumber_=0;
-    GhxPageCursor pageStart_{};
-    std::deque<GhxPageCursor> previous_;
+    GhxEditViewCursor pageStart_{};
+    std::deque<GhxEditViewCursor> previous_;
     static constexpr size_t maxPrevious_=512;
     int64_t begin_=0;
     enum class Mode{none,replace,appendSection,appendNote,seek};
     Mode mode_=Mode::none;
     std::string field_,status_="Verifying GHX archive...",error_;
     uint32_t section_=0;
-    bool confirmExit_=false,confirmClear_=false,absolute_=false;
-    void reload(){
-        editor_->reset(std::to_string(begin_),std::to_string(begin_+1000));
-        pageNumber_=0;previous_.clear();next();
+    bool confirmExit_=false,confirmClear_=false,absolute_=false,effective_=true;
+    GhxEditViewCursor position()const{
+        return effective_?editor_->effectiveCursor():GhxEditViewCursor{editor_->cursor()};
     }
+    void restore(GhxEditViewCursor p){
+        if(effective_)editor_->resumeEffective(p);else editor_->resume(p.original);
+    }
+    GhxPage readPage(){return effective_?editor_->nextEffective(12):editor_->next(12);}
+    void reload(){
+        if(effective_)editor_->resetEffective(std::to_string(begin_),std::to_string(begin_+1000));
+        else editor_->reset(std::to_string(begin_),std::to_string(begin_+1000));
+        pageNumber_=0;previous_.clear();page_={};selected_=0;next();
+    }
+    void refreshEdits(){if(effective_)reload();}
     void next(){
-        auto start=editor_->cursor();
+        auto start=position();
         if(pageNumber_)previous_.push_back(pageStart_);
-        try{page_=editor_->next(12);}catch(...){if(pageNumber_)previous_.pop_back();throw;}
+        try{page_=readPage();}catch(...){if(pageNumber_)previous_.pop_back();throw;}
         if(previous_.size()>maxPrevious_)previous_.pop_front();
         pageStart_=start;selected_=0;++pageNumber_;
     }
     void previous(){
         if(previous_.empty()){status_="No previous page in navigation history";return;}
-        auto end=editor_->cursor(),start=previous_.back();
-        editor_->resume(start);
-        try{page_=editor_->next(12);}catch(...){editor_->resume(end);throw;}
+        auto end=position(),start=previous_.back();
+        restore(start);
+        try{page_=readPage();}catch(...){restore(end);throw;}
         previous_.pop_back();pageStart_=start;selected_=0;--pageNumber_;
     }
     GhxEditAddress selected()const{
         if(selected_>=page_.records.size())throw std::runtime_error("select an original record");
-        const auto& r=page_.records[selected_];return {r.block,r.row};
+        const auto& r=page_.records[selected_];
+        if(r.appended)throw std::runtime_error("New rows are read-only until saved; use undo or clear to discard them");
+        return {r.block,r.row};
     }
     void field(Mode mode,std::string initial){mode_=mode;field_=std::move(initial);}
     void submit(){
         switch(mode_){
-            case Mode::replace:editor_->replace(selected(),field_);status_="Replacement queued";break;
+            case Mode::replace:editor_->replace(selected(),field_);mode_=Mode::none;refreshEdits();status_="Replacement queued";break;
             case Mode::appendSection:{
                 size_t used=0;auto n=std::stoull(field_,&used);
                 if(used!=field_.size()||n>UINT32_MAX)throw std::runtime_error("invalid section");
                 section_=uint32_t(n);field(Mode::appendNote,"["+std::to_string(begin_)+",0,0]");return;
             }
-            case Mode::appendNote:editor_->append(section_,field_);status_="Explicit note appended to section";break;
+            case Mode::appendNote:editor_->append(section_,field_);mode_=Mode::none;refreshEdits();status_="Explicit note appended to section";break;
             case Mode::seek:{
                 size_t used=0;auto n=std::stoll(field_,&used);
                 if(used!=field_.size()||n<-1000000000000LL||n>1000000000000LL)throw std::runtime_error("invalid window start");
@@ -157,7 +168,7 @@ public:
                 return;
             }
             if(confirmClear_){
-                if(in.pressed(KEY_F8)){editor_->clear();status_="All pending edits discarded";confirmClear_=false;}
+                if(in.pressed(KEY_F8)){editor_->clear();confirmClear_=false;refreshEdits();status_="All pending edits discarded";}
                 else if(in.back()){confirmClear_=false;status_="Clear cancelled";}
                 return;
             }
@@ -174,19 +185,20 @@ public:
                 if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())selected_=size_t(i);
             }
             const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
-            if(ctrl&&in.pressed(KEY_Z))status_=editor_->undo()?"Edit undone":"Nothing to undo";
-            else if(ctrl&&in.pressed(KEY_Y))status_=editor_->redo()?"Edit redone":"Nothing to redo";
+            if(ctrl&&in.pressed(KEY_Z)){bool ok=editor_->undo();if(ok)refreshEdits();status_=ok?"Edit undone":"Nothing to undo";}
+            else if(ctrl&&in.pressed(KEY_Y)){bool ok=editor_->redo();if(ok)refreshEdits();status_=ok?"Edit redone":"Nothing to redo";}
             else if(in.pressed(KEY_F2))save();
             else if((in.pressed(KEY_F3)||in.pressed(KEY_PAGE_DOWN))&&!page_.done)next();
             else if(in.pressed(KEY_PAGE_UP))previous();
             else if(in.pressed(KEY_F4)){auto n=editor_->effective(selected());field(Mode::replace,n?*n:page_.records[selected_].json);}
-            else if(in.pressed(KEY_F5)){editor_->erase(selected());status_="Deletion queued";}
-            else if(in.pressed(KEY_F6)){editor_->revert(selected());status_="Original record restored";}
+            else if(in.pressed(KEY_F5)){editor_->erase(selected());refreshEdits();status_="Deletion queued";}
+            else if(in.pressed(KEY_F6)){editor_->revert(selected());refreshEdits();status_="Original record restored";}
             else if(in.pressed(KEY_F7))field(Mode::appendSection,page_.records.empty()?"0":std::to_string(page_.records[selected_].section));
             else if(in.pressed(KEY_F8)){
                 confirmClear_=true;status_="F8 again: discard all pending edits | Esc: cancel";
             }else if(in.pressed(KEY_F9))field(Mode::seek,std::to_string(begin_));
             else if(in.pressed(KEY_F10)){absolute_=!absolute_;status_=absolute_?"Compression: absolute":"Compression: balanced";}
+            else if(in.pressed(KEY_F11)){effective_=!effective_;reload();status_=effective_?"Effective notes":"Original notes with edit overlays";}
         }catch(const std::exception& e){status_=e.what();}
     }
     void draw()override{
@@ -198,19 +210,24 @@ public:
         if(!error_.empty())text(clipped(error_,120),32,124,20,ORANGE);
         if(editor_){
             text("Original records: "+std::to_string(editor_->count())+"   Pending edits: "+std::to_string(editor_->edits())+"   Undo/redo: "+std::to_string(editor_->undoSteps())+"/"+std::to_string(editor_->redoSteps()),32,99);
-            text("Original window ["+std::to_string(begin_)+", "+std::to_string(begin_+1000)+") ms   Page "+std::to_string(pageNumber_)+(page_.done?" / last":""),32,132);
+            text(std::string(effective_?"Effective window [":"Original window [")+std::to_string(begin_)+", "+std::to_string(begin_+1000)+") ms   Page "+std::to_string(pageNumber_)+(page_.done?" / last":""),32,132);
             for(size_t i=0;i<page_.records.size();++i){
                 const auto& r=page_.records[i];float y=174+34*float(i);
                 DrawRectangle(32,int(y),1216,32,gfx::rgb(i==selected_?0x395b83:0x242d3b));
-                text(std::to_string(r.block)+":"+std::to_string(r.row)+"  sec "+std::to_string(r.section),42,y+5,17);
-                auto current=editor_->preview(r);
-                if(!current)text("[deleted] "+clipped(r.json,85),300,y+5,17,ORANGE);
-                else if(*current!=r.json)text("[edited] "+clipped(*current,85),300,y+5,17,SKYBLUE);
-                else text(clipped(r.json,100),300,y+5,17);
+                auto id=r.appended?"new #"+std::to_string(r.row):std::to_string(r.block)+":"+std::to_string(r.row);
+                text(id+"  sec "+std::to_string(r.section),42,y+5,17);
+                if(r.appended)text("[new] "+clipped(r.json,85),300,y+5,17,GREEN);
+                else if(r.replacement)text("[edited] "+clipped(r.json,85),300,y+5,17,SKYBLUE);
+                else{
+                    auto current=editor_->preview(r);
+                    if(!current)text("[deleted] "+clipped(r.json,85),300,y+5,17,ORANGE);
+                    else if(*current!=r.json)text("[edited] "+clipped(*current,85),300,y+5,17,SKYBLUE);
+                    else text(clipped(r.json,100),300,y+5,17);
+                }
             }
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
-        text("Ctrl+Z Undo    Ctrl+Y Redo    PgUp Previous page    PgDn Next page",32,611,16,LIGHTGRAY);
+        text("Ctrl+Z Undo    Ctrl+Y Redo    PgUp Previous page    PgDn Next page    F11 Toggle view",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){

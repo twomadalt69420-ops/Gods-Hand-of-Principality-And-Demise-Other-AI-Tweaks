@@ -69,6 +69,30 @@ int main(int argc,char** argv){
         check(boundedHistory.undoSteps()==1&&boundedHistory.undo()&&!boundedHistory.undo()&&!boundedHistory.effective(x)&&boundedHistory.effective(y)==b.json,"history step eviction");
         GhxEditOptions noHistory;noHistory.historyBytes=1;GhxEditor untracked(src,noHistory);
         untracked.erase(x);check(untracked.edits()==1&&!untracked.undo(),"history byte budget");
+        GhxEditor view(src);
+        view.resetEffective("99","101");auto stale=view.effectiveCursor();
+        view.replace(x,"[500,0,0]");rejects([&]{view.resumeEffective(stale);});
+        rejects([&]{view.nextEffective(1);});
+        view.replace({1,0},"[100.000000000000000000001,2,0]");
+        view.append(1,"[90,1,11]");view.append(1,"[90,1,11]");
+        view.append(1,"[90,1,9]"); // endpoint equals lower bound: excluded
+        view.resetEffective("99","101");auto initial=view.effectiveCursor();
+        std::vector<GhxPageRecord> visible;
+        for(;;){auto pg=view.nextEffective(1);check(pg.records.size()<=1,"effective row budget");
+            for(auto& n:pg.records)visible.push_back(n);if(pg.done)break;}
+        check(visible.size()==4&&visible[0].row==b.row&&!visible[0].replacement,"unchanged duplicate");
+        check(visible[1].replacement&&visible[1].block==1&&visible[1].section==2,"moved-in original address");
+        check(visible[2].appended&&visible[3].appended&&visible[2].row!=visible[3].row,"duplicate appends");
+        view.resumeEffective(initial);check(view.nextEffective(1).records.at(0).json==b.json,"effective cursor rewind");
+        view.resetEffective("100.000000000000000000001","100.000000000000000000002",false);
+        auto exact=view.nextEffective(8);check(exact.records.size()==1&&exact.records[0].replacement&&exact.done,"exact decimal start query");
+        view.resetEffective("100","100");check(view.nextEffective().records.empty(),"empty interval");
+        view.erase(y);view.resetEffective("99","101",false);
+        auto only=view.nextEffective();check(only.records.size()==1&&only.records[0].replacement,"deleted duplicate hidden");
+        auto beforeUndo=view.effectiveCursor();check(view.undo(),"undo deletion");
+        rejects([&]{view.resumeEffective(beforeUndo);});
+        view.resetEffective("99","101",false);check(view.nextEffective().records.size()==1,"undo restores original phase");
+        check(view.nextEffective().records.size()==1,"overlay phase after undo");
         ghx::WriterOptions w;w.block_size=64;w.workers=2;w.profile=ghx::CompressionProfile::absolute;
         auto r=e.save(dest,w);check(r.original==5&&r.removed==1&&r.replaced==1&&r.added==3&&r.written==7,"save report");
         ghx::Reader reader(dest);std::vector<std::pair<uint32_t,std::string>> notes;

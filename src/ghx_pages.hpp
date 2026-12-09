@@ -19,6 +19,7 @@ struct GhxPageRecord {
     uint64_t row=0;
     uint32_t section=0;
     std::string json;
+    bool replacement=false,appended=false; // effective editor view only
 };
 struct GhxPage {
     std::vector<GhxPageRecord> records;

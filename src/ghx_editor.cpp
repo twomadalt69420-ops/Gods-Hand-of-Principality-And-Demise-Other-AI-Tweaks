@@ -82,6 +82,7 @@ struct Temp {
 void validateNote(const std::string& note) {
     require(!note.empty()&&note.size()<=ghx::max_note,"invalid edit note length");
     ghx::validate_note_json(note);
+    ghx::note_matches_interval(note,"0","0"); // validate exact temporal arithmetic
 }
 }
 struct GhxEditor::Impl {
@@ -95,6 +96,20 @@ struct GhxEditor::Impl {
     std::map<GhxEditAddress,std::optional<std::string>> changes;
     std::multimap<uint32_t,std::string> additions;
     size_t bytes=0;
+    struct OverlayRef {
+        GhxEditAddress address;
+        uint32_t section;
+        const std::string* json;
+        bool appended;
+    };
+    std::vector<OverlayRef> overlay;
+    uint64_t generation=0;
+    size_t overlayPosition=0;
+    bool effectiveReady=false,originalDone=false;
+    void invalidateView() noexcept {
+        effectiveReady=false;overlay.clear();overlayPosition=0;originalDone=false;
+        ++generation;
+    }
     // Outer optional: journal entry exists. Inner optional: replacement or deletion.
     using Entry=std::optional<std::optional<std::string>>;
     struct Action {
@@ -162,6 +177,7 @@ struct GhxEditor::Impl {
         // Allocate before modifying the journal. Failed actions leave redo intact.
         undos.push_back(std::move(a));
         try{apply(undos.back(),true);}catch(...){undos.pop_back();throw;}
+        invalidateView();
         forgetRedo();
         if(n>opts.historyBytes||!opts.historySteps){
             undos.clear();historyUsed=0;return;
@@ -181,6 +197,7 @@ struct GhxEditor::Impl {
         if(from.empty())return false;
         apply(from.back(),forward);
         to.splice(to.end(),from,std::prev(from.end()));
+        invalidateView();
         return true;
     }
 };
@@ -189,10 +206,77 @@ GhxEditor::~GhxEditor()=default;
 uint64_t GhxEditor::count()const{return impl_->reader.declared_notes();}
 size_t GhxEditor::edits()const{return impl_->countEdits();}
 size_t GhxEditor::editBytes()const{return impl_->bytes;}
-void GhxEditor::reset(std::string a,std::string b,bool overlap){impl_->pages.reset(std::move(a),std::move(b),overlap);}
-GhxPage GhxEditor::next(size_t rows){return impl_->pages.next(rows);}
-GhxPageCursor GhxEditor::cursor()const{return impl_->pages.cursor();}
-void GhxEditor::resume(GhxPageCursor cursor){impl_->pages.resume(cursor);}
+void GhxEditor::reset(std::string a,std::string b,bool overlap){
+    impl_->pages.reset(std::move(a),std::move(b),overlap);impl_->invalidateView();
+}
+GhxPage GhxEditor::next(size_t rows){
+    require(!impl_->effectiveReady,"use nextEffective for effective query");return impl_->pages.next(rows);
+}
+GhxPageCursor GhxEditor::cursor()const{
+    require(!impl_->effectiveReady,"use effectiveCursor for effective query");return impl_->pages.cursor();
+}
+void GhxEditor::resume(GhxPageCursor cursor){
+    require(!impl_->effectiveReady,"use resumeEffective for effective query");impl_->pages.resume(cursor);
+}
+void GhxEditor::resetEffective(std::string a,std::string b,bool overlap){
+    auto& p=*impl_;
+    std::vector<Impl::OverlayRef> matches;
+    auto mode=overlap?ghx::QueryMode::overlaps:ghx::QueryMode::starts;
+    ghx::note_matches_interval("[0,0,0]",a,b,mode);
+    for(const auto& [address,note]:p.changes)
+        if(note&&ghx::note_matches_interval(*note,a,b,mode))
+            matches.push_back({address,0,&*note,false});
+    uint64_t id=0;
+    for(const auto& [section,note]:p.additions){
+        if(ghx::note_matches_interval(note,a,b,mode))
+            matches.push_back({{SIZE_MAX,id},section,&note,true});
+        ++id;
+    }
+    p.pages.reset(std::move(a),std::move(b),overlap);
+    p.invalidateView();p.overlay=std::move(matches);p.effectiveReady=true;
+}
+GhxEditViewCursor GhxEditor::effectiveCursor()const{
+    const auto& p=*impl_;require(p.effectiveReady,"reset effective query after journal change");
+    return {p.pages.cursor(),p.overlayPosition,p.generation,p.originalDone};
+}
+void GhxEditor::resumeEffective(GhxEditViewCursor cursor){
+    auto& p=*impl_;
+    require(p.effectiveReady&&cursor.generation==p.generation&&cursor.overlay<=p.overlay.size()&&
+            cursor.originalDone==cursor.original.done&&(!cursor.overlay||cursor.originalDone),
+            "stale or invalid effective query cursor");
+    p.pages.resume(cursor.original);p.overlayPosition=cursor.overlay;p.originalDone=cursor.originalDone;
+}
+GhxPage GhxEditor::nextEffective(size_t rows){
+    auto& p=*impl_;
+    require(p.effectiveReady,"reset effective query after journal change");
+    require(rows>0&&rows<=65536,"invalid effective page row budget");
+    auto start=effectiveCursor();
+    try{
+        // Separate original and journal phases to avoid losing unreturned rows.
+        while(!p.originalDone){
+            auto page=p.pages.next(rows);
+            p.originalDone=page.done;
+            auto& records=page.records;
+            records.erase(std::remove_if(records.begin(),records.end(),[&](const GhxPageRecord& r){
+                return p.changes.find({r.block,r.row})!=p.changes.end();
+            }),records.end());
+            page.rawBytes=0;for(const auto& r:records)page.rawBytes+=8+r.json.size();
+            page.done=p.originalDone&&p.overlayPosition==p.overlay.size();
+            if(!records.empty()||page.done)return page;
+        }
+        GhxPage page;
+        while(p.overlayPosition<p.overlay.size()&&page.records.size()<rows){
+            const auto& ref=p.overlay[p.overlayPosition];
+            auto charge=8+ref.json->size();
+            require(charge<=(8u<<20),"effective record exceeds page budget");
+            if(charge>(8u<<20)-page.rawBytes)break;
+            uint32_t section=ref.appended?ref.section:original(ref.address).section;
+            page.records.push_back({ref.address.block,ref.address.row,section,*ref.json,!ref.appended,ref.appended});
+            page.rawBytes+=charge;++p.overlayPosition;
+        }
+        page.done=p.overlayPosition==p.overlay.size();return page;
+    }catch(...){resumeEffective(start);throw;}
+}
 GhxPageRecord GhxEditor::original(GhxEditAddress a) {
     require(a.block<impl_->reader.blocks(),"invalid edit block");
     uint64_t row=0;std::optional<GhxPageRecord> result;
@@ -227,7 +311,7 @@ bool GhxEditor::redo(){return impl_->step(true);}
 size_t GhxEditor::undoSteps()const{return impl_->undos.size();}
 size_t GhxEditor::redoSteps()const{return impl_->redos.size();}
 void GhxEditor::clear(){
-    auto& p=*impl_;p.changes.clear();p.additions.clear();p.bytes=0;
+    auto& p=*impl_;p.invalidateView();p.changes.clear();p.additions.clear();p.bytes=0;
     p.undos.clear();p.redos.clear();p.historyUsed=0;
 }
 GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bool reuseUnchanged) {

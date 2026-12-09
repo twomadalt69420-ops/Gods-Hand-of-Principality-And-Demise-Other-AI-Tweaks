@@ -169,6 +169,13 @@ std::array<std::string,3> temporal_bounds(V raw) {
     };
     return {spelling(lo),spelling(hi),spelling(end)};
 }
+bool note_matches_interval(V note,V start,V stop,QueryMode mode) {
+    auto begin=Time::parse(start),end=Time::parse(stop);
+    check(!(end<begin),"reversed time interval");
+    auto t=interval(note);
+    return begin<end && t.start<end &&
+        (!(t.start<begin)||(mode==QueryMode::overlaps&&begin<t.end));
+}
 struct TemporalReader::Impl {
     struct Bounds { Time min,max,end; };
     struct Cached { std::size_t id,charge; Block data; };
