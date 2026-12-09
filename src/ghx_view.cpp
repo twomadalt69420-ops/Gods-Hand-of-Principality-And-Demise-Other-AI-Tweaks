@@ -11,8 +11,9 @@ GhxViewStats ghxVisibleNotes(const Session& session,double from,double to,size_t
         const auto& lane=session.lane(s,l);
         auto it=std::lower_bound(lane.begin(),lane.end(),from-session.maxSustain(s,l),
                                 [](const LaneNote& n,double t){return n.t<t;});
-        for(;it!=lane.end()&&it->t<=to;++it) {
-            const auto& n=*it;
+        for(size_t i=session.nextOverlapCandidate(s,l,size_t(it-lane.begin()),from);
+            i<lane.size()&&lane[i].t<=to;i=session.nextOverlapCandidate(s,l,i+1,from)) {
+            const auto& n=lane[i];
             if(n.state!=kPending&&n.state!=kHolding)continue;
             double end=n.t+n.len;
             if(end<from)continue;

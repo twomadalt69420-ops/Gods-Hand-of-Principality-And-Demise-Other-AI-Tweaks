@@ -229,3 +229,12 @@ physical note order and background-event order stay unchanged. Maximum
 sustain length is recomputed only when a removed record held the maximum.
 A sparse-remapping test compares full event traces and IDs with an
 uncompacted copy across overlapping holds and future heads.
+
+Paged viewport/script queries now have a conservative maximum-endpoint
+index (one double per group of 256 resident lane records). Groups wholly
+before the requested interval are skipped, with exact boundary tests still
+applied to individual notes. Append and compaction maintain the index.
+Mutable lane access disables the optimization for that lane for the rest
+of the session, preventing stale endpoint metadata from hiding records.
+The ordinary resident renderer is unchanged by this index. Regression
+compares indexed and unindexed view/script results before/after compaction.

@@ -16,10 +16,12 @@ inline std::vector<GhxScriptNoteRef> ghxScriptWindow(const Session& s,double fro
         const auto& v=s.lane(side,lane);
         auto it=std::lower_bound(v.begin(),v.end(),from-s.maxSustain(side,lane),
             [](const LaneNote& n,double t){return n.t<t;});
-        for(;it!=v.end()&&it->t<=to;++it) {
-            if(it->t<from && (it->state!=kHolding||it->t+it->len<from))continue;
+        for(size_t i=s.nextOverlapCandidate(side,lane,size_t(it-v.begin()),from);
+            i<v.size()&&v[i].t<=to;i=s.nextOverlapCandidate(side,lane,i+1,from)){
+            const auto& n=v[i];
+            if(n.t<from && (n.state!=kHolding||n.t+n.len<from))continue;
             if(refs.size()>=budget)throw std::runtime_error("GHX script window budget exceeded");
-            refs.push_back({it->id,side,lane,size_t(it-v.begin())});
+            refs.push_back({n.id,side,lane,i});
         }
     }
     std::sort(refs.begin(),refs.end(),[](const auto& a,const auto& b){return a.id<b.id;});

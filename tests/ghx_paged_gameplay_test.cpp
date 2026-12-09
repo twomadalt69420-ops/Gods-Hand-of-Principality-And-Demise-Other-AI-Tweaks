@@ -222,6 +222,29 @@ int main(int argc,char** argv) {
              a.events.clear();reference.events.clear();a.compactPaged(time+0.5);
          }
          check(a.allResolved()&&a.pagedResidentNotes()==0&&a.maxSustain(1,0)==0,"sparse compaction final state");}
+        // A single long hold should not force scanning every intervening
+        // short note in the visible-window queries.
+        {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;cfg.practice=true;
+         Session a;a.initPaged(meta,cfg,Count(4096),Count());
+         Note n;n.side=1;n.time=0;n.length=10000;a.appendPaged(n,0);
+         for(uint64_t i=1;i<4096;++i){n.time=double(i);n.length=0;a.appendPaged(n,i);}
+         a.finishPagedInput();a.update(3000);a.events.clear();
+         check(a.nextOverlapCandidate(1,0,256,3000)==2816,"endpoint group skipping");
+         check(a.nextOverlapCandidate(1,0,256,255)==256,"endpoint inclusive");
+         // The unindexed copy uses the same queries and full old scan.
+         Session reference=a;(void)reference.laneMut(1,0);
+         auto compare=[&]{
+             std::vector<uint64_t> ids,other;
+             auto r=ghxVisibleNotes(a,3000,3500,10000,[&](const GhxVisibleNote& v){ids.push_back(v.id);});
+             auto q=ghxVisibleNotes(reference,3000,3500,10000,[&](const GhxVisibleNote& v){other.push_back(v.id);});
+             check(r.visible==q.visible&&r.submitted==q.submitted&&ids==other&&ids.front()==0,"endpoint visible equivalence");
+             auto x=ghxScriptWindow(a,3000,3500),y=ghxScriptWindow(reference,3000,3500);
+             check(x.size()==y.size(),"endpoint script count");
+             for(size_t i=0;i<x.size();++i)check(x[i].id==y[i].id&&x[i].index==y[i].index,"endpoint script order");
+         };
+         compare();a.compactPaged(2900);reference.compactPaged(2900);compare();
+         check(a.nextOverlapCandidate(1,0,a.lane(1,0).size(),3000)==a.lane(1,0).size(),"endpoint terminal");
+         check(reference.nextOverlapCandidate(1,0,1,100000)==1,"mutable lane conservative fallback");}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());

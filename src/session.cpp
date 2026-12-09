@@ -30,6 +30,7 @@ void Session::init(const Chart& chart, const SessionConfig& cfg) {
             cursor_[s][l] = 0;
             activeHold_[s][l] = -1;
             maxSus_[s][l] = 0;
+            endpointMax_[s][l].clear();endpointIndexInvalid_[s][l]=false;
         }
     for (bool& h : held_) h = false;
     bgHolds_.clear();

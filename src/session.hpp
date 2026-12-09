@@ -104,7 +104,15 @@ public:
     // Accessors used for rendering.
     int keys() const { return keys_; }
     const std::vector<LaneNote>& lane(int side, int lane) const { return lanes_[side][lane]; }
-    std::vector<LaneNote>& laneMut(int side, int lane) { return lanes_[side][lane]; }
+    std::vector<LaneNote>& laneMut(int side, int lane) {
+        // A mutable reference could change timestamps/lengths. Conservatively
+        // disable endpoint skipping for this lane until a new session.
+        endpointIndexInvalid_[side][lane]=true;
+        return lanes_[side][lane];
+    }
+    // Skip groups whose maximum endpoint is strictly before from. Never
+    // changes lane state or order; index==size() is a valid result.
+    size_t nextOverlapCandidate(int side,int lane,size_t index,double from) const;
     double maxSustain(int side, int lane) const { return maxSus_[side][lane]; }
     bool isHolding(int side, int lane) const { return activeHold_[side][lane] >= 0; }
     long long activeHold(int side, int lane) const { return activeHold_[side][lane]; }
@@ -182,6 +190,10 @@ private:
     size_t cursor_[2][kMaxKeys]{};
     long long activeHold_[2][kMaxKeys];
     double maxSus_[2][kMaxKeys]{};
+    static constexpr size_t kEndpointGroup=256;
+    std::vector<double> endpointMax_[2][kMaxKeys];
+    bool endpointIndexInvalid_[2][kMaxKeys]{};
+    void rebuildEndpointIndex(int side,int lane);
     bool held_[kMaxKeys]{};
     double lastMs_ = -1e18;
     LaneMask autoLanes_;

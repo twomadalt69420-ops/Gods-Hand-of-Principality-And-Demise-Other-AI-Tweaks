@@ -24,7 +24,38 @@ void Session::appendPaged(const Note& n,uint64_t id) {
     LaneNote ln;ln.t=n.time;ln.len=n.length;ln.id=id;ln.type=n.type;
     ln.kind=n.kind;ln.flags=n.flags;ln.stack=1;
     v.push_back(ln);++pagedResident_;
+    if(!endpointIndexInvalid_[n.side][n.lane]){
+        auto& ends=endpointMax_[n.side][n.lane];
+        double end=ln.t+double(ln.len);
+        if((v.size()-1)%kEndpointGroup==0)ends.push_back(end);
+        else ends.back()=std::max(ends.back(),end);
+    }
     maxSus_[n.side][n.lane]=std::max(maxSus_[n.side][n.lane],double(n.length));
+}
+void Session::rebuildEndpointIndex(int side,int lane){
+    auto& ends=endpointMax_[side][lane];ends.clear();
+    if(endpointIndexInvalid_[side][lane])return;
+    const auto& v=lanes_[side][lane];
+    ends.reserve(v.size()/kEndpointGroup+1);
+    for(size_t i=0;i<v.size();++i){
+        double end=v[i].t+double(v[i].len);
+        if(i%kEndpointGroup==0)ends.push_back(end);
+        else ends.back()=std::max(ends.back(),end);
+    }
+    if(ends.empty()||ends.capacity()>2*ends.size()+64)std::vector<double>(ends).swap(ends);
+}
+size_t Session::nextOverlapCandidate(int side,int lane,size_t index,double from)const{
+    const auto& v=lanes_[side][lane];
+    if(index>=v.size())return v.size();
+    if(!paged_||endpointIndexInvalid_[side][lane]||!std::isfinite(from))return index;
+    const auto& ends=endpointMax_[side][lane];
+    if(ends.size()!=(v.size()-1)/kEndpointGroup+1)return index;
+    while(index<v.size()){
+        size_t group=index/kEndpointGroup;
+        if(!(ends[group]<from))break;
+        index+=std::min(v.size()-index,kEndpointGroup-index%kEndpointGroup);
+    }
+    return index;
 }
 void Session::finishPagedInput() {
     require(paged_,"not a paged session");pagedInputComplete_=true;
@@ -80,6 +111,7 @@ void Session::compactPaged(double cutoff) {
             maxSus_[s][l]=0;
             for(const auto& n:v)maxSus_[s][l]=std::max(maxSus_[s][l],double(n.len));
         }
+        rebuildEndpointIndex(s,l);
         if(v.empty()||v.capacity()>2*v.size()+64)std::vector<LaneNote>(v).swap(v);
     }
 }
