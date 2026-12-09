@@ -146,3 +146,15 @@ long sustain tail to resize it. The entire selection is transformed in one
 transaction. M/L/S enter signed integer time/lane/duration deltas directly,
 including creating sustains from taps. Negative final lane/duration rejects
 all changes; gameplay lane count and section semantics are not inferred.
+
+P toggles the fixed-track piano roll, separate from the 12-record table
+and Tab timeline. It shows 8 raw lanes at once; [ and ] move the lane viewport.
+The page cap is 2048 explicit records, with the existing 8 MiB raw page
+budget. PgUp/PgDn traverse dense windows without materializing the full
+chart. Coincident heads may visually overlap but each remains an individual
+mark; repeated clicks cycle the identities, Ctrl+click adds/removes an
+identity, and right-button rectangular selection selects every head inside
+(including duplicates). Selection is page-local; the exact table remains
+available for out-of-range or visually indistinguishable records. Dragging
+uses the same exact transactional transforms. This is raw-lane editing,
+not a mapping to the chart's player/opponent or mania key configuration.

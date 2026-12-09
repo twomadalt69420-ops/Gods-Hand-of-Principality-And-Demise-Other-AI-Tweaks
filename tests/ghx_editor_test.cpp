@@ -108,6 +108,18 @@ int main(int argc,char** argv){
         check(ghxTimelineLaneDelta(30,30)==1&&ghxTimelineLaneDelta(-61,30)==-2&&ghxTimelineLaneDelta(999,30)==12,"lane drag delta");
         check(ghxTimelineZoom(1000,true)==500&&ghxTimelineZoom(1000,false)==2000&&ghxTimelineZoom(125,true)==125&&ghxTimelineZoom(64000,false)==64000,"zoom bounds");
         check(!layout[0].tailVisible&&layout[1].tailVisible,"clipped sustain tail handle");
+        auto marks=ghxPianoMarks(layout,0,8,270,956,190,44);
+        check(marks.size()==4&&marks[2].index==0&&marks[3].index==1&&marks[2].y==marks[3].y&&marks[2].x==marks[3].x,"fixed lane duplicates");
+        auto hits=ghxPianoHits(marks,marks[2].x,marks[2].y);
+        check(hits==std::vector<size_t>({0,1}),"every coincident identity hittable");
+        auto rect=ghxPianoRectangle(marks,280,303,260,290);
+        check(rect==std::vector<size_t>({0,1}),"reversed rectangle includes duplicates");
+        check(ghxPianoMarks(layout,2,1,270,956,190,44).size()==2,"lane viewport");
+        check(ghxPianoMarks(layout,INT64_MIN,8,270,956,190,44).empty(),"lane range overflow safe");
+        GhxPage denseVisual;
+        for(size_t i=0;i<2048;++i)denseVisual.records.push_back({0,i,0,"[100,0,0]"});
+        auto denseMarks=ghxPianoMarks(ghxTimelineRows(denseVisual,0,1000),0,8,270,956,190,44);
+        check(denseMarks.size()==2048&&ghxPianoHits(denseMarks,denseMarks[0].x,denseMarks[0].y).size()==2048,"dense exact identities");
         GhxEditor inserted(src);
         auto ia=inserted.append(2,"[600,1,0]");
         auto ib=inserted.append(0,"[600,1,0]");

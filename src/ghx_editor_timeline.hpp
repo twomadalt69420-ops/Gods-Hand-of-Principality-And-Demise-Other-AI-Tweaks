@@ -31,6 +31,41 @@ struct GhxTimelineRow {
     double left=0,right=0; // fractions of the current time window
     bool sustain=false,tailVisible=false;
 };
+// Fixed-track projection; keep a distinct entry for every physical row,
+// including coincident heads. Geometry is display-only.
+struct GhxPianoMark {
+    size_t index;
+    double x,tail,y;
+    bool sustain,tailVisible;
+};
+inline std::vector<GhxPianoMark> ghxPianoMarks(const std::vector<GhxTimelineRow>& rows,
+        int64_t firstLane,int tracks,double left,double width,double top,double height) {
+    std::vector<GhxPianoMark> marks;
+    if(tracks<=0||width<=0||height<=0)return marks;
+    for(const auto& r:rows){
+        if(r.lane<firstLane)continue;
+        // Unsigned subtraction avoids overflow across signed extremes.
+        auto offset=uint64_t(r.lane)-uint64_t(firstLane);
+        if(offset>=uint64_t(tracks))continue;
+        marks.push_back({r.index,left+r.left*width,left+r.right*width,
+            top+(double(offset)+0.5)*height,r.sustain,r.tailVisible});
+    }
+    return marks;
+}
+inline std::vector<size_t> ghxPianoHits(const std::vector<GhxPianoMark>& marks,double x,double y,double radius=9) {
+    std::vector<size_t> ids;
+    for(const auto& m:marks)
+        if(std::abs(m.y-y)<=radius&&std::abs(m.x-x)<=radius)ids.push_back(m.index);
+    return ids;
+}
+inline std::vector<size_t> ghxPianoRectangle(const std::vector<GhxPianoMark>& marks,
+        double x0,double y0,double x1,double y1) {
+    if(x1<x0)std::swap(x0,x1);if(y1<y0)std::swap(y0,y1);
+    std::vector<size_t> ids;
+    for(const auto& m:marks)
+        if(m.x>=x0&&m.x<=x1&&m.y>=y0&&m.y<=y1)ids.push_back(m.index);
+    return ids;
+}
 inline std::vector<GhxTimelineRow> ghxTimelineRows(const GhxPage& page,double begin,double end) {
     std::vector<GhxTimelineRow> result;
     if(!std::isfinite(begin)||!std::isfinite(end)||!(end>begin))return result;

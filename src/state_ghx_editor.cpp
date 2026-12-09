@@ -54,15 +54,28 @@ class GhxEditorState final:public State {
     uint32_t section_=0;
     bool confirmExit_=false,confirmClear_=false,absolute_=false,effective_=true,timeline_=false;
     std::vector<GhxTimelineRow> timelineRows_;
+    bool piano_=false,marquee_=false;
+    int64_t firstLane_=0;
+    static constexpr int tracks_=8;
+    static constexpr float trackHeight_=44;
+    Vector2 marqueeStart_{},marqueeEnd_{};
+    std::vector<GhxPianoMark> pianoMarks_;
     static constexpr float timeLeft_=270,timeRight_=1226,rowTop_=190,rowHeight_=30;
-    void rebuildTimeline(){multi_.clear();if(!page_.records.empty())multi_.insert(selected_);timelineRows_=ghxTimelineRows(page_,double(begin_),double(begin_+span_));}
+    void rebuildMarks(){
+        pianoMarks_=ghxPianoMarks(timelineRows_,firstLane_,tracks_,timeLeft_,timeRight_-timeLeft_,rowTop_,trackHeight_);
+    }
+    void rebuildTimeline(){
+        multi_.clear();if(!page_.records.empty())multi_.insert(selected_);
+        timelineRows_=ghxTimelineRows(page_,double(begin_),double(begin_+span_));
+        rebuildMarks();
+    }
     GhxEditViewCursor position()const{
         return effective_?editor_->effectiveCursor():GhxEditViewCursor{editor_->cursor()};
     }
     void restore(GhxEditViewCursor p){
         if(effective_)editor_->resumeEffective(p);else editor_->resume(p.original);
     }
-    GhxPage readPage(){return effective_?editor_->nextEffective(12):editor_->next(12);}
+    GhxPage readPage(){const size_t limit=piano_?2048:12;return effective_?editor_->nextEffective(limit):editor_->next(limit);}
     void reload(){
         if(effective_)editor_->resetEffective(std::to_string(begin_),std::to_string(begin_+span_));
         else editor_->reset(std::to_string(begin_),std::to_string(begin_+span_));
@@ -106,7 +119,7 @@ class GhxEditorState final:public State {
         if(in.pressed(KEY_ESCAPE)||!IsWindowFocused()){cancelDrag();status_="Drag cancelled";return;}
         auto mouse=gfx::toCanvas(GetMousePosition());
         dragDelta_=ghxTimelineDelta(double(mouse.x-dragStart_),timeRight_-timeLeft_,span_);
-        dragLane_=dragTail_?0:ghxTimelineLaneDelta(double(mouse.y-dragStartY_),rowHeight_);
+        dragLane_=dragTail_?0:ghxTimelineLaneDelta(double(mouse.y-dragStartY_),piano_?trackHeight_:rowHeight_);
         if(in.mouseReleased(MOUSE_BUTTON_LEFT)){
             auto ids=std::move(dragIds_);auto delta=dragDelta_,lane=dragLane_;bool tail=dragTail_;
             cancelDrag();
@@ -116,6 +129,49 @@ class GhxEditorState final:public State {
             }
         }else if(!IsMouseButtonDown(MOUSE_BUTTON_LEFT)){
             cancelDrag();status_="Drag cancelled";
+        }
+    }
+    bool inPiano(Vector2 p)const{
+        return p.x>=timeLeft_&&p.x<=timeRight_&&p.y>=rowTop_&&p.y<=rowTop_+tracks_*trackHeight_;
+    }
+    void updateMarquee(){
+        auto& in=app().input;
+        if(in.pressed(KEY_ESCAPE)||!IsWindowFocused()){marquee_=false;status_="Selection cancelled";return;}
+        marqueeEnd_=gfx::toCanvas(GetMousePosition());
+        if(in.mouseReleased(MOUSE_BUTTON_RIGHT)){
+            auto ids=ghxPianoRectangle(pianoMarks_,marqueeStart_.x,marqueeStart_.y,marqueeEnd_.x,marqueeEnd_.y);
+            multi_.clear();multi_.insert(ids.begin(),ids.end());
+            if(!multi_.empty())selected_=*multi_.begin();
+            marquee_=false;status_="Selected "+std::to_string(multi_.size())+" record(s) on this page";
+        }else if(!IsMouseButtonDown(MOUSE_BUTTON_RIGHT))marquee_=false;
+    }
+    void pianoClick(Vector2 m,bool ctrl){
+        if(!inPiano(m))return;
+        auto& in=app().input;
+        auto hits=ghxPianoHits(pianoMarks_,m.x,m.y);
+        size_t index=SIZE_MAX;bool tail=false;
+        if(!hits.empty()){
+            // Repeated clicks cycle coincident physical identities. A held
+            // drag of an already selected head moves the current selection.
+            auto it=std::find(hits.begin(),hits.end(),selected_);
+            if(ctrl){index=hits.front();for(auto i:hits)if(!highlighted(i)){index=i;break;}}
+            else if(it==hits.end())index=hits.front();
+            else index=hits.size()>1?hits[(size_t(it-hits.begin())+1)%hits.size()]:*it;
+        }else{
+            for(const auto& mark:pianoMarks_)
+                if(mark.tailVisible&&mark.tail-mark.x>18&&std::abs(mark.tail-m.x)<=9&&std::abs(mark.y-m.y)<=9){
+                    index=mark.index;tail=true;break;
+                }
+        }
+        if(index==SIZE_MAX){if(!ctrl)multi_.clear();return;}
+        // Start a gesture on a real press; a release with zero delta remains
+        // a normal selection (including duplicate cycling).
+        bool grab=!ctrl&&!in.mouseReleased(MOUSE_BUTTON_LEFT)&&IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+        if(grab&&multi_.size()>1&&highlighted(index))selected_=index;
+        else clickRow(index,ctrl);
+        if(grab){
+            dragIds_=selection();dragStart_=m.x;dragStartY_=m.y;
+            dragDelta_=0;dragLane_=0;dragTail_=tail;dragging_=true;
         }
     }
     void zoom(bool in){
@@ -207,6 +263,7 @@ public:
         if(!editor_){if(in.back())a.change(makeFreeplay());return;}
         try{
             if(dragging_){updateDrag();return;}
+            if(marquee_){updateMarquee();return;}
             if(mode_!=Mode::none){
                 // Input::back also matches Backspace; text editing owns that key.
                 if(in.back()&&!in.pressed(KEY_BACKSPACE)){mode_=Mode::none;return;}
@@ -239,9 +296,16 @@ public:
             if(in.arrowLeft()){begin_=std::max<int64_t>(-1000000000000LL,begin_-span_);reload();}
             if(in.arrowRight()){begin_=std::min<int64_t>(1000000000000LL,begin_+span_);reload();}
             const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
+            if(piano_&&in.mousePressed(MOUSE_BUTTON_RIGHT)){
+                auto m=gfx::toCanvas(GetMousePosition());
+                if(inPiano(m)&&!in.mouseReleased(MOUSE_BUTTON_RIGHT)){
+                    marquee_=true;marqueeStart_=marqueeEnd_=m;return;
+                }
+            }
             if(in.mousePressed(MOUSE_BUTTON_LEFT)){
                 auto m=gfx::toCanvas(GetMousePosition());
-                if(timeline_){
+                if(piano_){pianoClick(m,ctrl);if(dragging_)return;}
+                else if(timeline_){
                     int i=int((m.y-rowTop_)/rowHeight_);
                     if(m.y>=rowTop_&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<timelineRows_.size()){
                         const auto& row=timelineRows_[size_t(i)];
@@ -262,7 +326,9 @@ public:
                     if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())clickRow(size_t(i),ctrl);
                 }
             }
-            if(timeline_&&(in.wheel()>0||in.pressed(KEY_Q)))zoom(true);
+            if(piano_&&in.pressed(KEY_LEFT_BRACKET)){firstLane_=std::max<int64_t>(-1000000000,firstLane_-8);rebuildMarks();}
+            else if(piano_&&in.pressed(KEY_RIGHT_BRACKET)){firstLane_=std::min<int64_t>(1000000000,firstLane_+8);rebuildMarks();}
+            else if(timeline_&&(in.wheel()>0||in.pressed(KEY_Q)))zoom(true);
             else if(timeline_&&(in.wheel()<0||in.pressed(KEY_E)))zoom(false);
             else if(ctrl&&in.pressed(KEY_A)){multi_.clear();for(size_t i=0;i<page_.records.size();++i)multi_.insert(i);if(!multi_.empty())selected_=*multi_.begin();}
             else if(ctrl&&in.pressed(KEY_Z)){bool ok=editor_->undo();if(ok)refreshEdits();status_=ok?"Edit undone":"Nothing to undo";}
@@ -281,10 +347,15 @@ public:
                 confirmClear_=true;status_="F8 again: discard all pending edits | Esc: cancel";
             }else if(in.pressed(KEY_F9))field(Mode::seek,std::to_string(begin_));
             else if(in.pressed(KEY_F10)){absolute_=!absolute_;status_=absolute_?"Compression: absolute":"Compression: balanced";}
-            else if(in.pressed(KEY_F11)){effective_=!effective_;if(!effective_)timeline_=false;reload();status_=effective_?"Effective notes":"Original notes with edit overlays";}
+            else if(in.pressed(KEY_F11)){effective_=!effective_;if(!effective_){timeline_=false;piano_=false;}reload();status_=effective_?"Effective notes":"Original notes with edit overlays";}
+            else if(in.pressed(KEY_P)){
+                piano_=!piano_;timeline_=piano_;if(piano_)effective_=true;
+                reload();status_=piano_?"Fixed raw-lane piano roll":"Record table";
+                if(a.autoRun.enabled)std::printf("[ghx-editor] piano=%d marks=%zu page=%zu\n",int(piano_),pianoMarks_.size(),page_.records.size());
+            }
             else if(in.pressed(KEY_TAB)){
-                timeline_=!timeline_;
-                if(timeline_&&!effective_){effective_=true;reload();}
+                if(piano_){piano_=false;timeline_=false;reload();}
+                else {timeline_=!timeline_;if(timeline_&&!effective_){effective_=true;reload();}}
                 status_=timeline_?"Timeline: click a row, F4 exact edit, F5 delete":"Record table";
                 if(a.autoRun.enabled)std::printf("[ghx-editor] timeline=%d rows=%zu page=%zu\n",int(timeline_),timelineRows_.size(),page_.records.size());
             }
@@ -294,13 +365,53 @@ public:
         gfx::beginCanvas();
         DrawRectangle(0,0,int(gfx::W),int(gfx::H),gfx::rgb(0x141923));
         auto text=[](std::string_view s,float x,float y,float size=20,Color c=RAYWHITE){gfx::text(FontId::Ui,s,x,y,size,c);};
-        text(timeline_?"GHX - paged timeline":"GHX - paged record editor",32,22,32);
+        text(piano_?"GHX - fixed lane piano roll":timeline_?"GHX - paged timeline":"GHX - paged record editor",32,22,32);
         text(clipped(display(source_),112),32,66,18,LIGHTGRAY);
         if(!error_.empty())text(clipped(error_,120),32,124,20,ORANGE);
         if(editor_){
             text("Original records: "+std::to_string(editor_->count())+"   Pending edits: "+std::to_string(editor_->edits())+"   Undo/redo: "+std::to_string(editor_->undoSteps())+"/"+std::to_string(editor_->redoSteps()),32,99);
             text(std::string(effective_?"Effective window [":"Original window [")+std::to_string(begin_)+", "+std::to_string(begin_+span_)+") ms   Page "+std::to_string(pageNumber_)+(page_.done?" / last":""),32,132);
-            if(timeline_){
+            if(piano_){
+                text("Raw lanes "+std::to_string(firstLane_)+".."+std::to_string(firstLane_+tracks_-1),42,161,16,LIGHTGRAY);
+                for(int track=0;track<tracks_;++track){
+                    float y=rowTop_+trackHeight_*track;
+                    DrawRectangle(32,int(y),1216,int(trackHeight_-2),gfx::rgb(track%2?0x242d3b:0x202838));
+                    text("L"+std::to_string(firstLane_+track),42,y+12,18);
+                }
+                for(int tick=0;tick<=4;++tick){
+                    float x=timeLeft_+(timeRight_-timeLeft_)*float(tick)/4;
+                    DrawLine(int(x),185,int(x),int(rowTop_+tracks_*trackHeight_),gfx::rgb(0x465269));
+                    text(std::to_string(begin_+span_*tick/4),x-24,161,14,LIGHTGRAY);
+                }
+                for(const auto& m:pianoMarks_){
+                    const auto& r=page_.records[m.index];
+                    Color color=r.appended?GREEN:r.replacement?SKYBLUE:RAYWHITE;
+                    if(m.sustain){
+                        DrawRectangle(int(m.x),int(m.y)-2,std::max(1,int(m.tail-m.x)),5,Fade(color,0.65f));
+                        if(m.tailVisible&&m.tail-m.x>18)DrawRectangle(int(m.tail)-3,int(m.y)-5,6,11,color);
+                    }
+                    DrawCircle(int(m.x),int(m.y),5,color);
+                }
+                // Draw selection on top of coincident unselected notes.
+                for(const auto& m:pianoMarks_)if(highlighted(m.index)){
+                    DrawCircleLines(int(m.x),int(m.y),8,YELLOW);
+                    if(dragging_){
+                        auto x=std::clamp((dragTail_?m.tail:m.x)+double(dragDelta_)*(timeRight_-timeLeft_)/double(span_),double(timeLeft_),double(timeRight_));
+                        auto y=m.y+double(dragLane_)*trackHeight_;
+                        if(y>=rowTop_&&y<=rowTop_+tracks_*trackHeight_)DrawCircleLines(int(x),int(y),7,SKYBLUE);
+                    }
+                }
+                if(marquee_){
+                    int x=int(std::min(marqueeStart_.x,marqueeEnd_.x)),y=int(std::min(marqueeStart_.y,marqueeEnd_.y));
+                    int width=int(std::abs(marqueeStart_.x-marqueeEnd_.x)),height=int(std::abs(marqueeStart_.y-marqueeEnd_.y));
+                    DrawRectangle(x,y,width,height,Fade(SKYBLUE,0.18f));DrawRectangleLines(x,y,width,height,SKYBLUE);
+                }
+                text("Page "+std::to_string(page_.records.size())+" records | "+std::to_string(pianoMarks_.size())+" visible | "+std::to_string(multi_.size())+" selected"+(page_.done?" | last":" | PgDn for more"),42,548,16,LIGHTGRAY);
+                if(!multi_.empty()&&selected_<page_.records.size()){
+                    const auto& r=page_.records[selected_];
+                    text(clipped((r.appended?"new #"+std::to_string(r.row):std::to_string(r.block)+":"+std::to_string(r.row))+" "+r.json,115),42,569,16,SKYBLUE);
+                }
+            }else if(timeline_){
                 text("Raw lane / identity",42,161,16,LIGHTGRAY);
                 for(int tick=0;tick<=4;++tick){
                     float x=timeLeft_+(timeRight_-timeLeft_)*float(tick)/4;
@@ -352,6 +463,7 @@ public:
             }
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
+        if(piano_)text("P / Tab: exit piano | [ ] lanes | right drag: rectangle | repeated click: cycle overlaps",32,690,15,LIGHTGRAY);
         text("Ctrl+Z Undo   Ctrl+Y Redo   PgUp/PgDn Pages   F11 View   Tab Timeline   M Shift   Ctrl+A Select page",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
