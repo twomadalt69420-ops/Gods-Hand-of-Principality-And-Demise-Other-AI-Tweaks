@@ -256,8 +256,8 @@ struct TemporalReader::Impl {
     StreamingStats stat;
     U total=0;
     bool verified=false,paged=false;
-    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission):path(p),options(o),reader(p) {
-        check(!admission||!o.trust_embedded_index,"admission visitor requires full verification");
+    Impl(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed):path(p),options(o),reader(p) {
+        check((!admission&&!addressed)||!o.trust_embedded_index,"admission visitor requires full verification");
         check(o.workers>=1 && o.workers<=4,"worker count must be 1..4");
         check(reader.declared_notes()<=o.max_notes,"declared note count exceeds index budget");
         auto count=reader.blocks();
@@ -265,7 +265,10 @@ struct TemporalReader::Impl {
         if(paged) {
             if(o.trust_embedded_index && reader.indexed())total=reader.declared_notes();
             else {
-                total=reader.visit_all(admission,o.max_notes);verified=true;
+                total=reader.visit_all_addressed([&](std::size_t block,U row,std::size_t offset,const NoteRecord& n){
+                    if(admission)admission(n);
+                    if(addressed)addressed(block,row,offset,n);
+                },o.max_notes);verified=true;
                 build_page_bounds();
             }
             return;
@@ -286,13 +289,15 @@ struct TemporalReader::Impl {
                 check(!(b.max<b.min) && !(b.end<b.max),"invalid embedded temporal bounds");
             }
             if(!fast) {
-                Bounds actual;
+                Bounds actual;U row=0;std::size_t offset=0;
                 reader.visit_block(i,[&](const NoteRecord& n) {
                     check((first || n.section>=previous) && total<reader.declared_notes() &&
                           total<o.max_notes,"invalid global record ordering or count");
                     first=false; previous=n.section; ++total;
                     extend(actual,interval(n.json),empty);
                     if(admission)admission(n);
+                    if(addressed)addressed(i,row,offset,n);
+                    ++row;offset+=8+n.json.size();
                 },o.max_notes-total);
                 check(!empty,"empty block");
                 if(reader.revision()==2) check(same(actual,b),"embedded temporal index mismatch");
@@ -436,8 +441,8 @@ struct TemporalReader::Impl {
         check_cached(id,*data); insert(id,data); return data;
     }
 };
-TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission)
-    :impl_(std::make_unique<Impl>(p,o,admission)) {}
+TemporalReader::TemporalReader(const std::filesystem::path& p,StreamingOptions o,const NoteVisitor& admission,const AddressedVisitor& addressed)
+    :impl_(std::make_unique<Impl>(p,o,admission,addressed)) {}
 TemporalReader::~TemporalReader()=default;
 bool TemporalReader::fully_verified() const noexcept { return impl_->verified; }
 U TemporalReader::notes() const noexcept { return impl_->total; }

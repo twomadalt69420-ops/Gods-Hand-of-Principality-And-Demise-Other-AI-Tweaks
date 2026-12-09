@@ -14,17 +14,19 @@ struct GhxPageSource::Impl {
     std::string begin,end;
     ghx::QueryMode mode=ghx::QueryMode::starts;
     bool ready=false;
-    Impl(const std::string& path,GhxPageOptions o):
+    Impl(const std::string& path,GhxPageOptions o,const GhxAdmissionVisitor& admission):
         reader(std::filesystem::path(std::u8string(path.begin(),path.end())),
-               ghx::StreamingOptions{o.maxNotes,o.cacheBytes,o.indexBytes,false,o.workers}) {
+               ghx::StreamingOptions{o.maxNotes,o.cacheBytes,o.indexBytes,false,o.workers},{},
+               admission?ghx::AddressedVisitor([&](size_t block,uint64_t row,size_t offset,const ghx::NoteRecord& n){admission({block,row,false,offset},n.section,n.json);}):ghx::AddressedVisitor{}) {
         if(!reader.fully_verified())throw std::runtime_error("GHX page index not verified");
     }
 };
-GhxPageSource::GhxPageSource(const std::string& path,GhxPageOptions options):
-    impl_(std::make_unique<Impl>(path,options)){}
+GhxPageSource::GhxPageSource(const std::string& path,GhxPageOptions options,const GhxAdmissionVisitor& admission):
+    impl_(std::make_unique<Impl>(path,options,admission)){}
 GhxPageSource::~GhxPageSource()=default;
 uint64_t GhxPageSource::notes() const{return impl_->reader.notes();}
 size_t GhxPageSource::blocks() const{return impl_->reader.blocks();}
+const std::string& GhxPageSource::manifestJson() const{return impl_->reader.manifest_json();}
 void GhxPageSource::reset(std::string begin,std::string end,bool overlaps) {
     // Validate syntax and interval ordering even on an empty chart, without
     // decoding blocks. A bad reset leaves the prior cursor unchanged.
@@ -66,12 +68,13 @@ GhxPageStats GhxPageSource::stats() const {
 void GhxPageSource::clearCache(){impl_->reader.clear_cache();}
 #else
 struct GhxPageSource::Impl {};
-GhxPageSource::GhxPageSource(const std::string&,GhxPageOptions){
+GhxPageSource::GhxPageSource(const std::string&,GhxPageOptions,const GhxAdmissionVisitor&){
     throw std::runtime_error("GHX support disabled");
 }
 GhxPageSource::~GhxPageSource()=default;
 uint64_t GhxPageSource::notes() const{return 0;}
 size_t GhxPageSource::blocks() const{return 0;}
+const std::string& GhxPageSource::manifestJson() const{throw std::runtime_error("GHX support disabled");}
 void GhxPageSource::reset(std::string,std::string,bool){throw std::runtime_error("GHX support disabled");}
 GhxPage GhxPageSource::next(size_t,size_t){throw std::runtime_error("GHX support disabled");}
 GhxPageCursor GhxPageSource::cursor() const{throw std::runtime_error("GHX support disabled");}

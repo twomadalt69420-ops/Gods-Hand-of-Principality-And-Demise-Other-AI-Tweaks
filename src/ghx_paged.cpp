@@ -16,8 +16,8 @@ namespace gh {
 namespace {
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 struct RawNote {double time,length;int lane;std::string type;bool alt=false;};
-RawNote parseRecord(const GhxPageRecord& r) {
-    json::Document doc;require(doc.parse(r.json),"invalid GHX note");
+RawNote parseRecord(std::string_view raw) {
+    json::Document doc;require(doc.parse(raw),"invalid GHX note");
     const auto& n=doc.root();
     require(n.type==json::Type::Array && doc.size(n)>=3 && doc.size(n)<=4,"unsupported GHX note fields");
     for(size_t i=0;i<3;++i)require(doc.at(n,i).type==json::Type::Number,"GHX numeric field expected");
@@ -34,17 +34,17 @@ RawNote parseRecord(const GhxPageRecord& r) {
     }
     return out;
 }
-void fingerprint(Sha256& hash,const GhxPageRecord& r) {
-    unsigned char bytes[8];uint32_t n=uint32_t(r.json.size());
-    for(unsigned i=0;i<4;++i){bytes[i]=uint8_t(r.section>>(8*i));bytes[i+4]=uint8_t(n>>(8*i));}
-    hash.update(bytes,8);hash.update(r.json.data(),r.json.size());
-    unsigned char address[16];uint64_t block=r.block;
-    for(unsigned i=0;i<8;++i){address[i]=uint8_t(block>>(8*i));address[8+i]=uint8_t(r.row>>(8*i));}
+void fingerprint(Sha256& hash,size_t block,uint64_t row,uint32_t section,std::string_view raw) {
+    unsigned char bytes[8];uint32_t n=uint32_t(raw.size());
+    for(unsigned i=0;i<4;++i){bytes[i]=uint8_t(section>>(8*i));bytes[i+4]=uint8_t(n>>(8*i));}
+    hash.update(bytes,8);hash.update(raw.data(),raw.size());
+    unsigned char address[16];uint64_t b=block;
+    for(unsigned i=0;i<8;++i){address[i]=uint8_t(b>>(8*i));address[8+i]=uint8_t(row>>(8*i));}
     hash.update(address,16);
 }
 }
 struct GhxGameplaySource::Impl {
-    GhxPageSource source;
+    std::unique_ptr<GhxPageSource> source;
     Chart chart;
     GhxPageOptions options;
     size_t rows;
@@ -56,43 +56,47 @@ struct GhxGameplaySource::Impl {
     bool sorted=true,v1=false,finished=false;
     Count normal[2];
     void reset() {
-        source.reset("-1e309","1e309");current=0;ordinal=0;finished=false;cache.clear();
+        source->reset("-1e309","1e309");current=0;ordinal=0;finished=false;cache.clear();
     }
     explicit Impl(const std::string& path,const std::string& difficulty,bool extraKeys,GhxPageOptions opts,size_t pageRows)
-        :source(path,opts),options(opts),rows(pageRows),fingerprints(opts.gameplayIndexBytes) {
+        :options(opts),rows(pageRows),fingerprints(opts.gameplayIndexBytes) {
         require(rows>0 && rows<=65536,"invalid GHX gameplay page rows");
-        ghx::Reader reader(std::filesystem::path(std::u8string(path.begin(),path.end())));
-        require(reader.declared_notes()==source.notes(),"GHX metadata count changed");
-        json::Document doc;require(doc.parse(reader.manifest_json()),"invalid GHX manifest");
+        StreamedNotes stats;stats.preserveIndividualNotes=true;
+        uint64_t total=0,firstId=0;double previous=0;
+        bool first=true;
+        double maxStart=-std::numeric_limits<double>::infinity(),prefixEnd=maxStart;
+        size_t pageCount=0,pageBytes=0;
+        GhxPageCursor cursor{};
+        Sha256 hash;
+        auto finishPage=[&]{
+            fingerprints.append({cursor,firstId,maxStart,prefixEnd,hash.finish()});
+            pageCount=pageBytes=0;firstId=total;
+            maxStart=-std::numeric_limits<double>::infinity();hash=Sha256{};
+        };
+        source=std::make_unique<GhxPageSource>(path,opts,[&](GhxPageCursor address,uint32_t section,std::string_view raw){
+            // The same limits and boundary semantics as GhxPageSource::next.
+            const size_t cost=8+raw.size();
+            require(cost<=(8u<<20),"GHX gameplay record exceeds page budget");
+            if(pageCount==rows||cost>(8u<<20)-pageBytes){finishPage();cursor=address;}
+            auto r=parseRecord(raw);
+            if(!first&&r.time<previous)sorted=false;
+            first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
+            prefixEnd=std::max(prefixEnd,r.time+double(float(r.length)));
+            ++stats.dataCount[size_t(r.lane)];
+            if(!r.type.empty())require(stats.typeIndex(r.type)!=0,"too many GHX types");
+            fingerprint(hash,address.block,address.row,section,raw);
+            ++total;++pageCount;pageBytes+=cost;
+        });
+        // Even an empty chart has the single terminal empty page.
+        finishPage();fingerprints.seal();
+        require(total==source->notes(),"GHX count mismatch");
+        json::Document doc;require(doc.parse(source->manifestJson()),"invalid GHX manifest");
         auto root=doc.get(doc.root(),"chart");require(root&&root->type==json::Type::Object,"missing GHX chart");
         auto song=doc.get(*root,"song");require(song&&song->type==json::Type::Object,"missing GHX song");
         auto sections=doc.get(*song,"notes");
         require(sections&&sections->type==json::Type::Array,"missing GHX sections");
         v1=doc.strOr(doc.get(*song,"format"),"").find("psych_v1")!=std::string_view::npos;
         std::string skeleton;doc.dump(*root,skeleton);
-        StreamedNotes stats;stats.preserveIndividualNotes=true;
-        reset();uint64_t total=0;double previous=0;bool first=true;
-        double prefixEnd=-std::numeric_limits<double>::infinity();
-        for(;;) {
-            auto cursor=source.cursor();uint64_t firstId=total;
-            double maxStart=-std::numeric_limits<double>::infinity();
-            auto page=source.next(rows);Sha256 hash;
-            require(page.done||!page.records.empty(),"GHX pagination stalled");
-            for(const auto& record:page.records) {
-                require(total<source.notes(),"GHX count exceeds declaration");
-                auto r=parseRecord(record);
-                if(!first && r.time<previous)sorted=false;
-                first=false;previous=r.time;maxStart=std::max(maxStart,r.time);
-                prefixEnd=std::max(prefixEnd,r.time+double(float(r.length)));
-                ++stats.dataCount[size_t(r.lane)];
-                if(!r.type.empty())require(stats.typeIndex(r.type)!=0,"too many GHX types");
-                fingerprint(hash,record);++total;
-            }
-            fingerprints.append({cursor,firstId,maxStart,prefixEnd,hash.finish()});
-            if(page.done)break;
-        }
-        fingerprints.seal();
-        require(total==source.notes(),"GHX timestamps outside finite gameplay range or count mismatch");
         stats.rawCount=total;
         std::string err;
         if(!parseChartStreamed(skeleton,stats,difficulty,chart,err,extraKeys))throw std::runtime_error(err);
@@ -108,7 +112,7 @@ struct GhxGameplaySource::Impl {
                 chart.lengthMs=std::max(chart.lengthMs,n.time+double(n.length));
             }
         }
-        reset();source.clearCache();
+        reset();source->clearCache();
     }
     Note map(const RawNote& r,uint32_t section) {
         require(section<chart.sections.size(),"invalid GHX section");
@@ -126,18 +130,18 @@ struct GhxGameplaySource::Impl {
     }
     const std::vector<GhxPageNote>& load() {
         if(finished){cache.clear();return cache;}
-        auto raw=source.next(rows);Sha256 hash;cache.clear();
+        auto raw=source->next(rows);Sha256 hash;cache.clear();
         require(raw.done||!raw.records.empty(),"GHX pagination stalled");
-        require(current<fingerprints.size() && raw.records.size()<=source.notes()-ordinal,"GHX page changed");
+        require(current<fingerprints.size() && raw.records.size()<=source->notes()-ordinal,"GHX page changed");
         cache.reserve(raw.records.size());
         try {
             for(const auto& r:raw.records) {
-                fingerprint(hash,r);cache.push_back({ordinal+cache.size(),map(parseRecord(r),r.section)});
+                fingerprint(hash,r.block,r.row,r.section,r.json);cache.push_back({ordinal+cache.size(),map(parseRecord(r.json),r.section)});
             }
             const auto entry=fingerprints.at(current);
             require(hash.finish()==entry.hash && ordinal==entry.first,"GHX page changed after validation");
             require(raw.done==(current+1==fingerprints.size()),"GHX page boundary changed");
-            if(raw.done)require(ordinal+cache.size()==source.notes(),"GHX count changed after validation");
+            if(raw.done)require(ordinal+cache.size()==source->notes(),"GHX count changed after validation");
         } catch(...) {cache.clear();throw;}
         ordinal+=cache.size();++current;finished=raw.done;
         return cache;
@@ -147,18 +151,18 @@ GhxGameplaySource::GhxGameplaySource(const std::string& path,const std::string& 
     :impl_(std::make_unique<Impl>(path,difficulty,extraKeys,opts,rows)) {}
 GhxGameplaySource::~GhxGameplaySource()=default;
 const Chart& GhxGameplaySource::metadata() const{return impl_->chart;}
-uint64_t GhxGameplaySource::count() const{return impl_->source.notes();}
+uint64_t GhxGameplaySource::count() const{return impl_->source->notes();}
 bool GhxGameplaySource::chronological() const{return impl_->sorted;}
 Count GhxGameplaySource::normalPlayerNotes() const{return impl_->normal[1];}
 Count GhxGameplaySource::normalOpponentNotes() const{return impl_->normal[0];}
 const std::vector<GhxPageNote>& GhxGameplaySource::next(){return impl_->load();}
 bool GhxGameplaySource::done() const{return impl_->finished;}
-void GhxGameplaySource::restart(){impl_->reset();impl_->source.clearCache();}
+void GhxGameplaySource::restart(){impl_->reset();impl_->source->clearCache();}
 size_t GhxGameplaySource::nextPageIndex() const{return impl_->current;}
 const std::vector<GhxPageNote>& GhxGameplaySource::restorePage(size_t index) {
     require(index<impl_->fingerprints.size(),"invalid GHX gameplay page");
     const auto p=impl_->fingerprints.at(index);
-    impl_->source.resume(p.cursor);impl_->current=index;impl_->ordinal=p.first;
+    impl_->source->resume(p.cursor);impl_->current=index;impl_->ordinal=p.first;
     impl_->finished=false;impl_->cache.clear();return impl_->load();
 }
 size_t GhxGameplaySource::seek(double target) {
@@ -173,10 +177,10 @@ uint64_t GhxGameplaySource::currentOrdinal() const{return impl_->ordinal-impl_->
 std::vector<GhxPageNote> GhxGameplaySource::crossingAt(double target,size_t maxRecords) {
     require(impl_->sorted&&std::isfinite(target)&&maxRecords>0&&maxRecords<=65536,"invalid GHX crossing query");
     auto first=impl_->fingerprints.partition([&](const auto& p){return p.prefixEnd<=target;});
-    auto cursor=impl_->source.cursor();auto index=impl_->current;auto ordinal=impl_->ordinal;
+    auto cursor=impl_->source->cursor();auto index=impl_->current;auto ordinal=impl_->ordinal;
     bool done=impl_->finished;auto saved=std::move(impl_->cache);
     auto restore=[&] {
-        impl_->source.resume(cursor);impl_->current=index;impl_->ordinal=ordinal;
+        impl_->source->resume(cursor);impl_->current=index;impl_->ordinal=ordinal;
         impl_->finished=done;impl_->cache=std::move(saved);
     };
     std::vector<GhxPageNote> result;
@@ -199,6 +203,6 @@ std::vector<GhxPageNote> GhxGameplaySource::crossingAt(double target,size_t maxR
 size_t GhxGameplaySource::cachedNotes() const{return impl_->cache.size();}
 bool GhxGameplaySource::diskBackedIndex() const{return impl_->fingerprints.diskBacked();}
 size_t GhxGameplaySource::indexPages() const{return impl_->fingerprints.size();}
-GhxPageStats GhxGameplaySource::stats() const{return impl_->source.stats();}
+GhxPageStats GhxGameplaySource::stats() const{return impl_->source->stats();}
 }
 #endif

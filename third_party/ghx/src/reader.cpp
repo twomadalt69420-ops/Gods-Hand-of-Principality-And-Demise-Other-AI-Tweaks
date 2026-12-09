@@ -402,14 +402,19 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
     return found;
 }
 U Reader::visit_all(const NoteVisitor& visitor,U budget) {
+    return visit_all_addressed([&](std::size_t,U,std::size_t,const NoteRecord& n){if(visitor)visitor(n);},budget);
+}
+U Reader::visit_all_addressed(const AddressedVisitor& visitor,U budget) {
     check(total_<=budget,"declared note count exceeds budget");
     U count=0,previous=0; bool first=true;
     for(std::size_t i=0;i<blocks();++i) {
+        U row=0;std::size_t offset=0;
         visit_block(i,[&](const NoteRecord& note) {
             check((first || note.section>=previous) && count<total_ && count<budget,
                   "global note count or ordering mismatch");
             ++count; first=false; previous=note.section;
-            if(visitor) visitor(note);
+            if(visitor)visitor(i,row,offset,note);
+            ++row;offset+=8+note.json.size();
         },budget-count);
     }
     check(count==total_,"actual global count differs from declaration"); return count;

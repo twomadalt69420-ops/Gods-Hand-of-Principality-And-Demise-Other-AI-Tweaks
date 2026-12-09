@@ -21,6 +21,7 @@ void validate_json_value(std::string_view);
 void validate_event_json(std::string_view);
 void validate_events_json(std::string_view);
 using NoteVisitor = std::function<void(const NoteRecord&)>;
+using AddressedVisitor = std::function<void(std::size_t block,std::uint64_t row,std::size_t byte_offset,const NoteRecord&)>;
 // A bounded, verified block snapshot produced only by Reader. Its original
 // compressed bytes and validated raw records cannot be changed by callers.
 class VerifiedBlock {
@@ -64,6 +65,7 @@ public:
     // not transactional: a later error can invalidate the whole operation.
     std::uint64_t visit_all(const NoteVisitor& visitor = {},
                             std::uint64_t budget = default_note_budget);
+    std::uint64_t visit_all_addressed(const AddressedVisitor&,std::uint64_t budget=default_note_budget);
 private:
     std::uint64_t read_block(std::size_t,const NoteVisitor&,std::uint64_t,VerifiedBlock*);
     std::ifstream file_;

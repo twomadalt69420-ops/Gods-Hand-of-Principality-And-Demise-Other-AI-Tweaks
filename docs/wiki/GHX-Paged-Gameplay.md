@@ -178,3 +178,10 @@ records, then runs the existing exact JSON roundtrip and edit checks. Only
 generated JSON intermediates are deleted after their digests have been
 checked/retained; archives and reports remain. This is not a real-time
 100M-note gameplay test, and it does not lift the active-note cap.
+
+Gameplay page fingerprints and raw lane/type statistics are now built in
+the mandatory temporal admission traversal via physical addresses and raw
+byte offsets. The subsequent mapped-note totals pass still verifies every
+page fingerprint, including page boundaries and global ordinal count.
+The separate metadata reader and an additional raw query pass are removed.
+No trust of unverified embedded indexes is introduced.

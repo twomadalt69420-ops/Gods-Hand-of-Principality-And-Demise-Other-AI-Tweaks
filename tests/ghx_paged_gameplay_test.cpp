@@ -54,6 +54,7 @@ int main(int argc,char** argv) {
         check(argc==2,"expected fixture directory");
         auto dir=std::filesystem::path(argv[1]);auto path=[&](const char* n){return(dir/n).string();};
         run(path("plain.ghx"),false);run(path("indexed.ghx"),false);run(path("empty.ghx"),false);
+        run(path("rev3.ghx"),false);run(path("rev3-unindexed.ghx"),false);
         run(path("gameplay.ghx"),false,true);run(path("indexed.ghx"),true);
         for(const char* name:{"dense.ghx","corrupt.ghx","wrong-index.ghx","unsupported.ghx"}) {
             bool refused=false;try{GhxPagedSession bad(path(name));}catch(const std::runtime_error&){refused=true;}
@@ -94,6 +95,16 @@ int main(int argc,char** argv) {
          index.append(30);index.seal();check(index.diskBacked()&&index.size()==3,"spill index size");
          check(index.at(0)==10&&index.at(1)==20&&index.at(2)==30,"spill prefix lost");
          check(index.partition([](auto x){return x<20;})==1,"spill lower bound");}
+        // Cross-block page boundaries must match admission's physical cursors.
+        for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev3-unindexed.ghx"}){
+            for(size_t rows:{1u,2u,5u,6u}){
+                GhxGameplaySource src(path(name),"Normal",true,{},rows);
+                check(src.indexPages()==(5+rows-1)/rows,"fused admission page count");
+                uint64_t id=0;while(!src.done())for(const auto& n:src.next())check(n.id==id++,"fused admission ordinal");
+                check(id==5,"fused admission lost note");
+                for(size_t i=0;i<src.indexPages();++i)check(src.restorePage(i).front().id==i*rows,"fused admission restore");
+            }
+        }
         // Force a disk-backed gameplay index, independently of temporal budget.
         {GhxPageOptions opt;opt.gameplayIndexBytes=0;
          GhxGameplaySource s(path("rev3.ghx"),"Normal",true,opt,1);
