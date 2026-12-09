@@ -46,6 +46,9 @@ public:
     uint64_t admissionLimit() const;
     unsigned sourceRevision() const;
     size_t sourcePageRows() const; // 0 for flat revisions
+    uint64_t sourceSections() const;
+    size_t sourceSectionPageRows() const;
+    std::string sourceSectionPage(uint64_t page);
     double audioOffsetMs() const; // playback projection only
     std::optional<std::string> songField(std::string_view key) const;
     void setSongField(std::string_view key,std::string json);

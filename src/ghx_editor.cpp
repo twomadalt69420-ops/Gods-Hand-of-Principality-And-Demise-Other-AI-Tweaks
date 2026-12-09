@@ -186,16 +186,17 @@ struct GhxEditor::Impl {
     size_t historyUsed=0;
     Impl(const fs::path& p,GhxEditOptions o)
       :path(p),opts(o),sourceHash(fileHash(p)),reader(p),pages(utf8(p),o.reader),chart(skeleton(reader.manifest_json())) {
-        require(reader.revision()<6,"section-paged GHX editor not yet supported");
         require(o.maxEdits>0&&o.editBytes>0,"invalid edit budget");
         require(reader.declared_notes()==pages.notes()&&sourceHash==fileHash(path),"source changed during admission");
         json::Document doc;require(doc.parse(chart),"unsupported chart metadata");
         auto song=doc.get(doc.root(),"song");require(song&&song->type==json::Type::Object,"missing song");
         auto notes=doc.get(*song,"notes");require(notes&&notes->type==json::Type::Array,"missing sections");
-        for(size_t i=0;i<doc.size(*notes);++i){
+        if(reader.revision()>=6)require(doc.size(*notes)==0&&reader.sections()==pages.sections(),"section-paged metadata mismatch");
+        else for(size_t i=0;i<doc.size(*notes);++i){
             auto n=doc.get(doc.at(*notes,i),"sectionNotes");sections.push_back(n&&n->type==json::Type::Array);
         }
     }
+    bool sectionHasNotes(uint32_t section){return reader.revision()>=6?uint64_t(section)<reader.sections()&&reader.section_has_notes(section):section<sections.size()&&sections[section];}
     size_t countEdits()const{return changes.size()+additions.size()+size_t(editedChart.has_value());}
     static size_t charge(const std::optional<std::string>& v){return 128+(v?v->size():0);}
     void change(GhxEditAddress a,std::optional<std::string> v) {
@@ -321,6 +322,9 @@ uint64_t GhxEditor::count()const{return impl_->reader.declared_notes();}
 uint64_t GhxEditor::admissionLimit()const{return impl_->opts.reader.maxNotes;}
 unsigned GhxEditor::sourceRevision()const{return impl_->reader.revision();}
 size_t GhxEditor::sourcePageRows()const{return impl_->reader.directory_page_rows();}
+uint64_t GhxEditor::sourceSections()const{return impl_->reader.sections();}
+size_t GhxEditor::sourceSectionPageRows()const{return impl_->reader.section_page_rows();}
+std::string GhxEditor::sourceSectionPage(uint64_t page){return impl_->reader.section_page_json(page);}
 double GhxEditor::audioOffsetMs()const{
     json::Document doc;require(doc.parse(impl_->currentChart()),"invalid chart metadata");
     const auto* song=doc.get(doc.root(),"song");require(song!=nullptr,"missing song");
@@ -549,7 +553,7 @@ void GhxEditor::revert(GhxEditAddress a){
 }
 GhxEditAddress GhxEditor::append(uint32_t section,std::string note){
     validateNote(note);auto& p=*impl_;
-    require(section<p.sections.size()&&p.sections[section],"section has no sectionNotes array");
+    require(p.sectionHasNotes(section),"section has no sectionNotes array");
     require(p.nextAddition<UINT64_MAX,"inserted record identity exhausted");
     GhxEditAddress a{SIZE_MAX,p.nextAddition};
     Impl::Action op;op.address=a;op.section=section;op.after=Impl::Entry(std::in_place,std::move(note));
@@ -570,6 +574,11 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     GhxEditReport report;report.original=count();
     options.max_notes=std::min(options.max_notes,p.opts.reader.maxNotes);
     options.indexed=true;
+    const bool sectionPaged=p.reader.revision()>=6;
+    if(sectionPaged){
+        options.section_rows=p.reader.section_page_rows();options.compact_blocks=true;
+        if(!options.page_rows)options.page_rows=p.reader.directory_page_rows();
+    }else require(!options.section_rows,"section paging of legacy edited archives not yet supported");
     require(!forceModels||trainModels,"force models requires training");
     if(trainModels){
         require(!options.models,"training requires standalone baseline");
@@ -578,7 +587,8 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     }
     Temp tmp(dest.has_parent_path()?dest.parent_path():fs::path("."));
     auto candidate=tmp.dir/"candidate.ghx";
-    Sha256 expected;
+    Sha256 expected,expectedSections;
+    uint64_t sectionCount=0;
     {
         std::ofstream out(candidate,std::ios::binary);require(bool(out),"cannot write GHX candidate");
         ghx::Writer writer(out,options);
@@ -631,21 +641,43 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         }
         while(add!=ordered.end()){emit(add->second->section,add->second->json);++report.added;++add;}
         require(total==report.original&&applied==p.changes.size(),"source records changed");
+        if(sectionPaged)p.reader.validate_sections([&](uint64_t page,std::string_view bytes){
+            require(page*options.section_rows==sectionCount,"source section order mismatch");
+            for(auto span:arraySpans(bytes)){
+                require(sectionCount<=UINT32_MAX,"section ordinal overflow");
+                auto item=bytes.substr(span.start,span.end-span.start);
+                writer.append_section(uint32_t(sectionCount),item);
+                const auto canonical=compactJson(item);
+                recordHash(expectedSections,{uint32_t(sectionCount),canonical});
+                ++sectionCount;
+            }
+        });
+        require(!sectionPaged||sectionCount==p.reader.sections(),"source section count mismatch");
         require(writer.finish(p.currentChart())==report.written,"writer count mismatch");
         out.close();require(bool(out),"candidate close failed");
     }
     require(report.written==report.original-report.removed+report.added,"edit count mismatch");
-    const auto intended=expected.finish();
+    const auto intended=expected.finish(),intendedSections=expectedSections.finish();
     auto verify=[&](const fs::path& file){
-        Sha256 actual;
+        Sha256 actual,actualSections;uint64_t seenSections=0;
+        ghx::SectionPageVisitor sections;
+        if(sectionPaged)sections=[&](uint64_t page,std::string_view bytes){
+            require(page*options.section_rows==seenSections,"candidate section order mismatch");
+            for(auto span:arraySpans(bytes)){
+                require(seenSections<=UINT32_MAX,"candidate section ordinal overflow");
+                const auto canonical=compactJson(bytes.substr(span.start,span.end-span.start));
+                recordHash(actualSections,{uint32_t(seenSections),canonical});++seenSections;
+            }
+        };
         ghx::TemporalReader temporal(file,{options.max_notes,p.opts.reader.cacheBytes,p.opts.reader.indexBytes,false,p.opts.reader.workers},
-            [&](const ghx::NoteRecord& n){recordHash(actual,n);});
+            [&](const ghx::NoteRecord& n){recordHash(actual,n);},{},{},sections);
         require(temporal.fully_verified()&&temporal.notes()==report.written,"candidate index or count mismatch");
         require(skeleton(temporal.manifest_json())==p.currentChart(),"candidate metadata mismatch");
         require(actual.finish()==intended,"candidate record digest mismatch");
+        require(seenSections==sectionCount&&actualSections.finish()==intendedSections,"candidate section metadata digest mismatch");
     };
     verify(candidate);
-    report.revision=options.models?5:options.compact_blocks?4:options.page_rows?3:2;
+    report.revision=sectionPaged?(options.models?7:6):options.models?5:options.compact_blocks?4:options.page_rows?3:2;
     if(trainModels){
         auto trained=tmp.dir/"trained.ghx";
         {
@@ -655,7 +687,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
         }
         verify(trained);
         if(forceModels||fs::file_size(trained)<fs::file_size(candidate)){
-            candidate=std::move(trained);report.revision=5;
+            candidate=std::move(trained);report.revision=sectionPaged?7:5;
         }
     }
     require(fileHash(p.path)==p.sourceHash,"source changed during save");
@@ -664,6 +696,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
 }
 GhxEditReport GhxEditor::exportJson(const fs::path& dest){
     auto& p=*impl_;
+    require(p.reader.revision()<6,"section-paged JSON export not yet supported; save as GHX");
     require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
     require(fileHash(p.path)==p.sourceHash,"source changed before JSON export");
     const auto& chart=p.currentChart();

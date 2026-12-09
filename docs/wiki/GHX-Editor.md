@@ -307,3 +307,15 @@ verified separately by ordered SHA-256 digests before publication.
 forces revision 7 for conformance. Section pages are reparsed one at a time
 for training, retaining their exact compact tokens. The editor still
 refuses rev6/7 sources; this change adds native import/write support only.
+
+The editor opens revision 6/7 without constructing a flat section array.
+Section validity for insertions is checked lazily by the authenticated
+reader, and source section pages are available through the editor API.
+GHX save preserves the source page width and separately verifies ordered
+section metadata tokens and the edited physical note stream. Default
+save emits revision 6; trained selection compares 6/7 and forced training
+emits 7. Root song fields and events remain editable. Section page content
+is preserved (apart from insignificant whitespace on trained output).
+Direct JSON export of section-paged charts is explicitly refused until a
+streaming section-aware exporter is implemented; no partial JSON output
+is published. Legacy edited sources cannot request section paging yet.

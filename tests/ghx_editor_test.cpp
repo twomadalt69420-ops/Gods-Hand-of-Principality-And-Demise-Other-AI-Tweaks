@@ -54,7 +54,9 @@ int main(int argc,char** argv){
             check(rd.visit_all()==384,"section-paged note count");
             ghx::TemporalReader temporal(file);check(temporal.fully_verified()&&temporal.query("-1","1")==384,"section-paged temporal query");
             rejects([&]{rd.section_page_json(3);});rejects([&]{rd.section_has_notes(3);});
-            rejects([&]{GhxEditor unsupported(file);});
+            GhxEditor editor(file);check(editor.sourceSections()==3&&editor.sourceSectionPageRows()==1,"editor section pages");
+            editor.reset("-1","1");check(editor.next(1).records.size()==1,"editor section paged query");
+            check(editor.sourceSectionPage(1)==rd.section_page_json(1),"editor section page");
         }
         {ghx::Reader corrupt(dir/"rev7-corrupt-unused.ghx");
          check(corrupt.visit_block(0)==128,"unused section should not block local access");
@@ -339,6 +341,24 @@ int main(int argc,char** argv){
              ghx::TemporalReader temporal(file);check(temporal.query("0","501")==3,"section import temporal query");
          }
          ghx::Reader a(base),b(trained);check(a.revision()==6&&b.revision()==7,"native section revisions");
+         for(const auto& input:{base,trained}){
+             GhxEditor editor(input);
+             editor.replace({0,0},"[0.00000000000000000001,0,0]");
+             editor.erase({0,1});
+             rejects([&]{editor.append(1,"[1,0,0]");});
+             editor.append(2,"[200,1,25]");
+             editor.setSongField("song","\"edited paged\"");
+             auto out=dir/(input.filename().string()+".edited.ghx");fs::remove(out);
+             auto report=editor.save(out,{},true,true,true);
+             check(report.revision==7&&report.written==3&&report.replaced==1&&report.removed==1&&report.added==1,"section paged edit report");
+             ghx::Reader saved(out);
+             check(saved.sections()==4&&saved.section_page_rows()==2&&saved.section_page_json(0)==a.section_page_json(0)&&saved.section_page_json(1)==a.section_page_json(1),"section paged edit preserved metadata");
+             std::vector<std::pair<uint32_t,std::string>> records;
+             saved.visit_all([&](const ghx::NoteRecord& n){records.emplace_back(n.section,n.json);});
+             check(records==std::vector<std::pair<uint32_t,std::string>>{{0,"[0.00000000000000000001,0,0]"},{2,"[200,1,25]"},{3,"[500,4,0]"}},"section paged exact edited records");
+             GhxEditor reopened(out);check(reopened.songField("song")==std::optional<std::string>("\"edited paged\""),"section paged edited root");
+             rejects([&]{reopened.exportJson(dir/"section-export-pending.json");});
+         }
          rejects([&]{ghx::pack_json(json,trained,o);});}
         // Train directly from an edited GHX, with a precise replacement,
         // deletion and insertion. No intermediate JSON is involved.
