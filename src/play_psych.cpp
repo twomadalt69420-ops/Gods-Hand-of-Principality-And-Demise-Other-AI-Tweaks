@@ -943,7 +943,7 @@ void PlayState::crossFadeHit(uint16_t noteType, uint8_t flags, bool opponent) {
     bool section = false;
     if(chart_.sectionTimeline){
         const int64_t sec=chart_.sectionAt(std::max(0.0,songMs_));
-        section=sec>=0&&chart_.sectionTimeline->crossFade(size_t(sec));
+        section=sec>=0&&chart_.sectionTimeline->crossFade(uint64_t(sec));
     }else if (!crossFadeSections_.empty()) {
         const int64_t sec = chart_.sectionAt(std::max(0.0, songMs_));
         section = sec >= 0 && size_t(sec) < crossFadeSections_.size() && crossFadeSections_[size_t(sec)];
@@ -971,7 +971,7 @@ void PlayState::crossFadeHit(uint16_t noteType, uint8_t flags, bool opponent) {
         uint32_t tint = tintOf(*c);
         if (c->name == "parents-christmas") {
             const int64_t sec = chart_.sectionAt(std::max(0.0, songMs_));
-            tint = sec >= 0 && size_t(sec) < chart_.sectionCount() && chart_.sectionInfo(size_t(sec)).alt ? 0x882952 : 0x6a3381;
+            tint = sec >= 0 && uint64_t(sec) < chart_.sectionCount() && chart_.sectionInfo(uint64_t(sec)).alt ? 0x882952 : 0x6a3381;
         }
         const int limit = group == scene::kGhostCrossBf ? s.crossFadeLimitBf : s.crossFadeLimitOpp;
         sc.crossFade(*c, group, limit, s.crossFadeMode, isDad, tint);
@@ -1104,12 +1104,12 @@ void PlayState::moveCameraSection(int64_t sec) {
         psychFocus(chart_.focusAt(songMs_));
         return;
     }
-    const size_t i = size_t(std::min<uint64_t>(uint64_t(std::max<int64_t>(0, sec)), chart_.sectionCount() - 1));
+    const uint64_t i = std::min<uint64_t>(uint64_t(std::max<int64_t>(0, sec)), chart_.sectionCount() - 1);
     const SectionInfo s = chart_.sectionInfo(i);
     // The camera follows who sings: a gfSection, or a section whose notes on
     // its side are mostly "GF Sing" notes (Aguacate: GF sings on the player's
     // side while the section stays mustHit).
-    const bool gfSings = i < gfSection_.size() && gfSection_[i];
+    const bool gfSings = i < gfSection_.size() && gfSection_[static_cast<size_t>(i)];
     focusWho((s.gf || gfSings) && scene_->gf ? 2 : s.mustHit ? 0 : 1);
 }
 

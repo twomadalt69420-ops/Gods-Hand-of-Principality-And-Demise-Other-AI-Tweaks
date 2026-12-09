@@ -20,8 +20,8 @@ public:
     const std::vector<GhxPageNote>& next();
     bool done() const;
     void restart(); // retain verified metadata; reread and fingerprint pages
-    size_t nextPageIndex() const;
-    const std::vector<GhxPageNote>& restorePage(size_t pageIndex);
+    uint64_t nextPageIndex() const;
+    const std::vector<GhxPageNote>& restorePage(uint64_t pageIndex);
     // Return page-local offset of first head >= target; original physical IDs retained.
     size_t seek(double target);
     // Locate an exact global physical ordinal, independent of timestamp.
@@ -32,7 +32,7 @@ public:
     std::vector<GhxPageNote> crossingAt(double target,size_t maxRecords=65536);
     size_t cachedNotes() const;
     bool diskBackedIndex() const;
-    size_t indexPages() const;
+    uint64_t indexPages() const;
     GhxPageStats stats() const;
 private:
     struct Impl;

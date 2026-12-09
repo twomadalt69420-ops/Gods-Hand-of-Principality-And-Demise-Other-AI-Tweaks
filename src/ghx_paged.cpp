@@ -27,13 +27,13 @@ class DiskSectionTimeline final : public ChartSectionTimeline {
     TempoPoint last_{};
     bool sealed_=false;
     mutable std::mutex mutex_;
-    mutable size_t cached_=SIZE_MAX;
+    mutable uint64_t cached_=UINT64_MAX;
     mutable Row row_{};
     // Cache the exact half-open range for which an upper-bound lookup
     // returns the same prefix count. Separate caches for time and beats.
     template<class T> struct Lookup {
         double lower=0,upper=0;
-        size_t count=0;
+        uint64_t count=0;
         T value{};
         bool valid=false;
     };
@@ -63,13 +63,13 @@ public:
         sections_.append({s.timeMs,s.beats,s.bpm,s.mustHit,s.gf,s.alt,crossFade});
     }
     void seal(){if(!sealed_){sections_.seal();tempo_.seal();sealed_=true;}}
-    size_t size()const noexcept override{return sections_.size();}
-    SectionInfo section(size_t i)const override{
+    uint64_t size()const noexcept override{return sections_.size();}
+    SectionInfo section(uint64_t i)const override{
         std::lock_guard<std::mutex> lock(mutex_);
         if(cached_!=i){row_=sections_.at(i);cached_=i;}
         return {row_.time,row_.must,row_.gf,row_.alt,row_.beats,row_.bpm,{}};
     }
-    bool crossFade(size_t i)const override{
+    bool crossFade(uint64_t i)const override{
         std::lock_guard<std::mutex> lock(mutex_);
         if(cached_!=i){row_=sections_.at(i);cached_=i;}
         return row_.crossFade;
@@ -128,7 +128,7 @@ struct GhxGameplaySource::Impl {
     // Thread-confined scratch DOM: parse() clears logical contents but
     // retains bounded allocations between individually validated notes.
     json::Document noteDoc;
-    size_t current=0;
+    uint64_t current=0;
     uint64_t ordinal=0;
     bool sorted=true,v1=false,finished=false;
     Count normal[2];
@@ -319,8 +319,8 @@ Count GhxGameplaySource::normalOpponentNotes() const{return impl_->normal[0];}
 const std::vector<GhxPageNote>& GhxGameplaySource::next(){return impl_->load();}
 bool GhxGameplaySource::done() const{return impl_->finished;}
 void GhxGameplaySource::restart(){impl_->reset();impl_->source->clearCache();}
-size_t GhxGameplaySource::nextPageIndex() const{return impl_->current;}
-const std::vector<GhxPageNote>& GhxGameplaySource::restorePage(size_t index) {
+uint64_t GhxGameplaySource::nextPageIndex() const{return impl_->current;}
+const std::vector<GhxPageNote>& GhxGameplaySource::restorePage(uint64_t index) {
     require(index<impl_->fingerprints.size(),"invalid GHX gameplay page");
     const auto p=impl_->fingerprints.at(index);
     impl_->source->resume(p.cursor);impl_->current=index;impl_->ordinal=p.first;
@@ -356,7 +356,7 @@ std::vector<GhxPageNote> GhxGameplaySource::crossingAt(double target,size_t maxR
     };
     std::vector<GhxPageNote> result;
     try {
-        for(size_t i=first;i<impl_->fingerprints.size();++i) {
+        for(uint64_t i=first;i<impl_->fingerprints.size();++i) {
             const auto& page=restorePage(i);
             bool past=false;
             for(const auto& item:page) {
@@ -373,7 +373,7 @@ std::vector<GhxPageNote> GhxGameplaySource::crossingAt(double target,size_t maxR
 }
 size_t GhxGameplaySource::cachedNotes() const{return impl_->cache.size();}
 bool GhxGameplaySource::diskBackedIndex() const{return impl_->fingerprints.diskBacked();}
-size_t GhxGameplaySource::indexPages() const{return impl_->fingerprints.size();}
+uint64_t GhxGameplaySource::indexPages() const{return impl_->fingerprints.size();}
 GhxPageStats GhxGameplaySource::stats() const{return impl_->source->stats();}
 }
 #endif

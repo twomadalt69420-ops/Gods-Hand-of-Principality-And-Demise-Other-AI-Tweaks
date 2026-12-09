@@ -1298,7 +1298,7 @@ void PlayState::onSection(int64_t s) {
     SectionInfo value;
     const SectionInfo* info=nullptr;
     if(s>=0&&uint64_t(s)<chart_.sectionCount()){
-        if(chart_.sectionTimeline){value=chart_.sectionInfo(size_t(s));info=&value;}
+        if(chart_.sectionTimeline){value=chart_.sectionInfo(uint64_t(s));info=&value;}
         else info=&chart_.sections[size_t(s)];
     }
     // Psych sectionHit: the camera goes to the section's singer unless a

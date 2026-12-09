@@ -14,13 +14,13 @@ static void check(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
 // without allocating or writing billions of physical sections.
 class LargeOrdinalTimeline final : public ChartSectionTimeline {
 public:
-    static constexpr int64_t high = int64_t(INT32_MAX) + 17;
-    size_t size() const noexcept override { return size_t(high + 1); }
-    SectionInfo section(size_t index) const override {
+    static constexpr int64_t high = int64_t(UINT32_MAX) + 17;
+    uint64_t size() const noexcept override { return uint64_t(high + 1); }
+    SectionInfo section(uint64_t index) const override {
         if(index>=size())throw std::out_of_range("synthetic section");
-        SectionInfo result;result.mustHit=index==size_t(high);return result;
+        SectionInfo result;result.mustHit=index==uint64_t(high);return result;
     }
-    bool crossFade(size_t index) const override { return index==size_t(high); }
+    bool crossFade(uint64_t index) const override { return index==uint64_t(high); }
     int64_t at(double ms) const override { return ms<0?-1:ms<1?0:high; }
     TempoPoint tempoAt(double) const override { return {0,120,0}; }
     TempoPoint tempoAtBeat(double) const override { return {0,120,0}; }
@@ -29,9 +29,9 @@ static void testLargeSectionOrdinal(){
     Chart c;c.sectionTimeline=std::make_shared<LargeOrdinalTimeline>();
     check(c.sectionAt(-1)==-1 && c.sectionAt(0)==0 &&
           c.sectionAt(1)==LargeOrdinalTimeline::high,"64-bit section ordinal");
-    check(c.sectionInfo(size_t(c.sectionAt(1))).mustHit &&
+    check(c.sectionInfo(uint64_t(c.sectionAt(1))).mustHit &&
           c.focusAt(1)==1 && c.focusAt(0)==0 &&
-          c.sectionTimeline->crossFade(size_t(c.sectionAt(1))),"64-bit section dispatch");
+          c.sectionTimeline->crossFade(uint64_t(c.sectionAt(1))),"64-bit section dispatch");
     c.mirror();check(c.focusAt(1)==0 && c.sectionAt(1)==LargeOrdinalTimeline::high,
           "64-bit section mirror");
 }
@@ -254,7 +254,16 @@ int main(int argc,char** argv) {
          index.append(10);index.append(20);check(!index.diskBacked(),"premature spill");
          index.append(30);index.seal();check(index.diskBacked()&&index.size()==3,"spill index size");
          check(index.at(0)==10&&index.at(1)==20&&index.at(2)==30,"spill prefix lost");
-         check(index.partition([](auto x){return x<20;})==1,"spill lower bound");}
+         check(index.partition([](auto x){return x<20;})==1,"spill lower bound");
+         const uint64_t high=uint64_t(UINT32_MAX)+7;
+         if(index.maxEntries()>high)
+             check(index.byteOffset(high)==high*sizeof(uint64_t),"wide disk byte offset");
+         bool refused=false;try{index.byteOffset(index.maxEntries());}catch(const std::runtime_error&){refused=true;}
+         check(refused,"overflowing disk byte offset");
+         refused=false;try{index.at(high);}catch(const std::runtime_error&){refused=true;}
+         check(refused,"wide index wrapped into resident prefix");
+         static_assert(std::is_same_v<decltype(index.size()),uint64_t>);
+         static_assert(std::is_same_v<decltype(index.partition([](auto){return true;})),uint64_t>);}
         // Cross-block page boundaries must match admission's physical cursors.
         for(auto name:{"plain.ghx","indexed.ghx","rev3.ghx","rev3-unindexed.ghx"}){
             for(size_t rows:{1u,2u,5u,6u}){

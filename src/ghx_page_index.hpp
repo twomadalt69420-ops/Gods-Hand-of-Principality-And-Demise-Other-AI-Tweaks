@@ -19,7 +19,8 @@ template<class T> class GhxPageIndex {
     static_assert(std::is_trivially_copyable_v<T>);
     std::vector<T> memory_;
     std::unique_ptr<std::FILE,decltype(&std::fclose)> file_{nullptr,std::fclose};
-    size_t size_=0,limit_;
+    uint64_t size_=0;
+    size_t limit_;
     bool sealed_=false;
     static void require(bool b,const char* m){if(!b)throw std::runtime_error(m);}
     void write(const T& value){
@@ -33,11 +34,23 @@ template<class T> class GhxPageIndex {
     }
 public:
     explicit GhxPageIndex(size_t bytes):limit_(bytes/sizeof(T)){}
-    size_t size()const noexcept{return size_;}
+    uint64_t size()const noexcept{return size_;}
+    // The logical ordinal is independent of the host address space.
+    static constexpr uint64_t maxEntries() noexcept {
+#ifdef _WIN32
+        return uint64_t(INT64_MAX)/sizeof(T);
+#else
+        return uint64_t(std::numeric_limits<off_t>::max())/sizeof(T);
+#endif
+    }
+    static uint64_t byteOffset(uint64_t index){
+        require(index<maxEntries(),"GHX gameplay index offset overflow");
+        return index*sizeof(T);
+    }
     bool diskBacked()const noexcept{return bool(file_);}
     void append(const T& value){
         require(!sealed_,"GHX gameplay index sealed");
-        require(size_<SIZE_MAX && uint64_t(size_)<uint64_t(INT64_MAX)/sizeof(T),"GHX gameplay index offset overflow");
+        require(size_<maxEntries(),"GHX gameplay index offset overflow");
         if(!file_){
             if(size_>=limit_)spill();
             else if(memory_.size()==memory_.capacity()){
@@ -54,10 +67,10 @@ public:
         if(file_)require(std::fflush(file_.get())==0,"GHX gameplay index flush failed");
         sealed_=true;
     }
-    T at(size_t index)const{
+    T at(uint64_t index)const{
         require(sealed_&&index<size_,"invalid GHX gameplay index access");
-        if(!file_)return memory_[index];
-        auto offset=uint64_t(index)*sizeof(T);
+        if(!file_)return memory_[static_cast<size_t>(index)];
+        const auto offset=byteOffset(index);
 #ifdef _WIN32
         require(_fseeki64(file_.get(),static_cast<__int64>(offset),SEEK_SET)==0,"GHX gameplay index seek failed");
 #else
@@ -70,8 +83,8 @@ public:
     }
     // Binary search over monotone fields; the predicate is true for the
     // initial prefix. This does not materialize disk-backed entries.
-    template<class Predicate> size_t partition(Predicate before)const{
-        size_t lo=0,hi=size_;
+    template<class Predicate> uint64_t partition(Predicate before)const{
+        uint64_t lo=0,hi=size_;
         while(lo<hi){auto mid=lo+(hi-lo)/2;if(before(at(mid)))lo=mid+1;else hi=mid;}
         return lo;
     }

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <stdexcept>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -70,9 +71,9 @@ struct SectionInfo {
 class ChartSectionTimeline {
 public:
     virtual ~ChartSectionTimeline()=default;
-    virtual size_t size() const noexcept=0;
-    virtual SectionInfo section(size_t index) const=0;
-    virtual bool crossFade(size_t index) const=0;
+    virtual uint64_t size() const noexcept=0;
+    virtual SectionInfo section(uint64_t index) const=0;
+    virtual bool crossFade(uint64_t index) const=0;
     virtual int64_t at(double ms) const=0;
     virtual TempoPoint tempoAt(double ms) const=0;
     virtual TempoPoint tempoAtBeat(double beat) const=0;
@@ -126,9 +127,13 @@ struct Chart {
     std::vector<SectionInfo> sections;  // empty for V-Slice charts and built-in songs
     std::shared_ptr<const ChartSectionTimeline> sectionTimeline;
     bool timelineFocusMirrored=false;
-    size_t sectionCount()const noexcept{return sectionTimeline?sectionTimeline->size():sections.size();}
+    uint64_t sectionCount()const noexcept{return sectionTimeline?sectionTimeline->size():sections.size();}
     bool hasSections()const noexcept{return sectionCount()!=0;}
-    SectionInfo sectionInfo(size_t i)const{return sectionTimeline?sectionTimeline->section(i):sections.at(i);}
+    SectionInfo sectionInfo(uint64_t i)const{
+        if(sectionTimeline)return sectionTimeline->section(i);
+        if(i>=sections.size())throw std::out_of_range("section index");
+        return sections.at(static_cast<size_t>(i));
+    }
     double lengthMs = 0;       // end of the last note
     Count playerNotes, opponentNotes;  // stacked notes included, exact at any size
     Count rawNoteCount;  // notes in the file, before stacked notes were merged

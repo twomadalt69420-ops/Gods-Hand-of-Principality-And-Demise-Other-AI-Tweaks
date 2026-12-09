@@ -17,7 +17,8 @@ GhxPagingConfig checked(GhxPagingConfig p) {
 struct GhxPagedSession::Checkpoint {
     Session session;
     bool hasPage=false;
-    size_t pageIndex=0,row=0,peak=0;
+    uint64_t pageIndex=0;
+    size_t row=0,peak=0;
     uint64_t loaded=0,skipped=0,lookAheadLimits=0;
     double horizon=0,requiredHorizon=0,lastCall=0,lastCompact=0,lastJudged=0;
     bool called=false,compacted=false,judged=false,finished=false;

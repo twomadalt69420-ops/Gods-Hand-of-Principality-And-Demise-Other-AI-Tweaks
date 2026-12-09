@@ -73,7 +73,7 @@ double Chart::msAtBeat(double beat) const {
 }
 
 int Chart::focusAt(double ms) const {
-    if(sectionTimeline){if(!hasSections())return 0;auto i=sectionTimeline->at(ms);return int(sectionTimeline->section(size_t(std::max<int64_t>(0,i))).mustHit)^int(timelineFocusMirrored);}
+    if(sectionTimeline){if(!hasSections())return 0;auto i=sectionTimeline->at(ms);return int(sectionTimeline->section(uint64_t(std::max<int64_t>(0,i))).mustHit)^int(timelineFocusMirrored);}
     if (focus.empty()) return 0;
     size_t lo = 0, hi = focus.size();
     if (focus[0].timeMs > ms) return focus[0].side;

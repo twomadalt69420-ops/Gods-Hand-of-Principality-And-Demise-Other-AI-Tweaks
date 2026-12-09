@@ -74,8 +74,8 @@ int main(int argc,char** argv) {
                 auto u64=[&](uint64_t x){uint8_t b[8];for(unsigned j=0;j<8;++j)b[j]=uint8_t(x>>(8*j));hash.update(b,8);};
                 auto real=[&](double x){u64(std::bit_cast<uint64_t>(x));};
                 const auto& meta=source.metadata();const auto n=meta.sectionCount();
-                const auto stride=std::max<size_t>(1,n/1024);
-                auto sample=[&](size_t i){
+                const auto stride=std::max<uint64_t>(1,n/1024);
+                auto sample=[&](uint64_t i){
                     const auto s=meta.sectionInfo(i);
                     u64(i);real(s.timeMs);real(s.beats);real(s.bpm);u64(s.mustHit);u64(s.gf);u64(s.alt);
                     for(double ms:{s.timeMs-0.125,s.timeMs,s.timeMs+0.125}){
@@ -84,7 +84,7 @@ int main(int argc,char** argv) {
                     }
                     ++samples;
                 };
-                for(size_t i=0;i<n;i+=stride)sample(i);
+                for(uint64_t i=0;i<n;i+=stride)sample(i);
                 if(n&&(n-1)%stride)sample(n-1);
                 timingDigest=hash.finishHex();
             }
