@@ -1,0 +1,50 @@
+name: GHX optimizer equivalence and resource benchmark
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/ghx_optimizer_benchmark.py'
+      - '.github/workflows/ghx-optimizer-benchmark.yml'
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Explicit notes per pattern
+        type: choice
+        options: ['100000', '1000000', '10000000']
+        default: '1000000'
+      repeats:
+        description: Repeated measurements per mode
+        type: choice
+        options: ['1', '3']
+        default: '3'
+      profile:
+        type: choice
+        options: [fast, balanced, max, absolute]
+        default: fast
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      NOTES: ${{ inputs.notes || '100000' }}
+      REPEATS: ${{ inputs.repeats || '1' }}
+      PROFILE: ${{ inputs.profile || 'fast' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx-edit --parallel 2
+      - name: Measure all optimizer modes on identical explicit records
+        run: python3 tests/ghx_optimizer_benchmark.py --bin build/ghx/ghx-edit --out build/optimizer-benchmark --notes "$NOTES" --profile "$PROFILE" --repeats "$REPEATS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-optimizer-benchmark
+          path: |
+            build/optimizer-benchmark/**/report.json
+            build/optimizer-benchmark/summary.json
+            build/optimizer-benchmark/**/stdout.txt
+            build/optimizer-benchmark/**/stderr.txt
+            build/optimizer-benchmark/**/rss.txt
