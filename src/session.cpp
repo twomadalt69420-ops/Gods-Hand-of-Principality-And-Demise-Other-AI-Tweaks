@@ -261,6 +261,7 @@ void Session::finishHold(int side, int lane, size_t idx) {
     if (side != 1) return;
     GameEvent e{};
     e.type = GameEvent::HoldDone;
+    e.id = n.id;
     e.lane = uint16_t(lane);
     e.time = n.t;
     e.length = n.len;
