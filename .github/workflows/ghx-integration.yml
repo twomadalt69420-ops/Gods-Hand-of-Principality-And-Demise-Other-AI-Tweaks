@@ -99,7 +99,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx-graphical-play godshand ghx-edit --parallel 2
+      - run: cmake --build build/ghx --target ghx-graphical-play godshand ghx-edit gh_tests --parallel 2
+      - run: ctest --test-dir build/ghx --output-on-failure
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
       - run: |
           xvfb-run -a build/ghx/ghx-graphical-play build/ghx/fixtures/indexed.ghx --smoke > build/ghx/graphical.log

@@ -391,6 +391,36 @@ void testHitsounds() {
                 loudest({{0.1, 10}}, 0.4f));
 }
 
+// Compare offline PCM exactly: batching must preserve enqueue order,
+ // including out-of-order timestamps, same-sample hits and both sides.
+void testHitBatch(){
+    std::vector<Mixer::HitRequest> requests;
+    for(size_t i=0;i<100000;++i){
+        double at=0.1+double((i*37)%12000)/44100.0;
+        requests.push_back({at,int(i%2),float(1+(i%3))*0.03f,1});
+    }
+    requests.push_back({0.2,0,0,1});
+    requests.push_back({0.2,1,1,0});
+    auto run=[&](int mode,bool batch){
+        Mixer m;m.setOffline(true);m.setHitMode(mode);
+        auto silent=std::make_shared<Pcm>();silent->channels=2;silent->data.assign(44100*2,0);
+        m.setTracks(silent,nullptr,nullptr);
+        m.setHitSound({0.125f,-0.0625f,0.03125f});
+        m.play(0);
+        if(batch)m.hitAtBatch(requests.data(),requests.size());
+        else for(const auto& r:requests)m.hitAt(r.songSec,r.side,r.volume,r.count);
+        std::vector<float> out(44100*2);
+        for(size_t at=0;at<44100;at+=512)
+            m.mixOffline(out.data()+at*2,unsigned(std::min<size_t>(512,44100-at)));
+        return out;
+    };
+    for(int mode:{Mixer::kHitLimiter,Mixer::kHitUnlimited,Mixer::kHitCut}){
+        auto single=run(mode,false),batch=run(mode,true);
+        ACHECK(single==batch);
+        ACHECK(std::any_of(single.begin(),single.end(),[](float v){return v!=0;}));
+    }
+}
+
 // The chart editor's preview window is kept between sessions (issue #36).
 void testEditorPreviewSettings(const std::string& dir) {
     const std::string path = dir + "/settings.cfg";
@@ -461,6 +491,7 @@ void runAudioTests() {
     testNotAudio(d);
     testRenderMode(d);
     testHitsounds();
+    testHitBatch();
     testEditorPreviewSettings(d);
     testSystemFigures();
     stopAudioDecoders();

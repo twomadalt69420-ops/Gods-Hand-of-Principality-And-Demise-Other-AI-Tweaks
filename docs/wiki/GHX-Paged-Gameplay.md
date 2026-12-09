@@ -264,3 +264,12 @@ hashing struct padding. The dense event benchmark independently creates
 score, counts and peak queued events, and measures native process RSS.
 The report is uploaded by Linux integration CI. No event is combined or
 omitted. This benchmark measures simulated judgment, not real-time FPS.
+
+Native paged gameplay submits hitsound requests in batches of at most 128
+under the mixer lock, reducing lock acquisition overhead. Every event still
+submits its own request in original order with count=1; existing mixer
+same-sample acoustic summing and voice/backlog limits are unchanged. The
+Psych route deliberately retains individual calls. Offline regression
+compares sample-identical PCM in all three audio modes for 100,000 requests,
+including out-of-order timestamps, duplicate samples and both sides.
+Real-time device scheduling can differ and is not certified by this test.

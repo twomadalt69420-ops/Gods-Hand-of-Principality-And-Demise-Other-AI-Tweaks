@@ -1146,6 +1146,14 @@ void PlayState::handleNoteEvents() {
     // frame capacity instead of allocating and freeing it every frame.
     auto& evs=noteEventScratch_;
     evs.clear();evs.swap(session_.events);
+    // Only the native paged path, without Psych callbacks: scripts can
+    // change audio state between individual events, so keep their old path.
+    const bool batchHits=pagedMode()&&!psych_;
+    std::array<Mixer::HitRequest,Mixer::kHitBatch> hitRequests;
+    size_t hitCount=0;
+    auto flushHits=[&]{
+        if(hitCount){mixer().hitAtBatch(hitRequests.data(),hitCount);hitCount=0;}
+    };
     for (const GameEvent& ev : evs) {
         const int dir = singDir(chart_.keysOf(ev.type == GameEvent::OpponentHit ? 0 : 1), ev.lane);
         if (ev.type == GameEvent::PlayerHit || ev.type == GameEvent::OpponentHit) zoomingOn_ = true;
@@ -1166,9 +1174,13 @@ void PlayState::handleNoteEvents() {
                 }
                 // Every note its own hitsound, on its sample of the song
                 // (the moment of the press; the note's own time for bots).
-                if (a.settings.hitsoundVol > 0 && !req_.preview)
-                    mixer().hitAt((ev.time - chart_.songOffsetMs + ev.errMs * rate_) / 1000.0, 0, a.settings.hitsoundVol,
-                                  double(ev.stack));
+                if (a.settings.hitsoundVol > 0 && !req_.preview){
+                    const double time=(ev.time-chart_.songOffsetMs+ev.errMs*rate_)/1000.0;
+                    if(batchHits){
+                        hitRequests[hitCount++]={time,0,a.settings.hitsoundVol,double(ev.stack)};
+                        if(hitCount==hitRequests.size())flushHits();
+                    }else mixer().hitAt(time,0,a.settings.hitsoundVol,double(ev.stack));
+                }
                 if (psych_) psychNoteHit(ev, false);
                 scoreDirty_ = true;
                 scoreDirtyMiss_ = false;
@@ -1210,6 +1222,7 @@ void PlayState::handleNoteEvents() {
             default: break;
         }
     }
+    flushHits();
     if (psych_ && !evs.empty()) updateStatGlobals();
     evs.clear();
     // Do not retain enormous one-off bursts in both buffers.

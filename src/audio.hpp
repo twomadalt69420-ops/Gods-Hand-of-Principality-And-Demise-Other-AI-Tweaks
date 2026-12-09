@@ -85,6 +85,10 @@ public:
     enum HitMode { kHitLimiter = 0, kHitUnlimited = 1, kHitCut = 2 };
     void setHitMode(int mode) { hitMode_.store(mode); }
     void hitAt(double songSec, int side, float volume, double count = 1);
+    struct HitRequest {double songSec;int side;float volume;double count=1;};
+    // Submit individual requests in caller order, locking in small batches.
+    static constexpr size_t kHitBatch=128;
+    void hitAtBatch(const HitRequest* requests,size_t size);
     void clearHits();
     void setHitSound(std::vector<float> mono);  // instead of the game's (or the mod's) hitsound
 
@@ -128,6 +132,7 @@ private:
         float vol = 1;
         double count = 1;  // notes starting on this frame
     };
+    void enqueueHitLocked(double songSec,int side,float volume,double count);
     std::mutex hitMtx_;  // guards hits_ and hitPcm_
     std::deque<Grain> hits_[2];
     std::shared_ptr<const std::vector<float>> hitPcm_, hitPcmAudio_;
