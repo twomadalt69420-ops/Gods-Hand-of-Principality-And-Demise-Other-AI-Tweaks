@@ -144,7 +144,9 @@ public:
                 auto m=gfx::toCanvas(GetMousePosition());int i=int((m.y-174)/34);
                 if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&size_t(i)<page_.records.size())selected_=size_t(i);
             }
-            if(in.pressed(KEY_F2))save();
+            if(in.isDown(KEY_LEFT_CONTROL)&&in.pressed(KEY_Z))status_=editor_->undo()?"Edit undone":"Nothing to undo";
+            else if(in.isDown(KEY_LEFT_CONTROL)&&in.pressed(KEY_Y))status_=editor_->redo()?"Edit redone":"Nothing to redo";
+            else if(in.pressed(KEY_F2))save();
             else if(in.pressed(KEY_F3)&&!page_.done)next();
             else if(in.pressed(KEY_F4)){auto n=editor_->effective(selected());field(Mode::replace,n?*n:page_.records[selected_].json);}
             else if(in.pressed(KEY_F5)){editor_->erase(selected());status_="Deletion queued";}
@@ -166,7 +168,7 @@ public:
         text(clipped(display(source_),112),32,66,18,LIGHTGRAY);
         if(!error_.empty())text(clipped(error_,120),32,124,20,ORANGE);
         if(editor_){
-            text("Original records: "+std::to_string(editor_->count())+"   Pending edits: "+std::to_string(editor_->edits()),32,99);
+            text("Original records: "+std::to_string(editor_->count())+"   Pending edits: "+std::to_string(editor_->edits())+"   Undo/redo: "+std::to_string(editor_->undoSteps())+"/"+std::to_string(editor_->redoSteps()),32,99);
             text("Original window ["+std::to_string(begin_)+", "+std::to_string(begin_+1000)+") ms   Page "+std::to_string(pageNumber_)+(page_.done?" / last":""),32,132);
             for(size_t i=0;i<page_.records.size();++i){
                 const auto& r=page_.records[i];float y=174+34*float(i);
@@ -179,6 +181,7 @@ public:
             }
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
+        text("Ctrl+Z Undo    Ctrl+Y Redo",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){

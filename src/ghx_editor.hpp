@@ -15,6 +15,8 @@ struct GhxEditOptions {
     GhxPageOptions reader{};
     size_t maxEdits=100000;
     size_t editBytes=64u<<20;
+    size_t historySteps=512;
+    size_t historyBytes=16u<<20;
 };
 struct GhxEditReport {uint64_t original=0,removed=0,added=0,replaced=0,written=0;};
 // Thread-confined transactional editor. Source must stay immutable.
@@ -40,6 +42,11 @@ public:
     void revert(GhxEditAddress);
     // Append an explicit record to a section, including empty sections.
     void append(uint32_t section,std::string json);
+    // History is bounded independently of the active edit journal. Clear is a barrier.
+    bool undo();
+    bool redo();
+    size_t undoSteps() const;
+    size_t redoSteps() const;
     void clear();
     // Fresh destination only. Stream, verify, then publish by no-overwrite link.
     GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={});

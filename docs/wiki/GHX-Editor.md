@@ -53,10 +53,18 @@ the source is never overwritten. The view deliberately lists original records
 and original addresses even after edits. Reopen the saved chart to view the
 new temporal index. F8 discards the journal; Esc warns before discarding it.
 This initial tabular UI is not a full piano-roll editor, and does not play audio,
-edit events, support drag-and-drop or expose compression profile settings.
+edit events or support drag-and-drop.
 The ordinary editor remains unchanged for other formats. Interactive UI
 validation remains outstanding.
 
 Visible original rows show a replacement/deletion overlay without an extra block decode. Newly appended or moved-in records do not yet have a separate edited temporal index. The editor's command-line export testing path accepts a fresh `.ghx` output and saves a verified copy; `--editor-export` to JSON is not supported in this mode.
 
 Choose the compression profile via F10 in the GUI (balanced/absolute), or use `ghx-edit chart.ghx apply edits.txt new-chart.ghx --profile absolute --workers 4 --block-size 1048576`. Absolute searches the native candidate family and may take substantially longer; no global compression optimality is implied.
+
+Undo/redo: Ctrl+Z and Ctrl+Y reverse individual replacement, deletion, revert
+and append operations. Duplicate original addresses remain independent, and
+identical appends remain separate records. The history is capped at 512 steps
+and an approximate additional 16 MiB by default; oldest history is evicted
+without changing active edits. A successful divergent edit discards redo.
+Clearing the journal (F8 twice) also clears history. Saving a copy does not
+clear history. The byte charge is not a process-wide memory bound.
