@@ -1,0 +1,48 @@
+#pragma once
+#include "ghx_pages.hpp"
+#include "ghx/writer.hpp"
+#include <filesystem>
+#include <memory>
+#include <optional>
+namespace gh {
+struct GhxEditAddress {
+    size_t block=0;uint64_t row=0;
+    bool operator<(const GhxEditAddress& o) const {
+        return block<o.block||(block==o.block&&row<o.row);
+    }
+};
+struct GhxEditOptions {
+    GhxPageOptions reader{};
+    size_t maxEdits=100000;
+    size_t editBytes=64u<<20;
+};
+struct GhxEditReport {uint64_t original=0,removed=0,added=0,replaced=0,written=0;};
+// Thread-confined transactional editor. Source must stay immutable.
+// Addresses refer to ORIGINAL records, including after edits.
+class GhxEditor {
+public:
+    explicit GhxEditor(const std::filesystem::path&,GhxEditOptions={});
+    ~GhxEditor();
+    GhxEditor(const GhxEditor&)=delete;
+    GhxEditor& operator=(const GhxEditor&)=delete;
+    uint64_t count() const;
+    size_t edits() const;
+    size_t editBytes() const;
+    void reset(std::string begin,std::string end,bool overlaps=true);
+    GhxPage next(size_t rows=512);
+    // Inspect exact original record, independently of the current query.
+    GhxPageRecord original(GhxEditAddress);
+    std::optional<std::string> effective(GhxEditAddress);
+    void replace(GhxEditAddress,std::string json);
+    void erase(GhxEditAddress);
+    void revert(GhxEditAddress);
+    // Append an explicit record to a section, including empty sections.
+    void append(uint32_t section,std::string json);
+    void clear();
+    // Fresh destination only. Stream, verify, then publish by no-overwrite link.
+    GhxEditReport save(const std::filesystem::path&,ghx::WriterOptions={});
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}

@@ -1,0 +1,41 @@
+#pragma once
+#include "ghx/encoder.hpp"
+#include "ghx/reader.hpp"
+#include <memory>
+#include <ostream>
+#include <vector>
+namespace ghx {
+struct WriterOptions {
+    CompressionProfile profile=CompressionProfile::balanced;
+    std::size_t block_size=1u<<20;
+    unsigned workers=1;
+    bool indexed=false;
+    std::uint64_t max_notes=default_note_budget;
+};
+// Writes to a fresh binary stream. Caller owns publication/rollback and must
+// discard output on failure. finish() takes a Psych JSON skeleton (empty
+// sectionNotes arrays); append() takes one explicit JSON array per note.
+class Writer {
+public:
+    explicit Writer(std::ostream&, WriterOptions={});
+    ~Writer();
+    Writer(const Writer&)=delete;
+    Writer& operator=(const Writer&)=delete;
+    void append(std::uint32_t section, std::string_view note);
+    std::uint64_t finish(std::string_view skeleton);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+// Convert a Psych JSON source incrementally to a new GHX path. Destination
+// must not exist. Validates the completed temporary file before publication.
+std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={});
+struct OptimizationResult {
+    std::uint64_t notes;
+    std::size_t block_size;
+    std::uintmax_t bytes;
+};
+// Compare full validated archives at a finite set of block targets.
+OptimizationResult optimize_json(const std::filesystem::path&, const std::filesystem::path&,
+                                 WriterOptions, std::vector<std::size_t> block_sizes);
+}
