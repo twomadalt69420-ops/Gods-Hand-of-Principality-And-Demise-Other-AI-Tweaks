@@ -1,0 +1,52 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace gh {
+struct GhxPageOptions {
+    // Explicit admission limit, not a resident note limit. Construction
+    // performs a full verification pass without retaining all records.
+    uint64_t maxNotes=1000000000ULL;
+    size_t cacheBytes=32u<<20;
+    size_t indexBytes=64u<<20;
+    unsigned workers=2;
+};
+struct GhxPageRecord {
+    size_t block=0;
+    uint64_t row=0;
+    uint32_t section=0;
+    std::string json;
+};
+struct GhxPage {
+    std::vector<GhxPageRecord> records;
+    size_t rawBytes=0;
+    bool done=false;
+};
+struct GhxPageStats {
+    uint64_t hits=0,misses=0,decodedBlocks=0,evictions=0;
+    size_t cachedBytes=0,cachedBlocks=0;
+};
+// Thread-confined immutable-file reader. Call reset() for a new seek.
+// Pages preserve archive order and exact JSON. A failed next() never advances
+// the cursor; returned pages are owned by the caller.
+class GhxPageSource {
+public:
+    explicit GhxPageSource(const std::string& path,GhxPageOptions options={});
+    ~GhxPageSource();
+    GhxPageSource(const GhxPageSource&)=delete;
+    GhxPageSource& operator=(const GhxPageSource&)=delete;
+    uint64_t notes() const;
+    size_t blocks() const;
+    void reset(std::string begin,std::string end,bool overlaps=false);
+    GhxPage next(size_t maxRecords=65536,size_t maxRawBytes=8u<<20);
+    void prefetch(size_t maxBlocks=4);
+    GhxPageStats stats() const;
+    void clearCache();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}

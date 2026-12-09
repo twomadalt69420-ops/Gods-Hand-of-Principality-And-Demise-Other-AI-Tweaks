@@ -150,6 +150,7 @@ add_library(gh_core STATIC
   src/json_merge.cpp
   src/thr_chart.cpp
   src/ghx_chart.cpp
+  src/ghx_pages.cpp
   src/synth.cpp
   src/composer.cpp
   src/psych.cpp
@@ -216,9 +217,9 @@ if(GH_ENABLE_GHX)
   find_package(LibLZMA REQUIRED)
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
   find_path(GH_RAPIDJSON_INCLUDE_DIR rapidjson/reader.h REQUIRED)
-  add_library(ghx_reader STATIC third_party/ghx/src/codec.cpp third_party/ghx/src/reader.cpp)
+  add_library(ghx_reader STATIC third_party/ghx/src/codec.cpp third_party/ghx/src/reader.cpp third_party/ghx/src/temporal.cpp)
   target_include_directories(ghx_reader PUBLIC third_party/ghx/include PRIVATE ${GH_RAPIDJSON_INCLUDE_DIR})
-  target_link_libraries(ghx_reader PRIVATE ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA OpenSSL::Crypto gh_zstd)
+  target_link_libraries(ghx_reader PRIVATE Threads::Threads ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA OpenSSL::Crypto gh_zstd)
   target_link_libraries(gh_core PUBLIC ghx_reader)
   target_compile_definitions(gh_core PUBLIC GH_ENABLE_GHX=1)
 endif()
@@ -238,6 +239,8 @@ if(GH_BUILD_TESTS)
   if(GH_ENABLE_GHX)
     add_executable(ghx_integration_test tests/ghx_integration_test.cpp)
     target_link_libraries(ghx_integration_test PRIVATE gh_core)
+    add_executable(ghx_page_test tests/ghx_page_test.cpp)
+    target_link_libraries(ghx_page_test PRIVATE gh_core)
   endif()
 endif()
 

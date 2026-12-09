@@ -1,0 +1,73 @@
+#include "ghx_pages.hpp"
+#include <stdexcept>
+#include <utility>
+#ifdef GH_ENABLE_GHX
+#include "ghx/temporal.hpp"
+#include <filesystem>
+#endif
+
+namespace gh {
+#ifdef GH_ENABLE_GHX
+struct GhxPageSource::Impl {
+    ghx::TemporalReader reader;
+    ghx::PagePosition position;
+    std::string begin,end;
+    ghx::QueryMode mode=ghx::QueryMode::starts;
+    bool ready=false;
+    Impl(const std::string& path,GhxPageOptions o):
+        reader(std::filesystem::path(std::u8string(path.begin(),path.end())),
+               ghx::StreamingOptions{o.maxNotes,o.cacheBytes,o.indexBytes,false,o.workers}) {
+        if(!reader.fully_verified())throw std::runtime_error("GHX page index not verified");
+    }
+};
+GhxPageSource::GhxPageSource(const std::string& path,GhxPageOptions options):
+    impl_(std::make_unique<Impl>(path,options)){}
+GhxPageSource::~GhxPageSource()=default;
+uint64_t GhxPageSource::notes() const{return impl_->reader.notes();}
+size_t GhxPageSource::blocks() const{return impl_->reader.blocks();}
+void GhxPageSource::reset(std::string begin,std::string end,bool overlaps) {
+    // Validate syntax and interval ordering even on an empty chart, without
+    // decoding blocks. A bad reset leaves the prior cursor unchanged.
+    impl_->reader.prefetch(begin,end,0);
+    impl_->begin=std::move(begin);impl_->end=std::move(end);
+    impl_->mode=overlaps?ghx::QueryMode::overlaps:ghx::QueryMode::starts;
+    impl_->position={};impl_->ready=true;
+}
+GhxPage GhxPageSource::next(size_t maxRecords,size_t maxRawBytes) {
+    if(!impl_->ready)throw std::runtime_error("GHX page source needs reset");
+    if(!maxRecords || maxRecords>65536 || !maxRawBytes || maxRawBytes>(8u<<20))
+        throw std::runtime_error("GHX page budget outside supported range");
+    GhxPage result;
+    auto next=impl_->reader.page(impl_->begin,impl_->end,impl_->position,maxRecords,maxRawBytes,
+        [&](ghx::RecordAddress id,const ghx::NoteRecord& note) {
+            result.records.push_back({id.block,id.row,note.section,std::string(note.json)});
+            result.rawBytes+=8+note.json.size();
+        },impl_->mode);
+    result.done=next.done;impl_->position=next;
+    return result;
+}
+void GhxPageSource::prefetch(size_t maxBlocks) {
+    if(!impl_->ready)throw std::runtime_error("GHX page source needs reset");
+    if(maxBlocks>4)throw std::runtime_error("GHX prefetch limit is four blocks");
+    impl_->reader.prefetch(impl_->begin,impl_->end,maxBlocks,impl_->mode);
+}
+GhxPageStats GhxPageSource::stats() const {
+    auto s=impl_->reader.stats();
+    return {s.hits,s.misses,s.decoded_blocks,s.evictions,s.cached_bytes,s.cached_blocks};
+}
+void GhxPageSource::clearCache(){impl_->reader.clear_cache();}
+#else
+struct GhxPageSource::Impl {};
+GhxPageSource::GhxPageSource(const std::string&,GhxPageOptions){
+    throw std::runtime_error("GHX support disabled");
+}
+GhxPageSource::~GhxPageSource()=default;
+uint64_t GhxPageSource::notes() const{return 0;}
+size_t GhxPageSource::blocks() const{return 0;}
+void GhxPageSource::reset(std::string,std::string,bool){throw std::runtime_error("GHX support disabled");}
+GhxPage GhxPageSource::next(size_t,size_t){throw std::runtime_error("GHX support disabled");}
+void GhxPageSource::prefetch(size_t){throw std::runtime_error("GHX support disabled");}
+GhxPageStats GhxPageSource::stats() const{return {};}
+void GhxPageSource::clearCache(){}
+#endif
+}

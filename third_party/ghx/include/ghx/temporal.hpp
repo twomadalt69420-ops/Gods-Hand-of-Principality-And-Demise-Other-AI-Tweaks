@@ -1,0 +1,63 @@
+#pragma once
+#include "ghx/reader.hpp"
+#include <memory>
+
+namespace ghx {
+// Exact min start, max start, max endpoint for a raw record block.
+std::array<std::string,3> temporal_bounds(std::string_view raw);
+struct StreamingOptions {
+    std::uint64_t max_notes = default_note_budget;
+    std::size_t cache_bytes = 32u << 20;
+    std::size_t index_bytes = 64u << 20;
+    bool trust_embedded_index = false; // opt-in, not full validation
+    unsigned workers = 2; // bounded to 1..4
+};
+enum class QueryMode { starts, overlaps };
+// Physical identity within an immutable GHX archive. No timestamp-based
+// deduplication: equal notes have distinct block/row addresses.
+struct RecordAddress { std::size_t block=0; std::uint64_t row=0; };
+struct PagePosition {
+    RecordAddress next{};
+    bool done=false;
+};
+using PageVisitor=std::function<void(RecordAddress,const NoteRecord&)>;
+struct StreamingStats {
+    std::uint64_t hits=0, misses=0, decoded_blocks=0, evictions=0;
+    std::size_t cached_bytes=0, cached_blocks=0;
+};
+class TemporalReader {
+public:
+    // Builds and validates an in-memory index by scanning every original
+    // record once. The archive must remain immutable for this object's life.
+    explicit TemporalReader(const std::filesystem::path&, StreamingOptions = {});
+    ~TemporalReader();
+    TemporalReader(const TemporalReader&) = delete;
+    TemporalReader& operator=(const TemporalReader&) = delete;
+    bool fully_verified() const noexcept;
+    std::uint64_t notes() const noexcept; // declared count when not fully verified
+    std::size_t blocks() const noexcept;
+    // Exact decimal timestamp comparison, [begin,end), archive order.
+    // Includes duplicates and unsorted notes; overlaps includes active positive sustains.
+    std::uint64_t query(std::string_view begin, std::string_view end,
+                        const NoteVisitor& visitor = {},
+                        std::uint64_t budget = default_note_budget,
+                        QueryMode mode = QueryMode::starts);
+    // Continue a single [begin,end) query in physical archive order. Position
+    // starts at {0,0,false}; reuse only with the same interval/mode. Stop before
+    // the first unreturned match, even if it shares a timestamp. Byte budget
+    // charges canonical raw framing (8 bytes) plus exact JSON per record.
+    // An individually oversized record is an error, not an empty infinite page.
+    PagePosition page(std::string_view begin,std::string_view end,PagePosition position,
+                      std::uint64_t max_records,std::size_t max_bytes,
+                      const PageVisitor& visitor,QueryMode mode=QueryMode::starts);
+    // Explicit, synchronous look-ahead: up to max_blocks candidates,
+    // decoded concurrently in bounded batches. No persistent background task.
+    void prefetch(std::string_view begin, std::string_view end,
+                  std::size_t max_blocks = 4, QueryMode mode = QueryMode::starts);
+    StreamingStats stats() const noexcept;
+    void clear_cache() noexcept;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}
