@@ -1,0 +1,23 @@
+name: Experimental GHX integration
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'third_party/ghx/**'
+      - 'tests/ghx*'
+      - 'CMakeLists.txt'
+      - '.github/workflows/ghx-integration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  headless-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx_integration_test gh_tests --parallel 2
+      - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
+      - run: build/ghx/ghx_integration_test build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
+      - run: ctest --test-dir build/ghx --output-on-failure

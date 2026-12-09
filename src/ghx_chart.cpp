@@ -82,7 +82,14 @@ bool loadGhxChart(const std::string& path,const std::string& difficulty,Chart& o
             }
             skeleton+=']';
         }
-        skeleton+="}}";
+        skeleton+="}";
+        const auto* chart=doc.get(doc.root(),"chart");
+        for(size_t i=0;i<doc.size(*chart);++i) {
+            auto k=doc.keyAt(*chart,i);if(k=="song")continue;
+            skeleton+=",";json::Document::dumpString(k,skeleton);skeleton+=":";
+            doc.dump(doc.valAt(*chart,i),skeleton);
+        }
+        skeleton+="}";
         size_t next=0;
         auto advance=[&](size_t end) {
             while(next<end) {
