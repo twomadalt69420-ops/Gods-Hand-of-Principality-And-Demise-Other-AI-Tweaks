@@ -10,6 +10,31 @@
 #include <stdexcept>
 using namespace gh;
 static void check(bool b,const char* msg){if(!b)throw std::runtime_error(msg);}
+// Virtual timeline regression: exercise ordinals beyond signed 32-bit
+// without allocating or writing billions of physical sections.
+class LargeOrdinalTimeline final : public ChartSectionTimeline {
+public:
+    static constexpr int64_t high = int64_t(INT32_MAX) + 17;
+    size_t size() const noexcept override { return size_t(high + 1); }
+    SectionInfo section(size_t index) const override {
+        if(index>=size())throw std::out_of_range("synthetic section");
+        SectionInfo result;result.mustHit=index==size_t(high);return result;
+    }
+    bool crossFade(size_t index) const override { return index==size_t(high); }
+    int64_t at(double ms) const override { return ms<0?-1:ms<1?0:high; }
+    TempoPoint tempoAt(double) const override { return {0,120,0}; }
+    TempoPoint tempoAtBeat(double) const override { return {0,120,0}; }
+};
+static void testLargeSectionOrdinal(){
+    Chart c;c.sectionTimeline=std::make_shared<LargeOrdinalTimeline>();
+    check(c.sectionAt(-1)==-1 && c.sectionAt(0)==0 &&
+          c.sectionAt(1)==LargeOrdinalTimeline::high,"64-bit section ordinal");
+    check(c.sectionInfo(size_t(c.sectionAt(1))).mustHit &&
+          c.focusAt(1)==1 && c.focusAt(0)==0 &&
+          c.sectionTimeline->crossFade(size_t(c.sectionAt(1))),"64-bit section dispatch");
+    c.mirror();check(c.focusAt(1)==0 && c.sectionAt(1)==LargeOrdinalTimeline::high,
+          "64-bit section mirror");
+}
 static void same(const Session& a,const Session& b) {
     check(a.score==b.score && a.combo==b.combo && a.maxCombo==b.maxCombo &&
           a.counts==b.counts && a.misses==b.misses && a.opponentHits==b.opponentHits &&
@@ -54,6 +79,7 @@ int main(int argc,char** argv) {
     std::cout<<std::unitbuf;std::cerr<<std::unitbuf;
     try {
         check(argc==2,"expected fixture directory");
+        testLargeSectionOrdinal();
         auto dir=std::filesystem::path(argv[1]);auto path=[&](const char* n){return(dir/n).string();};
         run(path("plain.ghx"),false);run(path("indexed.ghx"),false);run(path("empty.ghx"),false);
         run(path("rev3.ghx"),false);run(path("rev3-unindexed.ghx"),false);

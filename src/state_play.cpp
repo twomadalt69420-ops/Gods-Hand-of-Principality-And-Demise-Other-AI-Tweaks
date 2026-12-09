@@ -362,7 +362,7 @@ void PlayState::update(double dt) {
         lastStep_ = step;
     }
     if (chart_.hasSections()) {  // the chart's own sections (any length)
-        const int sec = chart_.sectionAt(songMs_);
+        const int64_t sec = chart_.sectionAt(songMs_);
         if (sec > lastSection_) onSection(sec);
     }
     const bool holdOnce = a.settings.sustainAnim == 1;
@@ -1303,7 +1303,7 @@ void PlayState::onSection(int64_t s) {
     }
     // Psych sectionHit: the camera goes to the section's singer unless a
     // script or "Camera Follow Pos" holds it.
-    if (psych_ && info && !scene_->camForced) moveCameraSection(static_cast<int>(s));
+    if (psych_ && info && !scene_->camForced) moveCameraSection(s);
     if (!scripts_) return;
     syncScriptBpm();
     scripts_->setGlobal("curSection", double(s));

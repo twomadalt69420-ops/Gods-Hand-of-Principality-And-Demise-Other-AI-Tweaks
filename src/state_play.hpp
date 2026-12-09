@@ -224,7 +224,7 @@ private:
     void psychBeat(int64_t b);
     void psychFocus(int side);
     void focusWho(int who);            // camera on 0 bf, 1 dad, 2 gf (Psych moveCamera)
-    void moveCameraSection(int sec);   // Psych moveCameraSection
+    void moveCameraSection(int64_t sec);   // Psych moveCameraSection
     void psychHoldRefresh();
     // JS Engine's ghosts (issue #74). doubleGhostHit: a note of a chord makes
     // the singer take the chord's first pose and its ghost sing this one

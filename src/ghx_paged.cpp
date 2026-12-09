@@ -74,11 +74,11 @@ public:
         if(cached_!=i){row_=sections_.at(i);cached_=i;}
         return row_.crossFade;
     }
-    int at(double ms)const override{
+    int64_t at(double ms)const override{
         std::lock_guard<std::mutex> lock(mutex_);
         const auto& hit=locate(sections_,sectionLookup_,ms,[](const Row& x){return x.time;});
         if(hit.count){cached_=hit.count-1;row_=hit.value;}
-        return hit.count?int(hit.count-1):-1;
+        return hit.count?int64_t(hit.count-1):-1;
     }
     TempoPoint tempoAt(double ms)const override{
         std::lock_guard<std::mutex> lock(mutex_);
@@ -200,7 +200,7 @@ struct GhxGameplaySource::Impl {
             if(pagedSections){
                 require(doc.size(*sections)==0,"section-paged root is not empty");
                 const auto count=doc.get(doc.root(),"section_count");
-                require(count&&count->type==json::Type::Number&&count->num>=0&&count->num<=double(INT32_MAX)&&std::floor(count->num)==count->num,"section count exceeds engine indexing");
+                require(count&&count->type==json::Type::Number&&count->num>=0&&count->num<=double(UINT32_MAX)&&std::floor(count->num)==count->num,"section count exceeds engine indexing");
                 expectedSections=uint64_t(count->num);
                 constexpr size_t minimumCharge=sizeof(SectionInfo)+sizeof(TempoPoint)+sizeof(FocusPoint);
                 if(!opts.diskSectionTimeline)require(expectedSections<=opts.sectionMetadataBytes/minimumCharge,"GHX resident section metadata budget exceeded");

@@ -942,10 +942,10 @@ void PlayState::crossFadeHit(uint16_t noteType, uint8_t flags, bool opponent) {
     const bool typeBf = noteType && int(noteType) == crossFadeTypes_[0], typeGf = noteType && int(noteType) == crossFadeTypes_[1];
     bool section = false;
     if(chart_.sectionTimeline){
-        const int sec=chart_.sectionAt(std::max(0.0,songMs_));
+        const int64_t sec=chart_.sectionAt(std::max(0.0,songMs_));
         section=sec>=0&&chart_.sectionTimeline->crossFade(size_t(sec));
     }else if (!crossFadeSections_.empty()) {
-        const int sec = chart_.sectionAt(std::max(0.0, songMs_));
+        const int64_t sec = chart_.sectionAt(std::max(0.0, songMs_));
         section = sec >= 0 && size_t(sec) < crossFadeSections_.size() && crossFadeSections_[size_t(sec)];
     }
     if (!section && !typeBf && !typeGf) return;
@@ -970,7 +970,7 @@ void PlayState::crossFadeHit(uint16_t noteType, uint8_t flags, bool opponent) {
         if (!c || c->builtin) return;
         uint32_t tint = tintOf(*c);
         if (c->name == "parents-christmas") {
-            const int sec = chart_.sectionAt(std::max(0.0, songMs_));
+            const int64_t sec = chart_.sectionAt(std::max(0.0, songMs_));
             tint = sec >= 0 && size_t(sec) < chart_.sectionCount() && chart_.sectionInfo(size_t(sec)).alt ? 0x882952 : 0x6a3381;
         }
         const int limit = group == scene::kGhostCrossBf ? s.crossFadeLimitBf : s.crossFadeLimitOpp;
@@ -1099,12 +1099,12 @@ void PlayState::focusWho(int who) {
     }
 }
 
-void PlayState::moveCameraSection(int sec) {
+void PlayState::moveCameraSection(int64_t sec) {
     if (!chart_.hasSections()) {
         psychFocus(chart_.focusAt(songMs_));
         return;
     }
-    const size_t i = size_t(clampv(sec, 0, int(chart_.sectionCount()) - 1));
+    const size_t i = size_t(std::min<uint64_t>(uint64_t(std::max<int64_t>(0, sec)), chart_.sectionCount() - 1));
     const SectionInfo s = chart_.sectionInfo(i);
     // The camera follows who sings: a gfSection, or a section whose notes on
     // its side are mostly "GF Sing" notes (Aguacate: GF sings on the player's
@@ -1120,7 +1120,7 @@ void PlayState::findGfSections() {
     if (chart_.sections.empty()) return;
     std::vector<uint32_t> gf(chart_.sections.size(), 0), all(chart_.sections.size(), 0);
     for (const Note& n : chart_.notes) {
-        const int s = chart_.sectionAt(n.time);
+        const int64_t s = chart_.sectionAt(n.time);
         if (s < 0) continue;
         const SectionInfo& sec = chart_.sections[size_t(s)];
         if ((n.side == 1) != sec.mustHit) continue;  // the other side's notes do not move the camera
@@ -2921,7 +2921,7 @@ void PlayState::loopSong(double ms) {
                        chart_.events.begin());
     lastBeat_ = clockIndex(chart_.beatAt(ms)) - 1;
     lastStep_ = clockIndex(chart_.beatAt(ms) * 4.0) - 1;
-    if (chart_.hasSections()) lastSection_ = std::max(0, chart_.sectionAt(ms) - 1);
+    if (chart_.hasSections()) lastSection_ = std::max<int64_t>(0, chart_.sectionAt(ms) - 1);
     if (phase_ == Phase::Ending) phase_ = Phase::Playing;
     finished_ = endRequested_ = false;
 }

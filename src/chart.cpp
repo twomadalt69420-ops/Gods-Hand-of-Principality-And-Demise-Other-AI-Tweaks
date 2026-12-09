@@ -73,7 +73,7 @@ double Chart::msAtBeat(double beat) const {
 }
 
 int Chart::focusAt(double ms) const {
-    if(sectionTimeline){if(!hasSections())return 0;auto i=sectionTimeline->at(ms);return int(sectionTimeline->section(size_t(std::max(0,i))).mustHit)^int(timelineFocusMirrored);}
+    if(sectionTimeline){if(!hasSections())return 0;auto i=sectionTimeline->at(ms);return int(sectionTimeline->section(size_t(std::max<int64_t>(0,i))).mustHit)^int(timelineFocusMirrored);}
     if (focus.empty()) return 0;
     size_t lo = 0, hi = focus.size();
     if (focus[0].timeMs > ms) return focus[0].side;
@@ -84,7 +84,7 @@ int Chart::focusAt(double ms) const {
     return focus[lo].side;
 }
 
-int Chart::sectionAt(double ms) const {
+int64_t Chart::sectionAt(double ms) const {
     if(sectionTimeline)return sectionTimeline->at(ms);
     if (sections.empty() || ms < sections[0].timeMs) return -1;
     size_t lo = 0, hi = sections.size();
@@ -92,7 +92,7 @@ int Chart::sectionAt(double ms) const {
         const size_t mid = (lo + hi) / 2;
         if (sections[mid].timeMs <= ms) lo = mid; else hi = mid;
     }
-    return int(lo);
+    return int64_t(lo);
 }
 
 namespace {

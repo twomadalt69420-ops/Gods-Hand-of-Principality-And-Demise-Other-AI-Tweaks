@@ -441,3 +441,7 @@ remain covered by tests. A revision 7 graphical fixture exercises the
 existing restricted GHX Lua window, internal/external events, CrossFade
 flags and section callbacks with short sections. Full Psych compatibility
 is not implied; the existing supported-script restrictions still apply.
+
+### Wide section lookup ordinals
+
+Section lookup, camera dispatch, CrossFade and the Psych section callback now use signed 64-bit ordinals, retaining -1 as the before-first sentinel. The section-paged admission count no longer has the signed 32-bit ceiling; the current archive's unsigned 32-bit note section field and writer limits still apply. The test suite uses a synthetic timeline above INT32_MAX to check dispatch without allocating billions of sections. This is not a physical billion-section benchmark, and 32-bit host index/offset limits remain separate.

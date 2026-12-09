@@ -73,7 +73,7 @@ public:
     virtual size_t size() const noexcept=0;
     virtual SectionInfo section(size_t index) const=0;
     virtual bool crossFade(size_t index) const=0;
-    virtual int at(double ms) const=0;
+    virtual int64_t at(double ms) const=0;
     virtual TempoPoint tempoAt(double ms) const=0;
     virtual TempoPoint tempoAtBeat(double beat) const=0;
 };
@@ -158,7 +158,7 @@ struct Chart {
     double beatsSinceTempoChange(double ms) const;
     double stepMs(double ms) const { return 15000.0 / bpmAt(ms); }
     int focusAt(double ms) const;  // side the camera should follow
-    int sectionAt(double ms) const;  // index into sections (-1: before the first, or none)
+    int64_t sectionAt(double ms) const;  // index into sections (-1: before the first, or none)
 
     // Sorts notes, removes stacked duplicates, fills tempo beats and stats.
     void finalize(double baseBpm);
