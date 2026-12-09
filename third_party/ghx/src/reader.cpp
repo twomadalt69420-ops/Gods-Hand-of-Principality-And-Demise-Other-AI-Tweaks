@@ -118,7 +118,43 @@ U unsigned_number(const Node& n) {
     check(r.ec==std::errc{} && r.ptr==n.text.data()+n.text.size(),"integer exceeds native uint64 range");
     return x;
 }
-void note_shape(V data) {
+// Fast SAX path for ordinary arrays of three numeric fields and one
+// optional scalar type. All other shapes go through the full existing DOM
+// validator, retaining nested-object duplicate-key and depth checks.
+struct SimpleNoteHandler : rapidjson::BaseReaderHandler<rapidjson::UTF8<>,SimpleNoteHandler> {
+    bool started=false,ended=false;
+    unsigned fields=0;
+    bool StartArray(){if(started)return false;started=true;return true;}
+    bool EndArray(rapidjson::SizeType n){
+        if(!started||ended||n!=fields||fields<3||fields>4)return false;
+        ended=true;return true;
+    }
+    bool StartObject(){return false;}
+    bool EndObject(rapidjson::SizeType){return false;}
+    bool Key(const char*,rapidjson::SizeType,bool){return false;}
+    bool RawNumber(const char* s,rapidjson::SizeType n,bool){
+        if(!started||ended||fields>=4)return false;
+        if(fields==1&&V(s,n).find_first_of(".eE")!=V::npos)return false;
+        ++fields;return true;
+    }
+    bool scalar(){if(!started||ended||fields!=3)return false;++fields;return true;}
+    bool String(const char*,rapidjson::SizeType,bool){return scalar();}
+    bool Bool(bool){return scalar();}
+    bool Null(){return scalar();}
+    bool Int(int){return false;}bool Uint(unsigned){return false;}
+    bool Int64(std::int64_t){return false;}bool Uint64(std::uint64_t){return false;}
+    bool Double(double){return false;}
+};
+bool simple_note(V data,rapidjson::Reader& reader){
+    check(data.find('\0')==V::npos,"embedded NUL in JSON");
+    rapidjson::MemoryStream stream(data.data(),data.size());
+    SimpleNoteHandler h;
+    constexpr unsigned flags=rapidjson::kParseNumbersAsStringsFlag |
+        rapidjson::kParseValidateEncodingFlag | rapidjson::kParseIterativeFlag;
+    return bool(reader.Parse<flags>(stream,h))&&stream.Tell()==data.size()&&h.ended;
+}
+void note_shape(V data,rapidjson::Reader& scratch) {
+    if(simple_note(data,scratch))return;
     auto n=parse(data);
     check(n.type==Node::Array && n.array.size()>=3 &&
           n.array[0].type==Node::Number && n.array[1].type==Node::Number &&
@@ -126,7 +162,7 @@ void note_shape(V data) {
           n.array[2].type==Node::Number,"invalid note fields");
 }
 }
-void validate_note_json(V data) { note_shape(data); }
+void validate_note_json(V data) { rapidjson::Reader scratch;note_shape(data,scratch); }
 void validate_json_value(V data) { (void)parse(data); }
 namespace {
 void event_shape(const Node& n) {
@@ -407,6 +443,9 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
     auto bytes=codec==27?decode_trained(packed,static_cast<std::size_t>(raw),models_):decode_block(codec,packed,static_cast<std::size_t>(raw));
     hash(bytes,checksum);
     V data(bytes); std::size_t pos=0; U found=0,previous=0;
+    rapidjson::Reader noteReader;
+    std::unique_ptr<TemporalBoundsAccumulator> bounds;
+    if(revision_>=3&&indexed())bounds=std::make_unique<TemporalBoundsAccumulator>();
     while(pos<data.size()) {
         check(data.size()-pos>=8,"truncated note record");
         U section=le(data,pos,4), n=le(data,pos+4,4); pos+=8;
@@ -415,13 +454,17 @@ U Reader::read_block(std::size_t index,const NoteVisitor& visitor,U budget,Verif
               "invalid note record");
         check(++found<=count && found<=budget,"actual note count exceeds declaration");
         auto note=data.substr(pos,static_cast<std::size_t>(n)); pos+=static_cast<std::size_t>(n);
-        note_shape(note);
+        note_shape(note,noteReader);
+        if(bounds)bounds->add(note);
         if(result&&found==1)result->first_=static_cast<std::uint32_t>(section);
         if(visitor) visitor(NoteRecord{static_cast<std::uint32_t>(section),note});
         previous=section;
     }
     check(found==count,"actual block count differs from declaration");
-    if(revision_>=3 && indexed())compare_temporal_bounds(block_bounds(index),temporal_bounds(bytes));
+    if(bounds){
+        auto actual=bounds->finish();compare_temporal_bounds(block_bounds(index),actual);
+        if(result){result->bounds_=std::move(actual);result->bounds_verified_=true;}
+    }
     if(result){
         // Standalone payloads can be reused in our legacy writer by
         // reframing only the header. Trained payloads depend on the bank

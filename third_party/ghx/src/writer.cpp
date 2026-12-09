@@ -288,7 +288,7 @@ void Writer::append_verified_block(const VerifiedBlock& block) {
                 S size;le(size,trained.size());result.bytes.replace(16,4,size);result.bytes+=trained;
             }
         }
-        if(p.options.indexed)result.bounds=temporal_bounds(block.raw_);
+        if(p.options.indexed)result.bounds=block.bounds_verified_?block.bounds_:temporal_bounds(block.raw_);
         p.publish(std::move(result));
         p.total+=block.count_;p.previous=block.last_;
     }catch(...){p.failed=true;throw;}

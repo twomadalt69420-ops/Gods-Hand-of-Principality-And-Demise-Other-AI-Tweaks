@@ -151,25 +151,37 @@ Block read_block(Reader& reader,std::size_t id,U budget) {
     return out;
 }
 }
-std::array<std::string,3> temporal_bounds(V raw) {
-    Time lo,hi,end; bool empty=true;std::size_t p=0;
-    while(p<raw.size()) {
-        auto n=get32(raw,p+4);p+=8;
-        check(n>0 && n<=max_note && n<=raw.size()-p,"invalid record for temporal bounds");
-        auto t=interval(raw.substr(p,static_cast<std::size_t>(n)));p+=static_cast<std::size_t>(n);
-        if(empty || t.start<lo) lo=t.start;
-        if(empty || hi<t.start) hi=t.start;
-        if(empty || end<t.end) end=t.end;
-        empty=false;
-    }
-    check(!empty,"empty block");
+struct TemporalBoundsAccumulator::Impl {
+    Time lo,hi,end;
+    bool empty=true;
+};
+TemporalBoundsAccumulator::TemporalBoundsAccumulator():impl_(std::make_unique<Impl>()){}
+TemporalBoundsAccumulator::~TemporalBoundsAccumulator()=default;
+void TemporalBoundsAccumulator::add(V note){
+    auto t=interval(note);auto& p=*impl_;
+    if(p.empty||t.start<p.lo)p.lo=t.start;
+    if(p.empty||p.hi<t.start)p.hi=t.start;
+    if(p.empty||p.end<t.end)p.end=std::move(t.end);
+    p.empty=false;
+}
+std::array<std::string,3> TemporalBoundsAccumulator::finish() const {
+    const auto& p=*impl_;check(!p.empty,"empty block");
     auto spelling=[](const Time& t) {
         if(!t.sign) return std::string("0");
         auto exponent=t.point-static_cast<std::int64_t>(t.digits.size());
         check(exponent>=-1000000000 && exponent<=1000000000,"index exponent exceeds limit");
         return (t.sign<0?std::string("-"):std::string())+t.digits+"e"+std::to_string(exponent);
     };
-    return {spelling(lo),spelling(hi),spelling(end)};
+    return {spelling(p.lo),spelling(p.hi),spelling(p.end)};
+}
+std::array<std::string,3> temporal_bounds(V raw) {
+    TemporalBoundsAccumulator bounds;std::size_t p=0;
+    while(p<raw.size()) {
+        auto n=get32(raw,p+4);p+=8;
+        check(n>0 && n<=max_note && n<=raw.size()-p,"invalid record for temporal bounds");
+        bounds.add(raw.substr(p,static_cast<std::size_t>(n)));p+=static_cast<std::size_t>(n);
+    }
+    return bounds.finish();
 }
 void validate_temporal_bounds(const std::array<std::string,3>& b) {
     auto lo=Time::parse(b[0]),hi=Time::parse(b[1]),end=Time::parse(b[2]);

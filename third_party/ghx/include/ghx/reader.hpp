@@ -40,6 +40,8 @@ private:
     friend class Reader;
     friend class Writer;
     std::string encoded_,raw_;
+    std::array<std::string,3> bounds_{};
+    bool bounds_verified_=false;
     std::uint64_t count_=0;
     std::uint32_t first_=0,last_=0;
 };

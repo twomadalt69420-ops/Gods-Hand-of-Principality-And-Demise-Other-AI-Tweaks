@@ -348,3 +348,14 @@ and alternates three admissions of each binary. It reports median times,
 peak RSS and exact ordinal/count checks; no required speedup threshold is
 assumed, and the archive digest is checked for mutation. The result is a
 synthetic admission benchmark, not graphical FPS or universal performance.
+
+The block reader uses a reusable RapidJSON SAX parser for ordinary note
+arrays of three numbers and optional scalar metadata; complex records
+fall back to the original DOM validator, including nested duplicate-key
+and depth checks. Both paths use the same strict encoding/numeric flags.
+Exact temporal bounds are accumulated during the validated record loop
+for indexed revisions 3–5, eliminating the extra raw framing traversal.
+Verified reusable block snapshots retain those exact bounds for the writer.
+Unindexed/legacy blocks still compute bounds when required. Regression
+covers exact high-precision endpoints and malformed simple/complex notes.
+No format changes, note deduplication or weaker checksum verification.

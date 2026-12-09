@@ -5,6 +5,20 @@
 namespace ghx {
 // Exact min start, max start, max endpoint for a raw record block.
 std::array<std::string,3> temporal_bounds(std::string_view raw);
+// Incremental exact bounds over structurally validated note arrays.
+// Only the three extrema are retained, independent of the record count.
+class TemporalBoundsAccumulator {
+public:
+    TemporalBoundsAccumulator();
+    ~TemporalBoundsAccumulator();
+    TemporalBoundsAccumulator(const TemporalBoundsAccumulator&)=delete;
+    TemporalBoundsAccumulator& operator=(const TemporalBoundsAccumulator&)=delete;
+    void add(std::string_view note);
+    std::array<std::string,3> finish() const;
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 void validate_temporal_bounds(const std::array<std::string,3>& bounds);
 void compare_temporal_bounds(const std::array<std::string,3>& expected,const std::array<std::string,3>& actual);
 struct StreamingOptions {

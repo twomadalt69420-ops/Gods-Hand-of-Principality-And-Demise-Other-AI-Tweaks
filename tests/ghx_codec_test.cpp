@@ -1,4 +1,6 @@
 #include "ghx/encoder.hpp"
+#include "ghx/temporal.hpp"
+#include <vector>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -8,6 +10,27 @@ void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 void le(std::string& s,uint32_t n){for(unsigned i=0;i<4;++i)s.push_back(char((n>>(8*i))&255));}
 int main(){
     try{
+        // Test the SAX fast path and DOM fallback against exact decimal
+        // bounds with signs, exponents, whitespace and nested metadata.
+        const std::vector<std::string> valid{
+            "[0,0,0]"," [ -1.25e1 , 2 , 1.25e1 ] ",
+            "[1.000000000000000000000001,3,2e-24,\"Normal\"]",
+            "[1,0,0,true]","[1,0,0,null]","[1,0,0,12]",
+            "[1,0,0,{\"x\":[1,2],\"y\":true},\"extra\"]",
+            "[-5,0,-1]","[0,0,0]"
+        };
+        TemporalBoundsAccumulator bounds;std::string framed;
+        for(const auto& n:valid){
+            validate_note_json(n);bounds.add(n);
+            le(framed,0);le(framed,uint32_t(n.size()));framed+=n;
+        }
+        check(bounds.finish()==temporal_bounds(framed),"incremental bounds differ");
+        compare_temporal_bounds(bounds.finish(),{"-12.5","1.000000000000000000000001","1.000000000000000000000003"});
+        for(const auto& n:std::vector<std::string>{"[0,0]","[0,0.0,0]","[0,0e0,0]","[true,0,0]","[0,0,null]","[01,0,0]","[0,0,0,]","[0,0,0] trailing","[0,0,0,{\"x\":1,\"x\":2}]","[0,0,0,\"\\uD800\"]",std::string("[0,0,0]\0x",10)}){
+            bool rejected=false;try{validate_note_json(n);}catch(const std::runtime_error&){rejected=true;}
+            check(rejected,"invalid note accepted by fast path");
+        }
+        {TemporalBoundsAccumulator empty;bool rejected=false;try{empty.finish();}catch(const std::runtime_error&){rejected=true;}check(rejected,"empty bounds accepted");}
         std::string raw;
         for(unsigned i=0;i<500;++i){
             auto note="["+std::to_string(i*125)+","+std::to_string(i%8)+",0,\"Normal\",{\"tag\":\"a,b\"}]";
