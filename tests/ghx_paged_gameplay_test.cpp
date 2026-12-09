@@ -201,6 +201,27 @@ int main(int argc,char** argv) {
          s.update(100);check(s.events.empty()&&s.allResolved()&&s.misses==Count(1),"manual duplicates resolved");
          s.compactPaged(101);check(s.pagedResidentNotes()==0,"manual duplicates compacted");
          std::cout<<"dense repeated input: "<<n<<" individual presses passed\n";}
+        // Sparse compaction must retain old overlapping holds and adjust
+        // future/active indices, without reordering notes or events.
+        {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;cfg.practice=true;
+         Session a;a.initPaged(meta,cfg,Count(7),Count());
+         Note n;n.side=1;n.time=0;n.length=1000;a.appendPaged(n,0);
+         n.time=10;n.length=0;a.appendPaged(n,1);
+         n.time=20;n.length=500;a.appendPaged(n,2);
+         n.time=30;n.length=0;a.appendPaged(n,3);
+         n.time=40;n.length=1500;a.appendPaged(n,4);
+         n.time=1000;n.length=0;a.appendPaged(n,5);
+         n.time=2000;n.length=0;a.appendPaged(n,6);
+         a.finishPagedInput();a.update(40);a.events.clear();
+         Session reference=a;
+         a.compactPaged(100);
+         check(a.pagedResidentNotes()==5&&a.maxSustain(1,0)==1500&&a.lane(1,0)[0].id==0&&a.lane(1,0)[1].id==2&&a.lane(1,0)[2].id==4,"sparse compaction order");
+         for(double time:{520.,1000.,1540.,2000.,2100.}){
+             a.update(time);reference.update(time);same(a,reference);
+             for(size_t i=0;i<a.events.size();++i)check(a.events[i].id==reference.events[i].id,"sparse remap event ID");
+             a.events.clear();reference.events.clear();a.compactPaged(time+0.5);
+         }
+         check(a.allResolved()&&a.pagedResidentNotes()==0&&a.maxSustain(1,0)==0,"sparse compaction final state");}
         // Synthetic physical identifiers above 32 bits: no huge fixture needed.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;
          Session s;s.initPaged(meta,cfg,Count(2),Count());

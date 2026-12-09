@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -36,27 +37,49 @@ void Session::compactPaged(double cutoff) {
     }
     for(int s=0;s<2;++s)for(int l=0;l<keys_;++l) {
         auto& v=lanes_[s][l];if(v.empty())continue;
+        // Only heads strictly before the cutoff can be removed. Future
+        // notes cannot be discarded (all paged lengths are nonnegative).
+        const auto stop=size_t(std::lower_bound(v.begin(),v.end(),cutoff,
+            [](const LaneNote& n,double t){return n.t<t;})-v.begin());
         auto discard=[&](const LaneNote& n){return n.t+n.len<cutoff && n.state!=kPending && n.state!=kHolding;};
-        if(std::none_of(v.begin(),v.end(),discard))continue;
-        const size_t old=v.size();std::vector<size_t> remap(old,SIZE_MAX);size_t write=0;
-        for(size_t read=0;read<old;++read)if(!discard(v[read])) {
-            remap[read]=write;if(write!=read)v[write]=v[read];++write;
+        size_t first=0;while(first<stop&&!discard(v[first]))++first;
+        if(first==stop)continue;
+        const size_t old=v.size();
+        // Sparse remapping: only live hold references need their index
+        // adjusted. Sort references, not notes or the background event list.
+        auto& refs=holds[size_t(s)*kMaxKeys+l];
+        std::sort(refs.begin(),refs.end(),[&](size_t a,size_t b){return bgHolds_[a].idx<bgHolds_[b].idx;});
+        auto& active=activeHold_[s][l];const auto oldActive=active;
+        if(oldActive>=0)require(size_t(oldActive)<old&&!discard(v[size_t(oldActive)]),"lost active hold during compaction");
+        for(size_t i:refs)require(bgHolds_[i].idx<old&&!discard(v[bgHolds_[i].idx]),"lost background hold during compaction");
+        size_t nextRef=0;
+        while(nextRef<refs.size()&&bgHolds_[refs[nextRef]].idx<first)++nextRef;
+        size_t write=first;
+        bool lostMax=false;
+        for(size_t read=first;read<stop;++read){
+            if(discard(v[read])){
+                lostMax=lostMax||double(v[read].len)==maxSus_[s][l];
+                continue;
+            }
+            if(oldActive>=0&&size_t(oldActive)==read)active=static_cast<long long>(write);
+            while(nextRef<refs.size()&&bgHolds_[refs[nextRef]].idx==read){
+                bgHolds_[refs[nextRef++]].idx=uint32_t(write);
+            }
+            if(write!=read)v[write]=v[read];
+            ++write;
         }
-        auto& active=activeHold_[s][l];
-        if(active>=0) {
-            require(size_t(active)<old&&remap[size_t(active)]!=SIZE_MAX,"lost active hold during compaction");
-            active=static_cast<long long>(remap[size_t(active)]);
-        }
-        for(size_t i:holds[size_t(s)*kMaxKeys+l]) {
-            auto& b=bgHolds_[i];
-            require(b.idx<old&&remap[b.idx]!=SIZE_MAX,"lost background hold during compaction");
-            b.idx=uint32_t(remap[b.idx]);
-        }
-        pagedResident_-=old-write;v.resize(write);
+        const size_t removed=stop-write;
+        // The entire untouched suffix shifts by the same number of slots.
+        if(oldActive>=0&&size_t(oldActive)>=stop)active=oldActive-static_cast<long long>(removed);
+        for(;nextRef<refs.size();++nextRef)bgHolds_[refs[nextRef]].idx-=uint32_t(removed);
+        std::move(v.begin()+stop,v.end(),v.begin()+write);
+        pagedResident_-=removed;v.resize(old-removed);
         auto& cursor=cursor_[s][l];cursor=0;
         while(cursor<v.size()&&v[cursor].state!=kPending)++cursor;
-        maxSus_[s][l]=0;
-        for(const auto& n:v)maxSus_[s][l]=std::max(maxSus_[s][l],n.len);
+        if(lostMax){
+            maxSus_[s][l]=0;
+            for(const auto& n:v)maxSus_[s][l]=std::max(maxSus_[s][l],double(n.len));
+        }
         if(v.empty()||v.capacity()>2*v.size()+64)std::vector<LaneNote>(v).swap(v);
     }
 }

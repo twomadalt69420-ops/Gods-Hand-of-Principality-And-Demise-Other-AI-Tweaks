@@ -221,3 +221,11 @@ Repeated inputs on coincident heads retain one event per individual note.
 A regression exercises 20,000 such inputs without intermediate updates,
 plus an overdue pending note that must still miss on the next frame.
 This is not a reduction in the number of input or judgment events.
+
+Paged compaction now bounds the discard scan to heads before the cutoff.
+Only active/background hold references are remapped; the former full-size
+size_t remap array per lane is gone. Future suffix entries move together,
+physical note order and background-event order stay unchanged. Maximum
+sustain length is recomputed only when a removed record held the maximum.
+A sparse-remapping test compares full event traces and IDs with an
+uncompacted copy across overlapping holds and future heads.
