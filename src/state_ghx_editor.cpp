@@ -40,7 +40,7 @@ class GhxEditorState final:public State {
     Mode mode_=Mode::none;
     std::string field_,status_="Verifying GHX archive...",error_;
     uint32_t section_=0;
-    bool confirmExit_=false,confirmClear_=false;
+    bool confirmExit_=false,confirmClear_=false,absolute_=false;
     void reload(){
         editor_->reset(std::to_string(begin_),std::to_string(begin_+1000));
         pageNumber_=0;next();
@@ -79,10 +79,11 @@ class GhxEditorState final:public State {
             }
         }
         // Move exclusive ownership to worker; no concurrent edits.
-        saving_=std::async(std::launch::async,[e=std::move(editor_),dest]() mutable {
+        saving_=std::async(std::launch::async,[e=std::move(editor_),dest,absolute=absolute_]() mutable {
             std::string msg;
             try {
                 ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+                if(absolute)options.profile=ghx::CompressionProfile::absolute;
                 auto r=e->save(dest,options);
                 msg="Saved "+std::to_string(r.written)+" records: "+display(dest);
             }catch(const std::exception& ex){msg=std::string("Save failed: ")+ex.what();}
@@ -153,6 +154,7 @@ public:
                 if(confirmClear_){editor_->clear();status_="All pending edits discarded";confirmClear_=false;}
                 else {confirmClear_=true;status_="F8 again to discard all pending edits";}
             }else if(in.pressed(KEY_F9))field(Mode::seek,std::to_string(begin_));
+            else if(in.pressed(KEY_F10)){absolute_=!absolute_;status_=absolute_?"Compression: absolute":"Compression: balanced";}
             else confirmClear_=false;
         }catch(const std::exception& e){status_=e.what();}
     }
@@ -178,7 +180,7 @@ public:
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
-        text("F7 Append to section    F8 Clear edits    F9 Go to time    Esc Exit   |   Original addresses + edit overlay",32,662,18);
+        text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){
             DrawRectangle(80,220,1120,220,gfx::rgb(0x293449));DrawRectangleLines(80,220,1120,220,SKYBLUE);
             const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":"Window start (ms)";

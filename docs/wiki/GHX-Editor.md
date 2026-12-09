@@ -58,3 +58,5 @@ The ordinary editor remains unchanged for other formats. Interactive UI
 validation remains outstanding.
 
 Visible original rows show a replacement/deletion overlay without an extra block decode. Newly appended or moved-in records do not yet have a separate edited temporal index. The editor's command-line export testing path accepts a fresh `.ghx` output and saves a verified copy; `--editor-export` to JSON is not supported in this mode.
+
+Choose the compression profile via F10 in the GUI (balanced/absolute), or use `ghx-edit chart.ghx apply edits.txt new-chart.ghx --profile absolute --workers 4 --block-size 1048576`. Absolute searches the native candidate family and may take substantially longer; no global compression optimality is implied.

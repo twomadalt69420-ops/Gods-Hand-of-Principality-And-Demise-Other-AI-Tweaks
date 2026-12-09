@@ -20,9 +20,9 @@ std::string tail(std::istringstream& in){std::string s;std::getline(in>>std::ws,
 }
 int main(int argc,char** argv){
     try{
-        if(argc!=4&&argc!=5){
+        if(argc<5){
             std::cerr<<"usage: ghx-edit SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION\n";return 2;
+                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES]\n";return 2;
         }
         GhxEditor editor(argv[1]);
         std::string command=argv[2];
@@ -32,7 +32,7 @@ int main(int argc,char** argv){
                 std::cout<<r.block<<'\t'<<r.row<<'\t'<<r.section<<'\t'<<r.json<<'\n';
                 if(page.done)break;
             }
-        }else if(command=="apply"&&argc==5){
+        }else if(command=="apply"){
             std::ifstream ops(argv[3]);if(!ops)throw std::runtime_error("cannot open operations");
             std::string line;size_t lineNo=0;
             while(std::getline(ops,line)){
@@ -49,6 +49,23 @@ int main(int argc,char** argv){
             }
             if(!ops.eof())throw std::runtime_error("operation read failed");
             ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
+            for(int i=5;i<argc;++i){
+                std::string option=argv[i];if(++i>=argc)throw std::runtime_error("missing option value");
+                std::string value=argv[i];
+                if(option=="--profile"){
+                    if(value=="fast")options.profile=ghx::CompressionProfile::fast;
+                    else if(value=="balanced")options.profile=ghx::CompressionProfile::balanced;
+                    else if(value=="max")options.profile=ghx::CompressionProfile::maximum;
+                    else if(value=="absolute")options.profile=ghx::CompressionProfile::absolute;
+                    else throw std::runtime_error("unknown compression profile");
+                }else if(option=="--workers"){
+                    auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");
+                    options.workers=unsigned(n);
+                }else if(option=="--block-size"){
+                    auto n=number(value);if(!n||n>ghx::max_block)throw std::runtime_error("invalid block size");
+                    options.block_size=size_t(n);
+                }else throw std::runtime_error("unknown option: "+option);
+            }
             auto r=editor.save(argv[4],options);
             std::cout<<"{\"original\":"<<r.original<<",\"removed\":"<<r.removed<<",\"added\":"<<r.added
                      <<",\"replaced\":"<<r.replaced<<",\"written\":"<<r.written<<"}\n";

@@ -27,6 +27,11 @@ jobs:
       - run: build/ghx/ghx_page_test build/ghx/fixtures/indexed.ghx
       - run: build/ghx/ghx_editor_test build/ghx/fixtures
       - run: build/ghx/ghx-edit build/ghx/fixtures/edited.ghx list 0 1000
+      - run: |
+          printf 'delete 0 0\nappend 1 [300,2,0]\n' > build/ghx/ops.txt
+          build/ghx/ghx-edit build/ghx/fixtures/indexed.ghx apply build/ghx/ops.txt build/ghx/cli-edited.ghx --profile absolute --workers 2 --block-size 64
+          build/ghx/ghx-edit build/ghx/cli-edited.ghx list 0 1000 > build/ghx/cli-edited.txt
+          test "$(wc -l < build/ghx/cli-edited.txt)" -eq 5
       - run: python3 tests/ghx_paged_gameplay_fixtures.py build/ghx/fixtures
       - run: build/ghx/ghx_paged_gameplay_test build/ghx/fixtures
       - run: build/ghx/ghx-paged-play build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
