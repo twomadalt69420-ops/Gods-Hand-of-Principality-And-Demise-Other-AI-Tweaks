@@ -39,13 +39,13 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx\n"
-                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks]\n";return 2;
+                     <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--page-rows N] [--compact-blocks]\n";return 2;
         }
         std::string command=argv[2];
         if(command=="import-json"&&argc>=4){
             ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.workers=2;
             for(int i=4;i<argc;++i){
-                std::string option=argv[i];if(++i>=argc)throw std::runtime_error("missing import option value");
+                std::string option=argv[i];if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")o.profile=ghx::CompressionProfile::fast;
@@ -100,7 +100,7 @@ int main(int argc,char** argv){
             ghx::WriterOptions options;options.max_notes=admission.reader.maxNotes;options.workers=2;
             bool reuse=false;
             for(int i=5;i<argc;++i){
-                std::string option=argv[i];if(option=="--reuse-blocks"){reuse=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
+                std::string option=argv[i];if(option=="--reuse-blocks"){reuse=true;continue;}if(option=="--compact-blocks"){options.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")options.profile=ghx::CompressionProfile::fast;

@@ -1,6 +1,7 @@
 #include "ghx_editor.hpp"
 #include "ghx_editor_timeline.hpp"
 #include "ghx/reader.hpp"
+#include <sstream>
 #include "ghx/temporal.hpp"
 #include "sha256.hpp"
 #include <filesystem>
@@ -260,6 +261,24 @@ int main(int argc,char** argv){
             check(report.reusedBlocks==(std::string(name)=="rev5-trained.ghx"?0:5),"trained payload must be rewritten");
         }
         rejects([&]{GhxEditor invalid(dir/"rev5-bad-bank.ghx");});
+        // Native revision 4 write, exact payload reuse and conversion of
+        // trained records into standalone compressed blocks.
+        for(const auto* name:{"rev3.ghx","rev4.ghx","rev5-trained.ghx"}){
+            auto path=dir/name;ghx::Reader src(path);
+            std::vector<std::pair<uint32_t,std::string>> expected,actual;
+            src.visit_all([&](const ghx::NoteRecord& n){expected.emplace_back(n.section,n.json);});
+            GhxEditor editor(path);
+            ghx::WriterOptions options;options.indexed=true;options.page_rows=2;options.compact_blocks=true;
+            auto dest=dir/(std::string(name)+".rev4.ghx");fs::remove(dest);
+            auto report=editor.save(dest,options,true);ghx::Reader copy(dest);
+            copy.visit_all([&](const ghx::NoteRecord& n){actual.emplace_back(n.section,n.json);});
+            check(copy.revision()==4&&expected==actual&&report.written==expected.size(),"revision 4 exact save");
+            check(report.reusedBlocks==(std::string(name)=="rev5-trained.ghx"?0:5),"revision 4 reused payloads");
+        }
+        {auto json=dir/"edit-rev3.json"; // independent JSON is generated below
+         (void)json;std::ostringstream out;
+         ghx::WriterOptions bad;bad.compact_blocks=true;
+         rejects([&]{ghx::Writer writer(out,bad);});}
         GhxEditor rev3(dir/"rev3.ghx");
         rev3.resetEffective("0","1000");
         size_t count3=0;for(;;){auto pg=rev3.nextEffective(1);count3+=pg.records.size();if(pg.done)break;}

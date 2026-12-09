@@ -14,6 +14,7 @@ struct WriterOptions {
     bool compressed_manifest=false;
     std::size_t page_rows=0; // 0: flat revision 1/2, 1..4096: revision 3
     bool adaptive_blocks=false;
+    bool compact_blocks=false; // revision 4, requires page_rows>0
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -25,7 +26,8 @@ public:
     Writer(const Writer&)=delete;
     Writer& operator=(const Writer&)=delete;
     void append(std::uint32_t section, std::string_view note);
-    // Preserve a Reader-verified block byte for byte; rebuild index and offsets.
+    // Preserve a Reader-verified standalone compressed payload; reframe header
+    // if needed, rebuild index and offsets. Trained blocks must be re-encoded.
     // The destination skeleton must support its original section IDs.
     void append_verified_block(const VerifiedBlock&);
     std::uint64_t finish(std::string_view skeleton);

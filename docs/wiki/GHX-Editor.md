@@ -257,3 +257,12 @@ into a legacy archive. This is read compatibility only: writer output
 remains revision 1–3. The independent Python fixtures include rev4,
 rev5, invalid banks and codec 27 with raw column substreams; trained
 entropy substreams still need dedicated interop tests.
+
+Native revision 4 output is available via `--page-rows 32 --compact-blocks`
+on import-json or apply. Compact headers retain the same record SHA-256
+and compressed payload; the writer rebuilds the paged directory. The GUI
+preserves compact framing from revision 4/5 sources, but saves revision 5
+as revision 4 (trained blocks are recompressed). A compact flag without
+paged output is rejected. Regression checks exact ordered records across
+rev3/rev4/trained rev5 -> rev4 saves. Reused block counts refer to payloads,
+not necessarily identical framing bytes.

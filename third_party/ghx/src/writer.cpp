@@ -204,9 +204,9 @@ struct Writer::Impl {
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
-        check(opts.page_rows<=4096,"invalid page rows");
+        check(opts.page_rows<=4096&&(!opts.compact_blocks||opts.page_rows),"invalid page rows or compact layout");
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
-        S header="GHX1";le(header,spool?3:opts.indexed?2:1);write(header);
+        S header="GHX1";le(header,spool?(opts.compact_blocks?4:3):opts.indexed?2:1);write(header);
     }
     void write(V v) {
         check(v.size()<=std::numeric_limits<U>::max()-position,"archive offset overflow");
@@ -214,7 +214,20 @@ struct Writer::Impl {
         check(bool(out),"archive write failed");position+=v.size();
     }
     void publish(Result result) {
-        if(spool){spool->append(position,result.bounds);write(result.bytes);return;}
+        if(spool){
+            spool->append(position,result.bounds);
+            if(options.compact_blocks){
+                // All Result objects carry a verified legacy block header.
+                // Keep its compressed payload and SHA-256 intact.
+                auto& b=result.bytes;
+                check(b.size()>=53&&V(b).substr(0,4)=="BLK1","invalid internal block header");
+                auto field=[&](size_t at){U n=0;for(unsigned i=0;i<4;++i)n|=U(static_cast<unsigned char>(b[at+i]))<<(8*i);return n;};
+                check(field(16)==b.size()-52,"invalid internal block extent");
+                S header(1,b[4]);var(header,field(8));var(header,field(12));
+                header.append(b,20,32);write(header);write(V(b).substr(52));
+            }else write(result.bytes);
+            return;
+        }
         if(!offsets.empty()) append_bounded(offsets,",");
         append_bounded(offsets,std::to_string(position));
         if(options.indexed) {
@@ -297,7 +310,7 @@ U Writer::finish(V skeleton) {
             auto compressed=compress_manifest(meta,0);
             if(!compressed.empty()){root[0]=1;root+=compressed;}else root+=meta;
             auto offset=p.position;p.write(root);
-            S footer="GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
+            S footer=p.options.compact_blocks?"GHP4":"GHP3";le(footer,offset,8);le(footer,root.size(),8);footer+=hash(root);
             p.write(footer);p.out.flush();check(bool(p.out),"archive flush failed");
             p.finished=true;return p.total;
         }

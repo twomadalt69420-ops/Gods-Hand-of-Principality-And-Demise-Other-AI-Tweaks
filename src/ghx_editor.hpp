@@ -43,6 +43,7 @@ public:
     GhxEditor& operator=(const GhxEditor&)=delete;
     uint64_t count() const;
     uint64_t admissionLimit() const;
+    unsigned sourceRevision() const;
     size_t sourcePageRows() const; // 0 for flat revisions
     double audioOffsetMs() const; // playback projection only
     std::optional<std::string> songField(std::string_view key) const;
