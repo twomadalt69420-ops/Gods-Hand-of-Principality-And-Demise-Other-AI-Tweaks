@@ -16,7 +16,7 @@ int main(){
             if(i==3)note="[1.234567890123456789,3,100000000000000000000000]";
             le(raw,i/250);le(raw,static_cast<uint32_t>(note.size()));raw+=note;
         }
-        for(unsigned codec=0;codec<24;++codec){
+        for(unsigned codec=0;codec<27;++codec){
             auto packed=encode_block_as(codec,raw);
             check(decode_block(codec,packed,raw.size())==raw,"forced codec exact roundtrip");
             bool rejected=false;
@@ -24,9 +24,9 @@ int main(){
             check(rejected,"empty compressed input accepted");
             std::cout<<"codec "<<codec<<" passed, "<<packed.size()<<" bytes\n";
         }
-        auto old=encode_block(raw,CompressionProfile::v20_absolute);
+        auto old=encode_block(raw,CompressionProfile::v23_absolute);
         auto now=encode_block(raw,CompressionProfile::absolute);
-        check(now.payload.size()<=old.payload.size(),"absolute regressed against codec 19 profile");
+        check(now.payload.size()<=old.payload.size(),"absolute regressed against codec 22 profile");
         check(decode_block(now.codec,now.payload,raw.size())==raw,"absolute roundtrip");
         std::cout<<"absolute codec "<<now.codec<<" bytes "<<now.payload.size()<<" vs previous "<<old.payload.size()<<"\n";
         return 0;

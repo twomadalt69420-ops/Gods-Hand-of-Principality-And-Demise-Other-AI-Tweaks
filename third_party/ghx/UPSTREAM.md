@@ -15,3 +15,5 @@ sources, raw_lzma.hpp and context_model.hpp. Fork-specific reader,
 writer, temporal cursors and metadata/editor features are preserved.
 The forced codec test independently constructs explicit raw records and
 checks exact roundtrips for each supported ID, plus the absolute profile.
+
+Codec implementation synchronized to standalone 71d28b8e5f2e875141fbee4934afc5461d2b5719. Forced standalone block roundtrips now cover IDs 0–26; the trained-model decoder (27) requires a manifest model bank and is not yet admitted by the fork's archive reader. Revision 4/5 header integration is separate.
