@@ -590,6 +590,8 @@ S cross_columns(V data,std::size_t n,bool extended=false) {
 }
 std::string decode_trained(V data,std::size_t expected,const ModelBank& models) {
     check(expected>0 && expected<=max_block && !data.empty() && data.size()<=max_block,"invalid trained bounds");
+    // All five distributions must be valid even when columns are stored raw.
+    for(const auto& row:models){unsigned sum=0;for(auto f:row){check(f>0 && f<=4096-sum,"invalid trained frequency");sum+=f;}check(sum==4096,"invalid trained frequency sum");}
     Cursor c{data};auto rows=c.var();check(rows>0 && rows<=expected/8,"invalid trained rows");
     struct Entry {unsigned codec;U n,stored;};
     std::array<Entry,5> entries{};U total=24;

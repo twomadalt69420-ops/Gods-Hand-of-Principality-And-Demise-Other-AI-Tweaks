@@ -92,6 +92,20 @@ int main(){
         for(const auto& model:bank){unsigned sum=0;for(auto n:model){check(n>0,"zero model frequency");sum+=n;}check(sum==4096,"model sum");}
         auto trained=encode_trained(raw,bank);
         check(!trained.empty()&&decode_trained(trained,raw.size(),bank)==raw,"trained exact roundtrip");
+        // Invalid frequencies must fail even for payloads using only stored columns.
+        std::string stored="\x01";
+        for(unsigned n:{1u,2u,2u,2u,1u}){stored.push_back(0);stored.push_back(char(n));}
+        stored.append(8,'\0');
+        auto uniform=normalize_models(ModelHistogram{});
+        std::string one;le(one,0);le(one,7);one+="[0,0,0]";
+        check(decode_trained(stored,one.size(),uniform)==one,"stored trained fixture");
+        for(unsigned column=0;column<5;++column){
+            for(unsigned invalid:{0u,4097u,17u}){
+                auto bad=uniform;bad[column][0]=invalid;
+                bool refused=false;try{(void)decode_trained(stored,one.size(),bad);}catch(const std::runtime_error&){refused=true;}
+                check(refused,"invalid unused trained bank accepted");
+            }
+        }
         auto emptyBank=normalize_models(ModelHistogram{});
         check(emptyBank[0][0]==16&&emptyBank[4][255]==16,"empty histogram uniform model");
         auto old=encode_block(raw,CompressionProfile::v23_absolute);

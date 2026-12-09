@@ -1,0 +1,15 @@
+# Fix lazy stack null pointer arithmetic in RapidJSON 1.1.0.
+# Copy into build tree; leave system headers and upstream license intact.
+set(GHX_RAPIDJSON_INCLUDE_DIR "${RAPIDJSON_INCLUDE_DIR}")
+file(READ "${RAPIDJSON_INCLUDE_DIR}/rapidjson/internal/stack.h" _ghx_stack)
+set(_ghx_old "stackTop_ + sizeof(T) * count > stackEnd_")
+string(FIND "${_ghx_stack}" "${_ghx_old}" _ghx_found)
+if(NOT _ghx_found EQUAL -1)
+    set(GHX_RAPIDJSON_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/rapidjson-compat")
+    file(COPY "${RAPIDJSON_INCLUDE_DIR}/rapidjson" DESTINATION "${GHX_RAPIDJSON_INCLUDE_DIR}")
+    string(REPLACE "${_ghx_old}" "!stack_ || count > static_cast<size_t>(stackEnd_ - stackTop_) / sizeof(T)" _ghx_stack "${_ghx_stack}")
+    string(REPLACE "return static_cast<size_t>(stackTop_ - stack_);" "return stack_ ? static_cast<size_t>(stackTop_ - stack_) : 0;" _ghx_stack "${_ghx_stack}")
+    string(REPLACE "return static_cast<size_t>(stackEnd_ - stack_);" "return stack_ ? static_cast<size_t>(stackEnd_ - stack_) : 0;" _ghx_stack "${_ghx_stack}")
+    file(WRITE "${GHX_RAPIDJSON_INCLUDE_DIR}/rapidjson/internal/stack.h" "${_ghx_stack}")
+    message(STATUS "GHX: applied RapidJSON stack pointer compatibility fix")
+endif()

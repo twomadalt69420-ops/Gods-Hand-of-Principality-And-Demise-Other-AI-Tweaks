@@ -1,0 +1,55 @@
+name: GHX fork sanitizer fuzzing
+on:
+  push:
+    paths:
+      - 'third_party/ghx/**'
+      - 'tests/ghx_fuzz/**'
+      - 'tests/ghx_fixtures.py'
+      - '.github/workflows/ghx-security.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      GHX_MAX_MANIFEST_BYTES: 1048576
+      GHX_MAX_MANIFEST_NODES: 65536
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S tests/ghx_fuzz -B build/fuzz -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
+      - run: cmake --build build/fuzz --parallel 2
+      - run: |
+          build/fuzz/ghx-fuzz-seed corpus
+          python3 tests/ghx_fixtures.py build/fuzz/fixtures
+          python3 tests/ghx_fuzz/seed_inputs.py build/fuzz/fixtures corpus
+      - name: Codec campaign
+        run: |
+          mkdir -p artifacts/codec
+          build/fuzz/ghx-fuzz-codec corpus/codec -seed=47485843 -runs=25000 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=artifacts/codec/
+      - name: Model-bank campaign
+        if: success() || failure()
+        run: |
+          mkdir -p corpus/bank artifacts/bank
+          build/fuzz/ghx-fuzz-bank corpus/bank -seed=47485844 -runs=10000 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=artifacts/bank/
+      - name: Archive campaign
+        if: success() || failure()
+        run: |
+          mkdir -p corpus/archive artifacts/archive
+          build/fuzz/ghx-fuzz-archive corpus/archive -seed=47485845 -runs=10000 -max_len=131072 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=artifacts/archive/
+      - name: JSON campaign
+        if: success() || failure()
+        run: |
+          mkdir -p corpus/json artifacts/json
+          build/fuzz/ghx-fuzz-json corpus/json -seed=47485846 -runs=25000 -max_len=65536 -timeout=10 -rss_limit_mb=2048 -artifact_prefix=artifacts/json/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-fork-fuzz-reproducers
+          path: |
+            corpus
+            artifacts
