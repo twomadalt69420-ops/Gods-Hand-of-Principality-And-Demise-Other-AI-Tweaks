@@ -39,6 +39,7 @@ jobs:
       - run: build/ghx/ghx_paged_gameplay_test build/ghx/fixtures
       - run: build/ghx/ghx-paged-play build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
       - run: build/ghx/ghx-paged-play build/ghx/fixtures/indexed.ghx --seek-ms 201 --page-records 1
+      - run: python3 tests/ghx_section_gameplay_compare.py --bin build/ghx/ghx-paged-play --fixtures build/ghx/fixtures
       - name: Compare queued and streamed dense sustain events
         run: python3 tests/ghx_event_benchmark.py --bin build/ghx/ghx-paged-play --out build/event-scale --notes 100000
       - name: Paged query benchmark (100000 explicit records)
@@ -83,6 +84,7 @@ jobs:
       - run: build/ghx/Release/ghx_paged_gameplay_test.exe build/ghx/fixtures
       - run: build/ghx/Release/ghx-paged-play.exe build/ghx/fixtures/gameplay.ghx --max-active 4096 --page-records 127
       - run: build/ghx/Release/ghx-paged-play.exe build/ghx/fixtures/indexed.ghx --seek-ms 201 --page-records 1
+      - run: python tests/ghx_section_gameplay_compare.py --bin build/ghx/Release/ghx-paged-play.exe --fixtures build/ghx/fixtures
       - run: build/ghx/Release/ghx-pages.exe build/ghx/fixtures/large.ghx 1000 1001 --page-records 511
       - run: cmake --install build/ghx --config Release --prefix dist/GodsHand-GHX --component game
       - run: Copy-Item build/ghx/Release/ghx-pages.exe dist/GodsHand-GHX/
@@ -118,6 +120,11 @@ jobs:
           cat build/ghx/freeplay.log
           grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/freeplay.log
 
+      - name: Revision 7 through normal library and PlayState
+        run: |
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-sections Normal --automation-wall-clock --quit-after 18 > build/ghx/section-play.log 2>&1
+          cat build/ghx/section-play.log
+          grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/section-play.log
       - name: Native chart editor opens GHX without resident import and exports copy
         run: |
           ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --editor-export build/ghx/editor-copy.ghx --quit-after 18 > build/ghx/editor.log 2>&1

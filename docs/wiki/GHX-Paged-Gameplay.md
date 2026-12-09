@@ -393,3 +393,12 @@ BPM changes, section duration, focus, flags, asymmetric/inferred keys and
 individual mapped notes, and reject unused-page corruption. Resident
 import and editor still refuse rev6/7. This is not yet a fully disk-backed
 section timeline.
+
+Desktop `GHX_SECTION_METADATA_BYTES` and headless `--section-metadata-mib`
+configure the resident interpreted metadata charge separately from the note
+admission and cache budgets. Admission diagnostics report section count.
+Cross-platform tests compare exact judgment trace digests for flat vs
+section-paged versions (including trained codec 27 and BPM/flag changes).
+Linux graphical CI also exercises a revision 7 song through the regular
+library and PlayState with the existing deterministic automation clock.
+These checks do not imply arbitrary section counts fit in RAM.

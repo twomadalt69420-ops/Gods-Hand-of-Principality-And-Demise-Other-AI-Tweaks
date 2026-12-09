@@ -17,7 +17,7 @@ static uint64_t number(std::string_view text) {
 }
 int main(int argc,char** argv) {
     try {
-        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N]\n";return 2;}
+        if(argc<2){std::cerr<<"usage: ghx-paged-play FILE [--seek-ms N] [--step-ms N] [--max-active N] [--max-notes N] [--page-records N] [--max-steps N] [--admission-only] [--verify-ordinals] [--stream-events] [--event-digest] [--adaptive-lookahead] [--gameplay-index-bytes N] [--section-metadata-mib N]\n";return 2;}
         GhxPagingConfig p;uint64_t step=4,maxSteps=10000000;
         double begin=-1000;bool seek=false,admissionOnly=false,streamEvents=false,eventDigest=false,verifyOrdinals=false;
         for(int i=2;i<argc;++i) {
@@ -42,6 +42,7 @@ int main(int argc,char** argv) {
             if(opt=="--step-ms"&&n<=1000)step=n;
             else if(opt=="--max-active"&&n<=UINT32_MAX)p.maxActiveNotes=size_t(n);
             else if(opt=="--max-notes")p.sourceOptions.maxNotes=n;
+            else if(opt=="--section-metadata-mib"&&n<=SIZE_MAX/(1u<<20))p.sourceOptions.sectionMetadataBytes=size_t(n)*(1u<<20);
             else if(opt=="--page-records"&&n<=65536)p.maxPageNotes=size_t(n);
             else if(opt=="--max-steps")maxSteps=n;
             else throw std::runtime_error("unknown option or invalid limit");
@@ -65,6 +66,7 @@ int main(int argc,char** argv) {
                 }
             }
             std::cout<<"{\"verified_notes\":"<<source.count()<<",\"index_pages\":"<<source.indexPages()
+                     <<",\"sections\":"<<source.metadata().sections.size()
                      <<",\"disk_backed\":"<<(source.diskBackedIndex()?"true":"false")
                      <<",\"index_seconds\":"<<std::chrono::duration<double>(t1-t0).count()<<",\"verified_ordinals\":[";
             for(size_t i=0;i<checked.size();++i){if(i)std::cout<<',';std::cout<<checked[i];}

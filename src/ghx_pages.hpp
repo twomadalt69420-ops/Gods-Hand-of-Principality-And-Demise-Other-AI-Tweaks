@@ -35,6 +35,13 @@ inline uint64_t ghxParseAdmissionLimit(std::string_view text){
 inline GhxPageOptions ghxDesktopAdmission(){
     GhxPageOptions o;
     if(const char* limit=std::getenv("GHX_MAX_NOTES"))o.maxNotes=ghxParseAdmissionLimit(limit);
+    if(const char* limit=std::getenv("GHX_SECTION_METADATA_BYTES")){
+        uint64_t value=0;std::string_view text(limit);
+        auto r=std::from_chars(text.data(),text.data()+text.size(),value);
+        if(text.empty()||r.ec!=std::errc{}||r.ptr!=text.data()+text.size()||!value||value>SIZE_MAX)
+            throw std::runtime_error("invalid GHX_SECTION_METADATA_BYTES (expected positive native-size integer)");
+        o.sectionMetadataBytes=size_t(value);
+    }
     return o;
 }
 struct GhxPageRecord {

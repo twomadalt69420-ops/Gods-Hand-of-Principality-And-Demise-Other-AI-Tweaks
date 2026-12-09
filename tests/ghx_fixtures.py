@@ -219,6 +219,9 @@ def main():
     shutil.copyfile(root/"indexed.ghx",song/"ghx-fixture.ghx")
     with wave.open(str(song/"Inst.wav"),"wb") as w:
         w.setnchannels(1);w.setsampwidth(1);w.setframerate(8000);w.writeframes(bytes([128])*8000)
+    paged_song=root/"songs"/"ghx-sections";paged_song.mkdir(parents=True,exist_ok=True)
+    paged_archive(root/"rev3-source.ghx",paged_song/"ghx-sections.ghx",revision=7)
+    shutil.copyfile(song/"Inst.wav",paged_song/"Inst.wav")
     psych=root/"songs"/"ghx-psych";psych.mkdir(parents=True,exist_ok=True)
     archive(psych/"ghx-psych.ghx",notes,True,True,song_extra={
         "ghxPagedScripts":True,
