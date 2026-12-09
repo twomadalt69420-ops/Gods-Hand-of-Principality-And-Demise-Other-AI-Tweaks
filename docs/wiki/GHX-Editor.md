@@ -176,3 +176,11 @@ operations, not persistent note IDs. Events retain order and duplicates;
 external events.json is not modified. Metadata snapshots are capped at 8 MiB,
 charged to the edit and undo budgets, and committed with the same verified
 save. No notes are reserialized; incremental save can reuse all note blocks.
+
+G opens the embedded event-group panel (12 displayed per page). F4 replaces
+an exact group, F5 deletes it, F7 appends; arrow keys and PgUp/PgDn navigate.
+B opens a song-field name/value dialog, using exact JSON (e.g. bpm then 180).
+The GUI limits each text entry to roughly 1 MiB; use the core/CLI for larger
+values within the metadata budget. Undo/redo is shared with note edits; the
+preview offset is refreshed after metadata changes. Escape/G returns from the
+event panel to the note view. External event files are not changed.

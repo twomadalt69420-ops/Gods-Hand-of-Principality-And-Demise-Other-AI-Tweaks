@@ -52,13 +52,17 @@ class GhxEditorState final:public State {
     std::deque<GhxEditViewCursor> previous_;
     static constexpr size_t maxPrevious_=512;
     int64_t begin_=0,span_=1000;
-    enum class Mode{none,replace,appendSection,appendNote,seek,shift,lane,sustain};
+    enum class Mode{none,replace,appendSection,appendNote,seek,shift,lane,sustain,eventReplace,eventAppend,metadataKey,metadataValue};
     Mode mode_=Mode::none;
     std::string field_,status_="Verifying GHX archive...",error_;
     uint32_t section_=0;
     bool confirmExit_=false,confirmClear_=false,absolute_=false,effective_=true,timeline_=false;
     std::vector<GhxTimelineRow> timelineRows_;
     bool piano_=false,marquee_=false;
+    bool eventView_=false;
+    std::vector<std::string> events_;
+    size_t eventSelected_=0,eventTop_=0;
+    std::string metadataKey_;
     int64_t firstLane_=0;
     static constexpr int tracks_=8;
     static constexpr float trackHeight_=44;
@@ -85,7 +89,22 @@ class GhxEditorState final:public State {
         else editor_->reset(std::to_string(begin_),std::to_string(begin_+span_));
         pageNumber_=0;previous_.clear();page_={};selected_=0;next();
     }
-    void refreshEdits(){if(effective_)reload();}
+    void refreshEvents(){
+        auto rows=editor_->events();events_=std::move(rows);
+        eventSelected_=events_.empty()?0:std::min(eventSelected_,events_.size()-1);
+        eventTop_=(eventSelected_/12)*12;
+    }
+    void refreshEdits(){
+        offset_=editor_->audioOffsetMs();
+        if(effective_)reload();
+        if(eventView_)refreshEvents();
+    }
+    void toggleEvents(){
+        if(eventView_){eventView_=false;events_.clear();return;}
+        refreshEvents();eventView_=true;
+        status_="Event groups: F4 replace, F5 delete, F7 append";
+        if(app().autoRun.enabled)std::printf("[ghx-editor] events=%zu\n",events_.size());
+    }
     void next(){
         auto start=position();
         if(pageNumber_)previous_.push_back(pageStart_);
@@ -236,6 +255,17 @@ class GhxEditorState final:public State {
                 mode_=Mode::none;refreshEdits();
                 status_="Transformed "+std::to_string(ids.size())+" record(s)";break;
             }
+            case Mode::eventReplace:editor_->replaceEvent(eventSelected_,field_);mode_=Mode::none;refreshEdits();status_="Event replaced";break;
+            case Mode::eventAppend:editor_->appendEvent(field_);mode_=Mode::none;refreshEdits();
+                eventSelected_=events_.empty()?0:events_.size()-1;eventTop_=(eventSelected_/12)*12;status_="Event appended";break;
+            case Mode::metadataKey:{
+                if(field_.empty()||field_.size()>256||field_=="notes")throw std::runtime_error("invalid or reserved metadata key");
+                auto value=editor_->songField(field_).value_or("null");
+                if(value.size()>((1u<<20)-4))throw std::runtime_error("field too large for GUI; use CLI");
+                metadataKey_=field_;field(Mode::metadataValue,std::move(value));return;
+            }
+            case Mode::metadataValue:
+                editor_->setSongField(metadataKey_,field_);mode_=Mode::none;refreshEdits();status_="Song metadata updated: "+metadataKey_;break;
             case Mode::none:break;
         }
         mode_=Mode::none;
@@ -306,7 +336,7 @@ public:
         try{
             if(dragging_){updateDrag();return;}
             if(playing_){if(in.pressed(KEY_SPACE)||in.back()){stopPlayback();status_="Playback stopped";}else updatePlayback();return;}
-            if(mode_==Mode::none&&!confirmExit_&&!confirmClear_&&!marquee_&&in.pressed(KEY_SPACE)){togglePlayback();return;}
+            if(!eventView_&&mode_==Mode::none&&!confirmExit_&&!confirmClear_&&!marquee_&&in.pressed(KEY_SPACE)){togglePlayback();return;}
             if(marquee_){updateMarquee();return;}
             if(mode_!=Mode::none){
                 // Input::back also matches Backspace; text editing owns that key.
@@ -331,9 +361,35 @@ public:
                 else if(in.back()){confirmClear_=false;status_="Clear cancelled";}
                 return;
             }
+            if(eventView_&&in.back()){toggleEvents();return;}
             if(in.back()){
                 if(editor_->edits()){confirmExit_=true;status_="ESC again: discard edits and exit | Enter: cancel";return;}
                 a.change(makeFreeplay());return;
+            }
+            if(in.pressed(KEY_G)){toggleEvents();return;}
+            if(in.pressed(KEY_B)){field(Mode::metadataKey,"bpm");return;}
+            if(eventView_){
+                const bool ctrl=in.isDown(KEY_LEFT_CONTROL)||in.isDown(KEY_RIGHT_CONTROL);
+                if(ctrl&&in.pressed(KEY_Z)){if(editor_->undo()){refreshEdits();status_="Edit undone";}}
+                else if(ctrl&&in.pressed(KEY_Y)){if(editor_->redo()){refreshEdits();status_="Edit redone";}}
+                else if(in.pressed(KEY_F2))save();
+                else if(in.pressed(KEY_F4)){
+                    if(events_.empty())throw std::runtime_error("select an event group");
+                    if(events_[eventSelected_].size()>((1u<<20)-4))throw std::runtime_error("event too large for GUI; use CLI");
+                    field(Mode::eventReplace,events_[eventSelected_]);
+                }else if(in.pressed(KEY_F5)){
+                    if(events_.empty())throw std::runtime_error("select an event group");
+                    editor_->eraseEvent(eventSelected_);refreshEdits();status_="Event deleted";
+                }else if(in.pressed(KEY_F7))field(Mode::eventAppend,"["+std::to_string(begin_)+",[[\"Change Scroll Speed\",\"1\",\"0\"]]]");
+                else if(in.arrowUp()&&eventSelected_)--eventSelected_;
+                else if(in.arrowDown()&&eventSelected_+1<events_.size())++eventSelected_;
+                else if(in.pressed(KEY_PAGE_UP))eventSelected_=eventSelected_>=12?eventSelected_-12:0;
+                else if(in.pressed(KEY_PAGE_DOWN)&&!events_.empty())eventSelected_=std::min(eventSelected_+12,events_.size()-1);
+                else if(in.mousePressed(MOUSE_BUTTON_LEFT)){
+                    auto m=gfx::toCanvas(GetMousePosition());int i=int((m.y-174)/34);
+                    if(m.y>=174&&m.x>=32&&m.x<1248&&i>=0&&i<12&&eventTop_+size_t(i)<events_.size())eventSelected_=eventTop_+size_t(i);
+                }
+                eventTop_=(eventSelected_/12)*12;return;
             }
             if(in.arrowUp()&&selected_)clickRow(selected_-1,false);
             if(in.arrowDown()&&selected_+1<page_.records.size())clickRow(selected_+1,false);
@@ -410,13 +466,22 @@ public:
         gfx::beginCanvas();
         DrawRectangle(0,0,int(gfx::W),int(gfx::H),gfx::rgb(0x141923));
         auto text=[](std::string_view s,float x,float y,float size=20,Color c=RAYWHITE){gfx::text(FontId::Ui,s,x,y,size,c);};
-        text(piano_?"GHX - fixed lane piano roll":timeline_?"GHX - paged timeline":"GHX - paged record editor",32,22,32);
+        text(eventView_?"GHX - event groups":piano_?"GHX - fixed lane piano roll":timeline_?"GHX - paged timeline":"GHX - paged record editor",32,22,32);
         text(clipped(display(source_),112),32,66,18,LIGHTGRAY);
         if(!error_.empty())text(clipped(error_,120),32,124,20,ORANGE);
         if(editor_){
             text("Original records: "+std::to_string(editor_->count())+"   Pending edits: "+std::to_string(editor_->edits())+"   Undo/redo: "+std::to_string(editor_->undoSteps())+"/"+std::to_string(editor_->redoSteps()),32,99);
             text(std::string(effective_?"Effective window [":"Original window [")+std::to_string(begin_)+", "+std::to_string(begin_+span_)+") ms   Page "+std::to_string(pageNumber_)+(page_.done?" / last":""),32,132);
-            if(piano_){
+            if(eventView_){
+                text("Embedded Psych event groups: "+std::to_string(events_.size()),32,154,16,LIGHTGRAY);
+                for(size_t i=eventTop_;i<events_.size()&&i<eventTop_+12;++i){
+                    float y=174+34*float(i-eventTop_);
+                    DrawRectangle(32,int(y),1216,32,gfx::rgb(i==eventSelected_?0x395b83:0x242d3b));
+                    text("#"+std::to_string(i),42,y+5,17);
+                    text(clipped(events_[i],115),160,y+5,17);
+                }
+                if(events_.empty())text("No embedded events. F7 inserts a group.",42,220,20,LIGHTGRAY);
+            }else if(piano_){
                 text("Raw lanes "+std::to_string(firstLane_)+".."+std::to_string(firstLane_+tracks_-1),42,161,16,LIGHTGRAY);
                 for(int track=0;track<tracks_;++track){
                     float y=rowTop_+trackHeight_*track;
@@ -507,19 +572,21 @@ public:
                 }
             }
         }
-        if(editor_&&timeline_&&playhead_>=double(begin_)&&playhead_<double(begin_+span_)){
+        if(editor_&&!eventView_&&timeline_&&playhead_>=double(begin_)&&playhead_<double(begin_+span_)){
             float x=timeLeft_+float((playhead_-double(begin_))/double(span_))*(timeRight_-timeLeft_);
             DrawLine(int(x),185,int(x),542,ORANGE);
         }
         text(clipped(status_,125),32,590,19,SKYBLUE);
         text(audioReady_?(playing_?"Audio: playing | Space stop":"Audio ready | Space play | click ruler seek"):"Audio unavailable/loading",800,66,15,LIGHTGRAY);
-        if(piano_)text("P / Tab: exit piano | [ ] lanes | right drag: rectangle | repeated click: cycle overlaps",32,690,15,LIGHTGRAY);
+        if(eventView_)text("G/Esc: return to notes | F4 edit group | F5 delete | F7 insert | B metadata",32,690,15,LIGHTGRAY);
+        else if(piano_)text("P/Tab: exit piano | [ ] lanes | right drag: rectangle | G events | B metadata",32,690,15,LIGHTGRAY);
+        else text("G: events | B: song metadata | P: piano roll",32,690,15,LIGHTGRAY);
         text("Ctrl+Z Undo   Ctrl+Y Redo   PgUp/PgDn Pages   F11 View   Tab Timeline   M Shift   Ctrl+A Select page",32,611,16,LIGHTGRAY);
         text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){
             DrawRectangle(80,220,1120,220,gfx::rgb(0x293449));DrawRectangleLines(80,220,1120,220,SKYBLUE);
-            const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":mode_==Mode::shift?"Shift selected records (integer ms)":mode_==Mode::lane?"Raw lane delta (integer)":mode_==Mode::sustain?"Sustain delta (integer ms)":"Window start (ms)";
+            const char* label=mode_==Mode::replace?"Replace exact JSON":mode_==Mode::appendNote?"Append exact JSON":mode_==Mode::appendSection?"Section number (zero based)":mode_==Mode::shift?"Shift selected records (integer ms)":mode_==Mode::lane?"Raw lane delta (integer)":mode_==Mode::sustain?"Sustain delta (integer ms)":mode_==Mode::eventReplace?"Replace exact event group JSON":mode_==Mode::eventAppend?"Append exact event group JSON":mode_==Mode::metadataKey?"Song field name (notes reserved)":mode_==Mode::metadataValue?"Exact JSON value":"Window start (ms)";
             text(label,106,245,26);
             text(clipped(field_,112),106,310,20);
             text("Enter apply | Esc cancel | Ctrl+A clear | Backspace | raw UTF-8 JSON (long records: CLI)",106,388,18,LIGHTGRAY);
