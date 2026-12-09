@@ -21,10 +21,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx_integration_test ghx_editor_test ghx-edit ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test gh_tests --parallel 2
+      - run: cmake --build build/ghx --target ghx_codec_test ghx_integration_test ghx_editor_test ghx-edit ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test gh_tests --parallel 2
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
       - run: build/ghx/ghx_integration_test build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: build/ghx/ghx_page_test build/ghx/fixtures/indexed.ghx
+      - run: build/ghx/ghx_codec_test
       - run: build/ghx/ghx_editor_test build/ghx/fixtures
       - run: build/ghx/ghx-pages build/ghx/fixtures/rev3.ghx 0 1000 --page-records 1 --index-mib 1
       - run: build/ghx/ghx-edit build/ghx/fixtures/edited.ghx list 0 1000
@@ -64,10 +65,11 @@ jobs:
         shell: pwsh
         run: |
           cmake -S . -B build/ghx -A x64 -DGH_ENABLE_GHX=ON -DGH_BUILD_TESTS=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
-      - run: cmake --build build/ghx --config Release --target ghx_integration_test ghx_editor_test ghx-edit ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test ghx-graphical-play godshand --parallel 2
+      - run: cmake --build build/ghx --config Release --target ghx_codec_test ghx_integration_test ghx_editor_test ghx-edit ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test ghx-graphical-play godshand --parallel 2
       - run: python tests/ghx_fixtures.py build/ghx/fixtures
       - run: build/ghx/Release/ghx_integration_test.exe build/ghx/fixtures/plain.ghx build/ghx/fixtures/indexed.ghx build/ghx/fixtures/corrupt.ghx build/ghx/fixtures/unsupported.ghx
       - run: build/ghx/Release/ghx_page_test.exe build/ghx/fixtures/indexed.ghx
+      - run: build/ghx/Release/ghx_codec_test.exe
       - run: build/ghx/Release/ghx_editor_test.exe build/ghx/fixtures
       - run: build/ghx/Release/ghx-edit.exe build/ghx/fixtures/edited.ghx list 0 1000
       - run: python tests/ghx_paged_gameplay_fixtures.py build/ghx/fixtures

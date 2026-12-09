@@ -1,3 +1,5 @@
+#include "raw_lzma.hpp"
+#include "context_model.hpp"
 #include "ghx/codec.hpp"
 #include "ieee.hpp"
 #include <algorithm>
@@ -54,6 +56,19 @@ I add(I a,I b) {
     check(!(b>0 && a>std::numeric_limits<I>::max()-b) &&
           !(b<0 && a<std::numeric_limits<I>::min()-b),"signed overflow");
     return a+b;
+}
+S raw_lzma(V data,std::size_t n) {
+    check(n>0 && n<=max_block && !data.empty() && data.size()<=max_block,"invalid raw LZMA2 bounds");
+    lzma_options_lzma opts{};
+    check(!lzma_lzma_preset(&opts,6),"invalid LZMA2 preset");
+    opts.dict_size=detail::raw_dictionary(n);
+    lzma_filter filters[]={{LZMA_FILTER_LZMA2,&opts},{LZMA_VLI_UNKNOWN,nullptr}};
+    S out(n+1,'\0');std::size_t ip=0,op=0;
+    auto r=lzma_raw_buffer_decode(filters,nullptr,
+        reinterpret_cast<const std::uint8_t*>(data.data()),&ip,data.size(),
+        reinterpret_cast<std::uint8_t*>(out.data()),&op,out.size());
+    check(r==LZMA_OK && ip==data.size() && op==n,"invalid raw LZMA2 termination");
+    out.resize(n);return out;
 }
 S standard(unsigned codec,V data,std::size_t n) {
     S out(n+1,'\0');
@@ -147,6 +162,27 @@ S arithmetic(V data,std::size_t n) {
             prefix=2*prefix+unsigned(bit);
         }
         byte=char(prefix-256); h=((h<<8)|(prefix-256))&0xffffff;
+    }
+    check(c.done() && code==0,"invalid arithmetic termination"); return out;
+}
+S high_context(V data,std::size_t n) {
+    Cursor c{data}; check(c.byte()==0,"invalid arithmetic prefix");
+    U code=0; for(unsigned i=0;i<4;++i) code=(code<<8)|c.byte();
+    U range=0xffffffffu;
+    check(code<range,"invalid arithmetic state");
+    detail::ContextModel model; S out(n,'\0');
+    for(auto& byte:out) {
+        unsigned prefix=1;
+        for(unsigned bitpos=0;bitpos<8;++bitpos) {
+            unsigned p=model.predict(prefix);
+            U bound=(range>>12)*p; bool bit=code>=bound;
+            if(bit) { code-=bound; range-=bound; } else range=bound;
+            while(range<(1u<<24)) { range<<=8; code=(code<<8)|c.byte(); }
+            check(code<range,"arithmetic state outside interval");
+            model.update(unsigned(bit));
+            prefix=2*prefix+unsigned(bit);
+        }
+        byte=char(prefix-256);model.finish(prefix-256);
     }
     check(c.done() && code==0,"invalid arithmetic termination"); return out;
 }
@@ -278,10 +314,29 @@ S mixed(V data,std::size_t n,bool compact) {
     }
     check(c.done(),"trailing mixed data"); return restore(rows,views,n);
 }
-S binary_numeric(V data,U rows) {
+std::vector<U> unpatch(Cursor& c,U count,unsigned width) {
+    check(width<=64,"invalid patched width");
+    std::vector<U> result(static_cast<std::size_t>(count),0);
+    unsigned acc=0,used=0;
+    for(auto& value:result)for(unsigned b=0;b<width;++b) {
+        if(!used){acc=c.byte();used=8;}
+        value|=U(acc&1)<<b;acc>>=1;--used;
+    }
+    check(!acc,"invalid patched padding");
+    auto exceptions=c.var();
+    check(exceptions<=count && (width<64 || exceptions==0),"invalid exception count");
+    U position=0; // one-based
+    for(U i=0;i<exceptions;++i) {
+        auto gap=c.var(),high=c.var();
+        check(gap && gap<=count-position && high && high<=(std::numeric_limits<U>::max()>>width),"invalid residual patch");
+        position+=gap;result[static_cast<std::size_t>(position-1)]|=high<<width;
+    }
+    return result;
+}
+S binary_numeric(V data,U rows,bool patched=false) {
     Cursor c{data};
     unsigned scale=c.byte(),style=c.byte(),order=c.byte(),method=c.byte();
-    check(scale<=12 && style<=2 && order<=3 && method<=2,"invalid binary numeric header");
+    check(scale<=12 && style<=2 && order<=3 && method<=(patched?3u:2u),"invalid binary numeric header");
     U factor=c.var();check(factor>=1 && factor<=1000000000000000000ULL,"invalid common factor");
     unsigned fixed=style==1?c.byte():0;
     V scales=style==2?c.take(static_cast<std::size_t>((rows+1)/2)):V{};
@@ -289,7 +344,8 @@ S binary_numeric(V data,U rows) {
     S out;I previous=0,gap=0;
     for(U base=0;base<rows;base+=128) {
         auto n=std::min<U>(128,rows-base);unsigned width=c.byte();
-        check(width<=(method==0?64u:method==1?63u:8u),"invalid binary width");
+        check(width<=((method==0 || method==3)?64u:method==1?63u:8u),"invalid binary width");
+        auto patches=method==3?unpatch(c,n,width):std::vector<U>{};
         V planes=method==2?c.take(static_cast<std::size_t>(n*width)):V{};
         unsigned acc=0,used=0;
         auto bit=[&]() {
@@ -301,7 +357,8 @@ S binary_numeric(V data,U rows) {
         };
         for(U j=0;j<n;++j) {
             U residual=0;
-            if(method==0) residual=read_bits(width);
+            if(method==3)residual=patches[static_cast<std::size_t>(j)];
+            else if(method==0) residual=read_bits(width);
             else if(method==2) {
                 for(unsigned b=0;b<width;++b) residual|=U(static_cast<unsigned char>(planes[b*n+j]))<<(8*b);
             } else {
@@ -339,17 +396,18 @@ S binary_numeric(V data,U rows) {
     }
     check(c.done(),"trailing binary numeric bytes");return out;
 }
-S ieee_numeric(V data,U rows) {
+S ieee_numeric(V data,U rows,bool patched=false) {
     Cursor c{data};
     unsigned style=c.byte(),predictor=c.byte(),method=c.byte();
-    check(style<=1 && predictor<=3 && method<=3,"invalid IEEE header");
+    check(style<=1 && predictor<=3 && method<=(patched?4u:3u),"invalid IEEE header");
     U previous=0,gap=0;S out;
     for(U base=0;base<rows;base+=128) {
         U n=std::min<U>(128,rows-base);
         unsigned m=method==3?c.byte():method;
-        check(m<=2,"invalid adaptive IEEE method");
-        unsigned width=m<2?c.byte():0;
-        check(width<=(m==0?64u:8u),"invalid IEEE width");
+        check(m<=2 || (method==4 && m==4),"invalid adaptive IEEE method");
+        unsigned width=(m<2 || m==4)?c.byte():0;
+        check(width<=((m==0 || m==4)?64u:8u),"invalid IEEE width");
+        auto patches=m==4?unpatch(c,n,width):std::vector<U>{};
         V plane=m==1?c.take(std::size_t(n*width)):V{};
         unsigned acc=0,used=0;
         auto bit=[&]() {
@@ -358,7 +416,8 @@ S ieee_numeric(V data,U rows) {
         };
         for(U j=0;j<n;++j) {
             U residual=0;
-            if(m==0)for(unsigned b=0;b<width;++b)residual|=U(bit())<<b;
+            if(m==4)residual=patches[static_cast<std::size_t>(j)];
+            else if(m==0)for(unsigned b=0;b<width;++b)residual|=U(bit())<<b;
             else if(m==1)for(unsigned b=0;b<width;++b)residual|=U(static_cast<unsigned char>(plane[b*n+j]))<<(8*b);
             else residual=c.var();
             U word=predictor==0?residual:predictor==1?(residual^previous):
@@ -372,7 +431,7 @@ S ieee_numeric(V data,U rows) {
     }
     check(c.done(),"trailing IEEE column");return out;
 }
-S entropy_numeric(V data,U rows) {
+S entropy_numeric(V data,U rows,bool high=false,bool compact=false) {
     Cursor c{data};
     unsigned style=c.byte(),predictor=c.byte(),shift=c.byte(),planes=c.byte();
     check(style<=1 && predictor<=5 && shift<=63 && planes<=(71-shift)/8,"invalid entropy header");
@@ -381,9 +440,10 @@ S entropy_numeric(V data,U rows) {
         unsigned w=c.byte();if(!w)continue;
         check(w<=8,"invalid entropy plane width");
         unsigned codec=c.byte();U stored=c.var(),n=(rows*w+7)/8;
-        check((codec==0 || codec==1 || codec==7 || codec==9 || codec==12) && stored>0 && stored<=n && n<=max_block,
+        check((codec==0 || codec==1 || codec==7 || codec==9 || codec==12 || (high && codec==20) || (compact && codec==21)) && stored>0 && stored<=n && n<=max_block,
               "invalid entropy plane framing");
-        auto raw=decode_block(codec,c.take(std::size_t(stored)),std::size_t(n));
+        auto payload=c.take(std::size_t(stored));
+        auto raw=codec==20?high_context(payload,std::size_t(n)):codec==21?raw_lzma(payload,std::size_t(n)):decode_block(codec,payload,std::size_t(n));
         unsigned acc=0,used=0;std::size_t j=0;
         for(auto& r:residual) {
             while(used<w){acc|=unsigned(static_cast<unsigned char>(raw[j++]))<<used;used+=8;}
@@ -407,21 +467,22 @@ S entropy_numeric(V data,U rows) {
     }
     return out;
 }
-S binary_columns(V data,std::size_t n,unsigned max_mode=1) {
+S binary_columns(V data,std::size_t n,unsigned max_mode=1,bool high=false,bool compact=false,bool patched=false) {
     Cursor c{data};U rows=c.var();
     check(rows>0 && rows<=n/8,"invalid binary row count");
     struct Entry {unsigned mode,codec;U length,stored;};
     std::array<Entry,5> entries{};
     for(unsigned i=0;i<5;++i) {
         auto& e=entries[i];e.mode=c.byte();e.codec=c.byte();e.length=c.var();e.stored=c.var();
-        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && subcodec(e.codec) &&
+        check(e.mode<=max_mode && (!e.mode || (i>=1 && i<=3)) && (subcodec(e.codec) || (high && e.codec==20) || (compact && e.codec==21)) &&
               e.stored>0 && e.stored<=e.length && e.length<=max_block,"invalid binary directory");
     }
     std::array<S,5> columns;std::array<V,5> views;U total=24;
     for(unsigned i=0;i<5;++i) {
         auto e=entries[i];
-        auto raw=decode_block(e.codec,c.take(static_cast<std::size_t>(e.stored)),static_cast<std::size_t>(e.length));
-        columns[i]=e.mode==3?entropy_numeric(raw,rows):e.mode==2?ieee_numeric(raw,rows):e.mode?binary_numeric(raw,rows):std::move(raw);views[i]=columns[i];
+        auto payload=c.take(static_cast<std::size_t>(e.stored));
+        auto raw=e.codec==20?high_context(payload,static_cast<std::size_t>(e.length)):e.codec==21?raw_lzma(payload,static_cast<std::size_t>(e.length)):decode_block(e.codec,payload,static_cast<std::size_t>(e.length));
+        columns[i]=e.mode==3?entropy_numeric(raw,rows,high,compact):e.mode==2?ieee_numeric(raw,rows,patched):e.mode?binary_numeric(raw,rows,patched):std::move(raw);views[i]=columns[i];
         total+=columns[i].size();check(total<=max_block,"expanded binary columns exceed limit");
     }
     check(c.done(),"trailing binary directory");return restore(rows,views,n);
@@ -455,6 +516,16 @@ std::string decode_block(unsigned codec,V data,std::size_t expected) {
         case 17: return binary_columns(data,expected,2);
         case 18: return binary_columns(data,expected,3);
         case 19: return cross_columns(data,expected);
+        case 20: return binary_columns(data,expected,3,true);
+        case 21: {
+            Cursor c{data};auto mode=c.byte();
+            if(mode==0)return raw_lzma(c.take(data.size()-c.pos),expected);
+            check(mode==1,"invalid raw LZMA2 mode");
+            auto size=c.little(4);check(size>=24 && size<=max_block,"invalid filtered LZMA2 size");
+            return restore_filtered(raw_lzma(c.take(data.size()-c.pos),std::size_t(size)),expected);
+        }
+        case 22: return binary_columns(data,expected,3,true,true);
+        case 23: return binary_columns(data,expected,3,true,true,true);
         case 11: case 15: return mixed(data,expected,codec==15);
         case 4: case 5: case 6: case 8: case 10: case 14: {
             Cursor c{data}; auto size=c.little(4);

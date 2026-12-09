@@ -8,3 +8,10 @@ Revision-3 reader and paged temporal directory support ported from upstream
 snapshots, exact editor transforms, JSON/event validation and resumable
 physical record pages are retained. Codec extensions and paged writer
 are separate integration tasks; this is not a complete upstream sync.
+
+Codec implementation (IDs 0–23) synchronized verbatim with standalone
+GHX ab5ee41be3e0247e4fc499251754a48de28f3f61: codec/encoder headers and
+sources, raw_lzma.hpp and context_model.hpp. Fork-specific reader,
+writer, temporal cursors and metadata/editor features are preserved.
+The forced codec test independently constructs explicit raw records and
+checks exact roundtrips for each supported ID, plus the absolute profile.
