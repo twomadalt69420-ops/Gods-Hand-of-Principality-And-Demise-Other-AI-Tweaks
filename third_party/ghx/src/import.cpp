@@ -18,6 +18,7 @@ namespace {
 using S=std::string;
 using V=std::string_view;
 using U=std::uint64_t;
+constexpr std::size_t max_meta=64u<<20;
 void check(bool b,const char* msg) {if(!b) throw std::runtime_error(msg);}
 void append(S& out,V value,std::size_t limit) {
     check(out.size()<=limit && value.size()<=limit-out.size(),"JSON value exceeds limit");out.append(value);
@@ -168,18 +169,21 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
 U pack_json(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options) {
     check(!std::filesystem::exists(destination),"destination already exists");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
-    U total;RecordDigest source_records;
+    U total;RecordDigest source_records;S expectedSkeleton;
     {
         std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create temporary GHX");
         Writer writer(out,options);
         auto scan=scan_json(source,[&](const NoteRecord& n){writer.append(n.section,n.json);source_records.add(n.section,n.json);},options.max_notes);
-        total=writer.finish(scan.skeleton);check(total==scan.notes,"writer count mismatch");
+        expectedSkeleton=std::move(scan.skeleton);
+        total=writer.finish(expectedSkeleton);check(total==scan.notes,"writer count mismatch");
         out.close();check(bool(out),"could not close GHX");
     }
     // Compare the exact ordered record stream, not merely its count.
     RecordDigest decoded;
     {
         Reader reader(candidate);
+        // Writer embeds the compact validated skeleton verbatim at this prefix.
+        check(reader.manifest_json().starts_with("{\"chart\":"+expectedSkeleton+",\"blocks\":["),"import metadata mismatch");
         check(reader.visit_all([&](const NoteRecord& n){decoded.add(n.section,n.json);},options.max_notes)==total,"verification failed");
     }
     check(decoded.finish()==source_records.finish(),"ordered source record digest mismatch");

@@ -678,6 +678,10 @@ GhxEditReport GhxEditor::exportJson(const fs::path& dest){
                 auto at=slots[slot].second;require(at>=cursor,"section order changed");
                 write(std::string_view(chart).substr(cursor,at-cursor));cursor=at;comma=false;opened=true;
             }
+            // Surrounding whitespace is an array separator, not part of the
+            // exported unit record; internal whitespace is kept exactly.
+            while(!note.empty()&&(note.front()==' '||note.front()=='\t'||note.front()=='\r'||note.front()=='\n'))note.remove_prefix(1);
+            while(!note.empty()&&(note.back()==' '||note.back()=='\t'||note.back()=='\r'||note.back()=='\n'))note.remove_suffix(1);
             if(comma)write(",");write(note);comma=true;recordHash(intended,{sec,note});++report.written;
         };
         std::vector<std::pair<uint64_t,const Impl::Addition*>> ordered;

@@ -223,7 +223,7 @@ int main(int argc,char** argv){
         GhxEditOptions metaLimit;metaLimit.historyBytes=1;GhxEditor boundedMeta(src,metaLimit);
         rejects([&]{boundedMeta.setSongField("offset","5");});check(!boundedMeta.songField("offset"),"metadata history budget");
         GhxEditor conversion(src);
-        conversion.erase(x);conversion.append(1,"[ 300.000000000000000001 ,2,0,\"X\",{\"keep\":1e-40}]");
+        conversion.erase(x);conversion.append(1,"  [ 300.000000000000000001 ,2,0,\"X\",{\"keep\":1e-40}]  ");
         conversion.setSongField("precision","1.000000000000000000001");
         auto jsonOut=dir/"edit-roundtrip.json",ghxOut=dir/"edit-roundtrip.ghx";fs::remove(jsonOut);fs::remove(ghxOut);
         auto jr=conversion.exportJson(jsonOut);check(jr.written==5&&jr.removed==1&&jr.added==1,"JSON edit export count");

@@ -108,6 +108,12 @@ jobs:
           grep -F '[ghx-editor] Saved 5 records:' build/ghx/editor.log
           build/ghx/ghx-edit build/ghx/editor-copy.ghx list 0 1000 > build/ghx/editor-copy.txt
           test "$(wc -l < build/ghx/editor-copy.txt)" -eq 5
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --editor-export build/ghx/editor-copy.json --quit-after 18 > build/ghx/editor-json.log 2>&1
+          cat build/ghx/editor-json.log
+          grep -F '[ghx-editor] Saved 5 records:' build/ghx/editor-json.log
+          build/ghx/ghx-edit build/ghx/editor-copy.json import-json build/ghx/editor-roundtrip.ghx
+          build/ghx/ghx-edit build/ghx/editor-roundtrip.ghx list 0 1000 > build/ghx/editor-roundtrip.txt
+          test "$(wc -l < build/ghx/editor-roundtrip.txt)" -eq 5
 
       - name: GHX timeline displays individual records
         run: |

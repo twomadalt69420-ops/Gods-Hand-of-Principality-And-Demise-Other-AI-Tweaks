@@ -195,3 +195,9 @@ and order survive, although insignificant metadata whitespace may change
 on import. Output is verified with a second streaming scan and published
 only via a no-overwrite hard link. The existing note, index, block and
 manifest budgets still apply; supported input is Psych song.notes format.
+
+F12 exports the current effective chart directly as a fresh sibling JSON
+file from either note or event view. The existing background save worker
+performs verification before publication. Automated --editor-export now
+accepts either .ghx or .json. Whitespace outside the note's opening and
+closing brackets is treated as an array separator, not part of its identity.

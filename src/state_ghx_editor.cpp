@@ -270,14 +270,15 @@ class GhxEditorState final:public State {
         }
         mode_=Mode::none;
     }
-    void save(fs::path dest={}){
+    void save(fs::path dest={},bool json=false){
         stopPlayback();
         if(dest.empty()){
             auto base=source_.parent_path()/source_.stem();
-            dest=base;dest+="-edited.ghx";
+            const std::string extension=json?".json":".ghx";
+            dest=base;dest+="-edited"+extension;
             for(unsigned n=2;fs::exists(fs::symlink_status(dest));++n){
                 if(n>10000)throw std::runtime_error("too many edited copies");
-                dest=base;dest+="-edited-"+std::to_string(n)+".ghx";
+                dest=base;dest+="-edited-"+std::to_string(n)+extension;
             }
         }
         // Move exclusive ownership to worker; no concurrent edits.
@@ -286,7 +287,7 @@ class GhxEditorState final:public State {
             try {
                 ghx::WriterOptions options;options.max_notes=1000000000ULL;options.workers=2;
                 if(absolute)options.profile=ghx::CompressionProfile::absolute;
-                auto r=e->save(dest,options,!absolute);
+                auto r=dest.extension()==".json"?e->exportJson(dest):e->save(dest,options,!absolute);
                 msg="Saved "+std::to_string(r.written)+" records: "+display(dest)+" (reused "+std::to_string(r.reusedBlocks)+" blocks)";
             }catch(const std::exception& ex){msg=std::string("Save failed: ")+ex.what();}
             return Saved{std::move(e),std::move(msg)};
@@ -321,7 +322,7 @@ public:
                     static_cast<unsigned long long>(editor_->count()),page_.records.size());
                 if(!a.autoRun.editorExport.empty()){
                     auto dest=nativePath(a.autoRun.editorExport);
-                    if(dest.extension()!=".ghx")throw std::runtime_error("GHX editor export requires a .ghx destination");
+                    if(dest.extension()!=".ghx"&&dest.extension()!=".json")throw std::runtime_error("GHX editor export requires a .ghx or .json destination");
                     save(dest);return;
                 }
             }catch(const std::exception& e){error_=e.what();if(!a.autoRun.editorExport.empty())a.quit=true;}
@@ -373,6 +374,7 @@ public:
                 if(ctrl&&in.pressed(KEY_Z)){if(editor_->undo()){refreshEdits();status_="Edit undone";}}
                 else if(ctrl&&in.pressed(KEY_Y)){if(editor_->redo()){refreshEdits();status_="Edit redone";}}
                 else if(in.pressed(KEY_F2))save();
+                else if(in.pressed(KEY_F12))save({},true);
                 else if(in.pressed(KEY_F4)){
                     if(events_.empty())throw std::runtime_error("select an event group");
                     if(events_[eventSelected_].size()>((1u<<20)-4))throw std::runtime_error("event too large for GUI; use CLI");
@@ -435,6 +437,7 @@ public:
             else if(ctrl&&in.pressed(KEY_Z)){bool ok=editor_->undo();if(ok)refreshEdits();status_=ok?"Edit undone":"Nothing to undo";}
             else if(ctrl&&in.pressed(KEY_Y)){bool ok=editor_->redo();if(ok)refreshEdits();status_=ok?"Edit redone":"Nothing to redo";}
             else if(in.pressed(KEY_F2))save();
+                else if(in.pressed(KEY_F12))save({},true);
             else if((in.pressed(KEY_F3)||in.pressed(KEY_PAGE_DOWN))&&!page_.done)next();
             else if(in.pressed(KEY_PAGE_UP))previous();
             else if(in.pressed(KEY_F4)){if(multi_.size()!=1)throw std::runtime_error("select one record for exact JSON edit");auto n=editor_->effective(selected());field(Mode::replace,n?*n:page_.records[selected_].json);}
@@ -582,7 +585,7 @@ public:
         else if(piano_)text("P/Tab: exit piano | [ ] lanes | right drag: rectangle | G events | B metadata",32,690,15,LIGHTGRAY);
         else text("G: events | B: song metadata | P: piano roll",32,690,15,LIGHTGRAY);
         text("Ctrl+Z Undo   Ctrl+Y Redo   PgUp/PgDn Pages   F11 View   Tab Timeline   M Shift   Ctrl+A Select page",32,611,16,LIGHTGRAY);
-        text("Arrows: window / select    F2 Save copy    F3 Next page    F4 Replace    F5 Delete    F6 Revert",32,633,18);
+        text("Arrows: window / select    F2 Save GHX    F12 JSON    F3 Next    F4 Replace    F5 Delete    F6 Revert",32,633,18);
         text(std::string("F7 Append    F8 Clear    F9 Go to time    F10 Profile: ")+(absolute_?"absolute":"balanced")+"    Esc Exit",32,662,18);
         if(mode_!=Mode::none){
             DrawRectangle(80,220,1120,220,gfx::rgb(0x293449));DrawRectangleLines(80,220,1120,220,SKYBLUE);
