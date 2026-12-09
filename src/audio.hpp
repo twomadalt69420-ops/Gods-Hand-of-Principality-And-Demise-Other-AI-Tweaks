@@ -42,7 +42,7 @@ public:
     static constexpr int kRate = 44100;
     enum Track { kInst = 0, kVoicePlayer = 1, kVoiceOpponent = 2, kTrackCount = 3 };
 
-    bool init();
+    bool init(bool useDevice=true); // false selects the existing steady-clock fallback
     void shutdown();
     bool audioOk() const { return audioOk_; }
 

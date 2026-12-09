@@ -321,6 +321,7 @@ int App::run(int argc, char** argv) {
             autoRun.song = next();
             if (i + 1 < argc && argv[i + 1][0] != '-') autoRun.diff = next();
         } else if (!std::strcmp(a, "--human")) autoRun.botplay = false;
+        else if (!std::strcmp(a, "--automation-wall-clock")) autoRun.wallClock = true;
         else if (!std::strcmp(a, "--state")) { autoRun.enabled = true; autoRun.state = next(); }
         else if (!std::strcmp(a, "--shots")) autoRun.shots = parseList(next());
         else if (!std::strcmp(a, "--press")) {
@@ -404,6 +405,10 @@ int App::run(int argc, char** argv) {
         else if (!std::strcmp(a, "--render")) renderCli = true;  // record the --autoplay song to renders/
         else if (!std::strcmp(a, "--autochart")) autoChartCli = true;  // the --autoplay song with an AutoChart
         else if (!std::strcmp(a, "--size")) std::sscanf(next(), "%dx%d", &winW_, &winH_);  // e.g. 2400x1080
+    }
+    if(autoRun.wallClock && (autoRun.song.empty() || !autoRun.enabled || renderCli || !autoRun.botplay)){
+        std::fprintf(stderr,"--automation-wall-clock requires non-rendering bot autoplay\n");
+        return 2;
     }
     if (!checkScriptsDir.empty()) return checkScripts(checkScriptsDir);  // --check-scripts <folder>
     if (!countFlp.empty()) {  // --count-flp <project.flp> [--with-muted] [--sha256] [--no-patterns]
@@ -584,7 +589,8 @@ int App::run(int argc, char** argv) {
         GhAudioPeriods = kPeriods[l];
     }
     InitAudioDevice();
-    mixer.init();
+    mixer.init(!autoRun.wallClock);
+    if(autoRun.wallClock)std::printf("[automation] using steady-clock mixer fallback\n");
     sfxInit();
     applyVolumes();
     gfx::init(base);

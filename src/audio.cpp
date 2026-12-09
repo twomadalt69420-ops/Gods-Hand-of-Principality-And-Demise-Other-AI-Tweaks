@@ -71,14 +71,14 @@ static void streamCallback(void* buffer, unsigned int frames) {
     else std::memset(buffer, 0, size_t(frames) * 2 * sizeof(float));
 }
 
-bool Mixer::init() {
+bool Mixer::init(bool useDevice) {
     due_[0].reserve(16384);
     due_[1].reserve(16384);
     g_mixer = this;
     startAudioDecoders();
     for (auto& v : trackVol_) v.store(1.0f);
     audioOk_ = false;
-    if (!IsAudioDeviceReady()) return false;
+    if (!useDevice || !IsAudioDeviceReady()) return false;
     auto* s = new AudioStream(LoadAudioStream(kRate, 32, 2));
     if (!IsAudioStreamValid(*s)) {
         delete s;

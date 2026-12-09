@@ -111,9 +111,11 @@ jobs:
 
       - name: Paged Psych opt-in script and native/external events
         run: |
-          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-psych Normal --quit-after 18 > build/ghx/psych.log 2>&1
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --autoplay custom:songs/ghx-psych Normal --automation-wall-clock --quit-after 18 > build/ghx/psych.log 2>&1
           cat build/ghx/psych.log
+          grep -F '[automation] using steady-clock mixer fallback' build/ghx/psych.log
           grep -F 'GHX_LUA_ADMITTED' build/ghx/psych.log
+          grep -F 'GHX_LUA_UPDATE_ENTER:' build/ghx/psych.log
           grep -F 'GHX_LUA_WINDOW_OK' build/ghx/psych.log
           grep -F 'GHX_LUA_SPEED_EVENT' build/ghx/psych.log
           grep -F 'GHX_LUA_EXTERNAL_EVENT' build/ghx/psych.log

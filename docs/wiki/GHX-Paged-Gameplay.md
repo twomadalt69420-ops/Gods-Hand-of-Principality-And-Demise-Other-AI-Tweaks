@@ -151,3 +151,12 @@ They are not checkpoint rewinds. Psych scenes and charts with events do
 not expose these options; scene/mixer/script checkpoint restoration and
 an arbitrary graphical timeline control remain future work. The graphical
 menu path still requires interactive validation.
+
+The graphical CI's Psych-script fixture uses `--automation-wall-clock` to
+select the mixer's existing steady-clock fallback during bot autoplay. A
+virtual ALSA null sink can consume audio far faster than wall time, skipping
+an entire short fixture before Lua's first frame. The test still executes the
+normal Freeplay, paging, Psych callbacks, and exact judgement path; it does
+not test synchronization against a real audio device. The separate ordinary
+Freeplay mixer smoke test remains unchanged. This option is restricted to
+non-rendering bot autoplay; it is not an ordinary gameplay setting.
