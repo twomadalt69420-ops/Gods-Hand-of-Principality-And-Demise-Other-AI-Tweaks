@@ -45,6 +45,7 @@ public:
         check(EVP_DigestUpdate(ctx.get(),header.data(),header.size())==1 &&
               EVP_DigestUpdate(ctx.get(),note.data(),note.size())==1,"record hash update failed");
     }
+    void bytes(V value){check(EVP_DigestUpdate(ctx.get(),value.data(),value.size())==1,"stream hash failed");}
     std::array<unsigned char,32> finish(){
         std::array<unsigned char,32> result{};unsigned len=0;
         check(EVP_DigestFinal_ex(ctx.get(),result.data(),&len)==1 && len==32,"record hash failed");return result;
@@ -258,6 +259,7 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
     Parser parser(in,visitor,budget,sections);auto skeleton=parser.parse();
     validate_json_value(skeleton);return {parser.count(),std::move(skeleton)};
 }
+using StageReplay=std::function<JsonScanResult(const NoteVisitor&,const SectionVisitor&)>;
 using HistogramProvider=std::function<ModelHistogram(const std::filesystem::path&,Reader&,U)>;
 static ModelHistogram scan_training_histogram(Reader& baseline,U budget,U* scanned=nullptr){
     ModelHistogram histogram{};U count=0;
@@ -301,7 +303,8 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
             std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,
             const std::filesystem::path* reuse,bool preserve_trained=false,const SourceSnapshot* snapshot=nullptr,const std::function<void()>& before_publish={},
             const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure_trained={},
-            const HistogramProvider& load_histogram={}) {
+            const HistogramProvider& load_histogram={},const StageReplay& staged={}) {
+    check(!staged||(!reuse&&!snapshot),"staged input cannot use layout reuse");
     check(!force_models||train_models,"force models requires training");
     check((!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit)||((!train_models||configure_trained)&&!reuse&&!snapshot),"checkpoint cannot use unconfigured training or layout reuse");
     check(!train_models||(options.compact_blocks&&options.page_rows&&!options.models),"training requires compact paged baseline");
@@ -346,6 +349,9 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
             check(!expectedSkeleton.empty(),"missing cached skeleton");
             if(options.section_rows)snapshot->replay(sections);
             parsed=snapshot->notes;
+        }else if(staged){
+            auto replay=staged(notes,sections);expectedSkeleton=std::move(replay.skeleton);parsed=replay.notes;
+            validate_json_value(expectedSkeleton);
         }else{
             std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open source JSON");
             Parser parser(in,notes,options.max_notes,sections);
@@ -429,6 +435,82 @@ void different(const fs::path& a,const fs::path& b){
     check(fs::weakly_canonical(a)!=fs::weakly_canonical(b),"checkpoint paths must differ");
     if(fs::exists(a) && fs::exists(b))check(!fs::equivalent(a,b),"aliased checkpoint paths");
 }
+// GXST v1 is a source-bound, explicit-event cache; hashes are not signatures.
+class StagedInput {
+    std::ifstream in;
+    U end=0,notes=0,sections=0;
+    S root,events_hash;
+    S read(std::size_t n){
+        check(n<=static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max()),"GXST read exceeds native range");
+        S value(n,'\0');check(bool(in.read(value.data(),static_cast<std::streamsize>(n))),"truncated GXST");return value;
+    }
+    void seek(U offset){
+        check(offset<=U(std::numeric_limits<std::streamoff>::max()),"GXST seek exceeds native range");
+        in.clear();in.seekg(static_cast<std::streamoff>(offset));check(bool(in),"GXST seek failed");
+    }
+    static S digest_string(RecordDigest& d){
+        auto bytes=d.finish();return S(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+    }
+public:
+    StagedInput(const fs::path& path,const std::array<unsigned char,32>& source,U limit):in(path,std::ios::binary){
+        check(bool(in),"cannot open GXST");
+        in.seekg(0,std::ios::end);auto extent=in.tellg();
+        check(extent>=std::streamoff(141),"truncated GXST");U length=static_cast<U>(extent);
+        seek(0);auto header=read(40);
+        check(V(header).substr(0,8)==V("GXST\x01\0\0\0",8)&&
+              V(header).substr(8)==V(reinterpret_cast<const char*>(source.data()),source.size()),"GXST source mismatch");
+        seek(length-100);auto footer=read(100);
+        check(footer.substr(0,4)=="GXSE","invalid GXST footer");
+        end=journal_int(footer,4,8);auto root_size=journal_int(footer,12,8);
+        notes=journal_int(footer,20,8);sections=journal_int(footer,28,8);
+        check(end>=40&&end<=length-100&&root_size>0&&root_size==length-100-end&&
+              root_size<=limits::manifest_bytes()&&notes<=limit&&sections<=0x100000000ULL,"invalid GXST extent or budget");
+        events_hash=footer.substr(36,32);seek(end);root=read(static_cast<std::size_t>(root_size));
+        check(binary_digest(root)==footer.substr(68,32),"GXST root checksum mismatch");
+        validate_json_value(root);
+        S empty="[]";std::istringstream input(root);const NoteVisitor no_notes;
+        Parser parser(input,no_notes,0,{},0,false,&empty);(void)parser.parse();
+        seek(40);RecordDigest h;U remaining=end-40;
+        while(remaining){auto n=static_cast<std::size_t>(std::min<U>(remaining,1u<<20));h.bytes(read(n));remaining-=n;}
+        check(digest_string(h)==events_hash,"GXST event checksum mismatch");
+    }
+    U section_count()const{return sections;}
+    JsonScanResult replay(const NoteVisitor& emit,const SectionVisitor& emit_section){
+        seek(40);U pos=40,seen=0,section=0;bool has_notes=false;
+        RecordDigest h;S skeletons="[";
+        while(pos<end){
+            check(end-pos>=13,"truncated GXST event");
+            auto head=read(13);pos+=13;h.bytes(head);
+            unsigned kind=static_cast<unsigned char>(head[0]);
+            auto ordinal=journal_int(head,1,4),n=journal_int(head,5,8);
+            check(kind<=1&&ordinal==section&&section<sections&&n>0&&n<=end-pos&&
+                  n<=(kind==0?max_note:limits::manifest_bytes()),"invalid GXST event");
+            auto payload=read(static_cast<std::size_t>(n));pos+=n;h.bytes(payload);
+            if(kind==0){
+                check(seen<notes,"GXST note count exceeded");validate_note_json(payload);
+                if(emit)emit({static_cast<std::uint32_t>(ordinal),payload});
+                ++seen;has_notes=true;
+            }else{
+                validate_json_value(payload);
+                // Parse the lexical skeleton with the same bounded parser.
+                S page="["+payload+"]";bool matched=false;
+                scan_section_page(page,section,[&](std::uint32_t id,V sec){
+                    check(id==section&&sec==payload&&!matched,"invalid GXST section skeleton");matched=true;
+                });
+                check(matched,"missing GXST section");
+                // Section membership is independently checked by the final Reader.
+                if(emit_section)emit_section(static_cast<std::uint32_t>(ordinal),payload);
+                else{if(section)append(skeletons,",",limits::manifest_bytes());append(skeletons,payload,limits::manifest_bytes());}
+                ++section;has_notes=false;
+            }
+        }
+        check(seen==notes&&section==sections&&!has_notes&&digest_string(h)==events_hash,"GXST event count or digest mismatch");
+        append(skeletons,"]",limits::manifest_bytes());
+        std::istringstream input(root);const NoteVisitor no_notes;
+        Parser parser(input,no_notes,0,{},0,false,&skeletons);
+        auto result=parser.parse();validate_json_value(result);return {seen,std::move(result)};
+    }
+};
 struct ResumeLock {
     fs::path path;
     explicit ResumeLock(fs::path p):path(std::move(p)){check(fs::create_directory(path),"checkpoint locked");}
@@ -550,13 +632,59 @@ public:
     void finish(){check(position>=old_end,"journal contains excess frames");}
 };
 }
+StageResult build_stage(const fs::path& source,const fs::path& destination,U budget){
+    different(source,destination);
+    check(fs::symlink_status(destination).type()==fs::file_type::not_found,"stage destination exists");
+    const auto fingerprint=source_digest(source);
+    Temp temp(destination);auto candidate=temp.dir/"stage";
+    U notes=0,sections=0,position=0;RecordDigest events,records,metadata;
+    S root;
+    {
+        std::ifstream in(source,std::ios::binary);check(bool(in),"cannot open stage source");
+        std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create GXST");
+        auto write=[&](V data){
+            check(data.size()<=UINT64_MAX-position,"GXST extent overflow");
+            out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"GXST write failed");position+=data.size();
+        };
+        S head("GXST\x01\0\0\0",8);head.append(reinterpret_cast<const char*>(fingerprint.data()),fingerprint.size());write(head);
+        auto event=[&](unsigned kind,std::uint32_t ordinal,V data){
+            check(!data.empty()&&data.size()<=(kind==0?max_note:limits::manifest_bytes()),"GXST event exceeds bounds");
+            S h(1,char(kind));journal_le(h,ordinal,4);journal_le(h,data.size(),8);write(h);write(data);events.bytes(h);events.bytes(data);
+        };
+        const NoteVisitor nv=[&](const NoteRecord& n){
+            check(n.section==sections&&notes<budget,"GXST source note order mismatch");
+            event(0,n.section,n.json);records.add(n.section,n.json);++notes;
+        };
+        const SectionVisitor sv=[&](std::uint32_t id,V sec){
+            check(id==sections,"GXST source section order mismatch");validate_json_value(sec);
+            event(1,id,sec);metadata.add(id,sec);++sections;
+        };
+        Parser parser(in,nv,budget,sv,0,true);root=parser.parse();validate_json_value(root);
+        check(parser.count()==notes,"GXST source count mismatch");
+        auto event_end=position;write(root);
+        S footer="GXSE";journal_le(footer,event_end,8);journal_le(footer,root.size(),8);journal_le(footer,notes,8);journal_le(footer,sections,8);
+        auto digest=events.finish();footer.append(reinterpret_cast<const char*>(digest.data()),digest.size());footer+=binary_digest(root);write(footer);
+        out.close();check(bool(out),"GXST close failed");
+    }
+    // A stage is disposable local cache state. Verify every event and both
+    // ordered digests independently before exclusive publication.
+    {
+        StagedInput replay(candidate,fingerprint,budget);RecordDigest actual,actual_metadata;
+        auto r=replay.replay([&](const NoteRecord& n){actual.add(n.section,n.json);},
+            [&](std::uint32_t id,V sec){actual_metadata.add(id,sec);});
+        check(r.notes==notes&&replay.section_count()==sections&&r.skeleton==root&&
+              actual.finish()==records.finish()&&actual_metadata.finish()==metadata.finish(),"GXST roundtrip mismatch");
+    }
+    check(source_digest(source)==fingerprint,"source changed during staging");
+    fs::create_hard_link(candidate,destination);return {notes,sections,fs::file_size(destination)};
+}
 ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination,const fs::path& journal,
-                              WriterOptions options,U stop_after,std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models){
+                              WriterOptions options,U stop_after,std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,const fs::path& stage){
     check(options.workers>=1&&options.workers<=4&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit,
           "invalid native checkpoint options");
     check(!force_models||train_models,"force models requires training");
     check(!train_models||(options.compact_blocks&&options.page_rows),"checkpoint training requires compact paged baseline");
-    const bool window_mode=options.adaptive_blocks||options.workers>1;
+    const bool window_mode=options.adaptive_blocks||options.workers>1||!stage.empty();
     check(options.block_size>0&&options.block_size<=max_block&&options.page_rows<=4096&&options.section_rows<=4096&&
           (!options.compact_blocks||options.page_rows)&&(!options.section_rows||(options.compact_blocks&&options.page_rows))&&
           (!options.directory_groups||(options.compact_blocks&&options.page_rows&&(options.directory_groups==16||options.directory_groups==64||options.directory_groups==256))),
@@ -572,16 +700,29 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
         different(source,histogram_path);different(destination,histogram_path);different(journal,histogram_path);
         different(lock_path,histogram_path);different(trained_path,histogram_path);
     }
+    if(!stage.empty()){
+        different(stage,source);different(stage,destination);different(stage,journal);different(stage,lock_path);
+        if(train_models){different(stage,trained_path);different(stage,histogram_path);}
+    }
     ResumeLock lock(lock_path);
     auto fingerprint=source_digest(source);
+    std::unique_ptr<StagedInput> staged;
+    std::array<unsigned char,32> stage_fingerprint{};
+    StageReplay replay;
+    if(!stage.empty()){
+        stage_fingerprint=source_digest(stage);
+        staged=std::make_unique<StagedInput>(stage,fingerprint,options.max_notes);
+        replay=[&](const NoteVisitor& n,const SectionVisitor& s){return staged->replay(n,s);};
+    }
     // Native lexical parser and encoder are deliberately a separate journal
     // namespace from Python. No ABI or platform-dependent struct dump.
-    S header("GXNJ\x01\0\0\0",8);if(window_mode)header[4]=2;
+    S header("GXNJ\x01\0\0\0",8);if(window_mode)header[4]=2;if(staged)header[4]=4;
     header.append(reinterpret_cast<const char*>(fingerprint.data()),fingerprint.size());
     for(U value:{U(options.profile),U(options.block_size),U(options.page_rows),U(options.indexed),
                  U(options.compact_blocks),U(options.compressed_manifest),U(options.section_rows),
                  U(options.directory_groups),options.max_notes})journal_le(header,value,8);
     if(window_mode)journal_le(header,U(options.adaptive_blocks),8);
+    if(staged)header.append(reinterpret_cast<const char*>(stage_fingerprint.data()),stage_fingerprint.size());
     header+=binary_digest(header);
     NativeJournal saved(journal,header);ResumeResult result;
     options.reuse_identical_blocks=false;
@@ -651,12 +792,13 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
         opts.checkpoint_commit=[&](V raw,U rows,const std::vector<S>& frames){trained->commit_window(raw,rows,frames,trained_stop);};
         result.training_started=true;
     };
-    auto unchanged=[&](){check(source_digest(source)==fingerprint,"source changed during compression");};
+    auto unchanged=[&](){check(source_digest(source)==fingerprint,"source changed during compression");
+        if(staged)check(source_digest(stage)==stage_fingerprint,"stage changed during compression");};
     try{
         result.notes=pack_json_impl(source,destination,options,verify_index_bytes,verify_cache_bytes,train_models,force_models,nullptr,false,nullptr,
             [&](){saved.finish();if(trained)trained->finish();unchanged();},
             train_models?std::function<void(const fs::path&,WriterOptions&)>(configure):std::function<void(const fs::path&,WriterOptions&)>{},
-            train_models?HistogramProvider(load_histogram):HistogramProvider{});
+            train_models?HistogramProvider(load_histogram):HistogramProvider{},replay);
     }catch(const PauseResume&){unchanged();result.paused=true;}
     result.reused_blocks=saved.reused;result.new_blocks=saved.added;result.repaired_tail=saved.repaired;
     if(trained){result.trained_reused_blocks=trained->reused;result.trained_new_blocks=trained->added;result.repaired_tail=result.repaired_tail||trained->repaired;}

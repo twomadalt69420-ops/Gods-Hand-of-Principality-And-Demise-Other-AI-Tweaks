@@ -2,6 +2,8 @@
 """Fork native checkpoint conformance on all supported indexed layouts."""
 import argparse
 import json
+import hashlib
+import struct
 import random
 from pathlib import Path
 import subprocess
@@ -130,4 +132,52 @@ def main():
             call(*args,"--force-models",ok=False);assert not out.exists()
             histogram_path.unlink();trained_path.unlink();journal.unlink();plain.unlink()
             print(json.dumps({"trained":True,"layout":layout,"notes":limit,"verified":True}),flush=True)
+        # GXST v1: independent canonical event bytes, native lexical preservation,
+        # stage-bound v4 journals, and recovery with trained models.
+        limit=2000
+        src.write_bytes(source)
+        stage=root/"chart.gxst";canonical=root/"canonical.gxst"
+        built=json.loads(call(src,"stage-json",stage));assert built["valid"] and built["actual_notes"]==limit
+        raw=stage.read_bytes()
+        chart=json.loads(source);events=bytearray()
+        for ordinal,section in enumerate(chart["song"]["notes"]):
+            for note in section["sectionNotes"]:
+                data=json.dumps(note,separators=(",",":")).encode()
+                events+=struct.pack("<BIQ",0,ordinal,len(data))+data
+            section["sectionNotes"]=[]
+            data=json.dumps(section,separators=(",",":")).encode()
+            events+=struct.pack("<BIQ",1,ordinal,len(data))+data
+        sections=len(chart["song"]["notes"]);chart["song"]["notes"]=[]
+        skeleton=json.dumps(chart,separators=(",",":")).encode()
+        expected=b"GXST\x01\0\0\0"+hashlib.sha256(source).digest()+events+skeleton+struct.pack("<4sQQQQ32s32s",b"GXSE",40+len(events),len(skeleton),limit,sections,hashlib.sha256(events).digest(),hashlib.sha256(skeleton).digest())
+        assert raw==expected
+        canonical.write_bytes(expected)
+        for trained in (False,True):
+            flags=["--profile","fast","--block-size",8192,"--page-rows",4,"--section-rows",1,"--directory-groups",64,"--adaptive-blocks"]
+            if trained:flags+=["--force-models"]
+            args=[src,"import-json",out,*flags,"--checkpoint",journal,"--stage",canonical]
+            first=json.loads(call(*args,"--workers",4,"--stop-after-blocks",2))
+            assert first["paused"] and not out.exists() and journal.read_bytes()[:8]==b"GXNJ\x04\0\0\0"
+            result=json.loads(call(*args,"--workers",1))
+            assert result["valid"] and result["reused_blocks"]==2
+            call(src,"import-json",plain,*flags,"--workers",1)
+            ref=plain.read_bytes();assert out.read_bytes()==ref
+            call(out,"export-json",export);assert export.read_bytes()==source;export.unlink();out.unlink()
+            result=json.loads(call(*args,"--workers",2));assert result["new_blocks"]==0 and out.read_bytes()==ref;out.unlink()
+            damaged=bytearray(expected);damaged[53]^=1;canonical.write_bytes(damaged)
+            call(*args,ok=False);assert not out.exists();canonical.write_bytes(expected)
+            call(src,"import-json",out,*flags,"--checkpoint",journal,ok=False)
+            src.write_bytes(source+b"\n");call(*args,ok=False);src.write_bytes(source)
+            journal.unlink();plain.unlink()
+            if trained:
+                Path(str(journal)+".trained").unlink();Path(str(journal)+".histogram").unlink()
+            print(json.dumps({"stage":True,"trained":trained,"notes":limit,"verified":True}),flush=True)
+        stage.unlink();canonical.unlink()
+        # The native stage also preserves note whitespace and number lexemes.
+        limit=3
+        lexical=b'{"song":{"notes":[{"sectionNotes":[[0.00, 1, 0],[1E-2,2,0],[1,3,0]]}]}}'
+        src.write_bytes(lexical)
+        call(src,"stage-json",stage)
+        call(src,"import-json",out,"--checkpoint",journal,"--stage",stage,"--page-rows",4)
+        call(out,"export-json",export);assert export.read_bytes()==lexical
 if __name__=="__main__":main()

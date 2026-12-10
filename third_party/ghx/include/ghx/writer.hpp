@@ -69,7 +69,11 @@ struct ResumeResult {std::uint64_t notes=0,reused_blocks=0,new_blocks=0;bool pau
 ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem::path&,
                              const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0,
                              std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,
-                             bool train_models=false,bool force_models=false);
+                             bool train_models=false,bool force_models=false,
+                             const std::filesystem::path& stage={});
+struct StageResult {std::uint64_t notes=0,sections=0;std::uintmax_t bytes=0;};
+StageResult build_stage(const std::filesystem::path& source,const std::filesystem::path& destination,
+                        std::uint64_t budget=default_note_budget);
 // Write a candidate using histograms from an independently verified rev4
 // baseline. Caller owns the private temporary stream and must verify the
 // output against the intended ordered records before publication.
