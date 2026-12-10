@@ -292,6 +292,34 @@ def main():
             lock=work/"lock";lock.mkdir();call(*args,ok=False);lock.rmdir()
             reference.unlink()
             print(json.dumps({"prefix":True,"adaptive":adaptive,"notes":limit,"chunks":len(rows),"verified":True}),flush=True)
+        # Exhaustive search checkpoint: ungrouped intermediates, grouped
+        # candidates and trained layouts. Pause after atomic commits.
+        opt=root/"opt.ghx";ref=root/"opt-reference.ghx";work=root/"optimizer"
+        flags=["--block-sizes","8192","--page-targets","4","--section-targets","0,1","--group-targets","0,16","--profiles","fast","--train-models"]
+        args=[src,"optimize-json",opt,*flags,"--checkpoint-workspace",work]
+        p=json.loads(call(*args,"--stop-after-candidates",3))
+        assert p["paused"] and p["checkpoint_saved"]==3 and not opt.exists()
+        q=json.loads(call(*args,"--stop-after-candidates",2))
+        assert q["paused"] and q["checkpoint_reused"]==3 and q["checkpoint_saved"]==2 and not opt.exists()
+        result=json.loads(call(*args,"--workers",1))
+        assert result["valid"] and result["checkpoint_reused"]==5 and result["notes"]==limit
+        expected=json.loads(call(src,"optimize-json",ref,*flags,"--workers",1))
+        keys=("notes","bytes","candidates","block_size","page_rows","section_rows","directory_groups","revision","base_revision","profile","adaptive","compressed_manifest")
+        assert all(result[k]==expected[k] for k in keys) and opt.read_bytes()==ref.read_bytes()
+        opt.unlink()
+        all_cached=json.loads(call(*args))
+        assert all_cached["checkpoint_saved"]==all_cached["compression_passes"]==all_cached["training_passes"]==0
+        assert all_cached["checkpoint_reused"]==result["checkpoint_reused"]+result["checkpoint_saved"] and opt.read_bytes()==ref.read_bytes()
+        opt.write_bytes(b"modified");opt.unlink()
+        seal=work/"candidate-0"/"seal";original=seal.read_bytes()
+        seal.write_bytes(original[:-1]+bytes([original[-1]^1]));call(*args,ok=False);assert not opt.exists();seal.write_bytes(original)
+        stored=work/"candidate-0"/"chart.ghx";original=stored.read_bytes()
+        stored.write_bytes(original[:-1]+bytes([original[-1]^1]));call(*args,ok=False);assert not opt.exists();stored.write_bytes(original)
+        call(*args,"--block-sizes",8193,ok=False);assert not opt.exists()
+        (work/"lock").mkdir();call(*args,ok=False);(work/"lock").rmdir()
+        original=src.read_bytes();src.write_bytes(original+b"\n");call(*args,ok=False);src.write_bytes(original)
+        call(*args);assert opt.read_bytes()==ref.read_bytes();opt.unlink();ref.unlink()
+        print(json.dumps({"optimizer_checkpoint":True,"candidates":result["candidates"],"verified":True}),flush=True)
         # A trusted immutable pair can read without the original source.
         src.unlink()
         call(src,"stage-records",stage,ix,1099,1100,records,"--trusted-index")

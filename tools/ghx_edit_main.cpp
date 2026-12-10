@@ -59,7 +59,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N]\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N] [--checkpoint-workspace DIR] [--stop-after-candidates N]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
@@ -185,6 +185,8 @@ int main(int argc,char** argv){
                 else if(opt=="--section-targets")s.section_targets=sizes(value);
                 else if(opt=="--group-targets")s.group_targets=sizes(value);
                 else if(opt=="--profiles"){for(const auto& item:tokens(value))s.profiles.push_back(profile(item));}
+                else if(opt=="--checkpoint-workspace"){if(value.empty()||!s.checkpoint_workspace.empty())throw std::runtime_error("invalid checkpoint workspace");s.checkpoint_workspace=value;}
+                else if(opt=="--stop-after-candidates"){if(s.stop_after_candidates)throw std::runtime_error("duplicate candidate pause");s.stop_after_candidates=number(value);if(!s.stop_after_candidates)throw std::runtime_error("invalid candidate pause");}
                 else if(opt=="--workers"){auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);}
                 else throw std::runtime_error("unknown optimization option");
             }
@@ -193,6 +195,8 @@ int main(int argc,char** argv){
                      <<",\"compression_passes\":"<<r.compression_passes<<",\"reused_layouts\":"<<r.reused_layouts
                      <<",\"training_passes\":"<<r.training_passes<<",\"reused_trained_layouts\":"<<r.reused_trained_layouts
                      <<",\"source_parse_passes\":"<<r.source_parse_passes<<",\"source_hash_passes\":"<<r.source_hash_passes
+                     <<",\"checkpoint_saved\":"<<r.checkpoint_saved<<",\"checkpoint_reused\":"<<r.checkpoint_reused
+                     <<",\"paused\":"<<(r.paused?"true":"false")<<",\"valid\":"<<(r.paused?"false":"true")
                      <<",\"block_size\":"<<r.block_size<<",\"page_rows\":"<<r.page_rows<<",\"section_rows\":"<<r.section_rows
                      <<",\"directory_groups\":"<<r.directory_groups<<",\"revision\":"<<r.revision<<",\"base_revision\":"<<r.base_revision
                      <<",\"profile\":\""<<profileName(r.profile)<<"\",\"adaptive\":"<<(r.adaptive?"true":"false")

@@ -135,13 +135,13 @@ jobs:
           grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/disk-section-play.log
       - name: Native chart editor opens GHX without resident import and exports copy
         run: |
-          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --editor-export build/ghx/editor-copy.ghx --quit-after 18 > build/ghx/editor.log 2>&1
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --editor-export build/ghx/editor-copy.ghx --quit-after 18 > build/ghx/editor.log 2>&1 || { cat build/ghx/editor.log; exit 1; }
           cat build/ghx/editor.log
           grep -F '[ghx-editor] ready original=5 first_page=5' build/ghx/editor.log
           grep -F '[ghx-editor] Saved 5 records:' build/ghx/editor.log
           build/ghx/ghx-edit build/ghx/editor-copy.ghx list 0 1000 > build/ghx/editor-copy.txt
           test "$(wc -l < build/ghx/editor-copy.txt)" -eq 5
-          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --editor-export build/ghx/editor-copy.json --quit-after 18 > build/ghx/editor-json.log 2>&1
+          ALSA_CONFIG_PATH="$PWD/build/ghx/asound.conf" xvfb-run -a build/ghx/godshand --base build/ghx/fixtures --editor custom:songs/ghx-fixture Normal --editor-export build/ghx/editor-copy.json --quit-after 18 > build/ghx/editor-json.log 2>&1 || { cat build/ghx/editor-json.log; exit 1; }
           cat build/ghx/editor-json.log
           grep -F '[ghx-editor] Saved 5 records:' build/ghx/editor-json.log
           build/ghx/ghx-edit build/ghx/editor-copy.json import-json build/ghx/editor-roundtrip.ghx
@@ -181,3 +181,11 @@ jobs:
           grep -F 'GHX_LUA_SPEED_EVENT' build/ghx/psych.log
           grep -F 'GHX_LUA_EXTERNAL_EVENT' build/ghx/psych.log
           grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/psych.log
+
+      - name: Preserve graphical diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghx-graphical-diagnostics
+          path: build/ghx/*.log
+          if-no-files-found: warn

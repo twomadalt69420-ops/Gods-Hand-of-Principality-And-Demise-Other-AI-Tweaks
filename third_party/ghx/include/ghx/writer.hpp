@@ -125,6 +125,7 @@ struct OptimizationResult {
     std::uint64_t candidates=0,compression_passes=0,reused_layouts=0;
     std::uint64_t training_passes=0,reused_trained_layouts=0;
     std::uint64_t source_parse_passes=0,source_hash_passes=0;
+    std::uint64_t checkpoint_reused=0,checkpoint_saved=0;bool paused=false;
 };
 struct OptimizationSearch {
     std::vector<std::size_t> block_sizes,page_targets,section_targets,group_targets;
@@ -132,6 +133,8 @@ struct OptimizationSearch {
     bool compare_segments=false,compare_headers=false,compare_manifests=false,train=false;
     bool reuse_compressed_blocks=true; // false: independent full packs for regression/reference
     bool cache_source_metadata=true; // one verified metadata spool, no uncompressed note spool
+    std::filesystem::path checkpoint_workspace;
+    std::uint64_t stop_after_candidates=0;
     std::size_t verify_index_bytes=64u<<20,verify_cache_bytes=32u<<20;
 };
 // Finite exhaustive search of compatible configurations; empty vectors use
