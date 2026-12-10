@@ -14,36 +14,114 @@ on:
         default: '100000000'
 permissions:
   contents: read
+env:
+  NOTES: ${{ inputs.notes || '10000000000' }}
 jobs:
-  grouped:
-    strategy:
-      fail-fast: false
-      matrix:
-        notes: ${{ fromJSON(inputs.notes && format('[{0}]', inputs.notes) || '[4294967297]') }}
+  construct:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
-    env:
-      NOTES: ${{ matrix.notes }}
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev time
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx-scale-generate ghx-paged-play --parallel 2
-      - name: Explicit grouped archive and full ordered-record verification
+      - run: cmake --build build/ghx --target ghx-scale-generate --parallel 2
+      - name: Small independent construction and verification regression
+        run: |
+          set -o pipefail
+          mkdir -p build/scale-smoke
+          for layout in flat grouped; do
+            flags=()
+            if [ "$layout" = grouped ]; then flags+=(--grouped); fi
+            exe=build/ghx/ghx-scale-generate
+            d=build/scale-smoke
+            "$exe" "$d/$layout-reference.ghx" 65537 "${flags[@]}" --block-size 65536 > "$d/$layout-reference.json"
+            "$exe" "$d/$layout.ghx" 65537 "${flags[@]}" --block-size 65536 --construct-only > "$d/$layout-construct.json"
+            cmp "$d/$layout-reference.ghx" "$d/$layout.ghx"
+            "$exe" "$d/$layout.ghx" 65537 "${flags[@]}" --block-size 65536 --verify-existing > "$d/$layout-verify.json"
+            python3 -c 'import json,sys; p=sys.argv[1]; a,b,c=[json.load(open(p+s+".json")) for s in ("-reference","-construct","-verify")]; assert not b["valid"] and b["verified_notes"]==0 and b["generated_notes"]==a["verified_notes"]==c["verified_notes"]==65537; assert a["ordered_sha256"]==b["expected_ordered_sha256"]==c["ordered_sha256"]; assert c["write_seconds"]==0' "$d/$layout"
+            if "$exe" "$d/$layout.ghx" 65536 "${flags[@]}" --verify-existing; then exit 1; fi
+            if "$exe" "$d/$layout.ghx" 65537 "${flags[@]}" --construct-only; then exit 1; fi
+            if "$exe" "$d/$layout.ghx" 65537 "${flags[@]}" --construct-only --verify-existing; then exit 1; fi
+          done
+      - name: Construct explicit grouped archive (not yet independently verified)
         run: |
           set -o pipefail
           mkdir -p build/grouped-scale
-          /usr/bin/time -v -o build/grouped-scale/write-time.txt build/ghx/ghx-scale-generate build/grouped-scale/chart.ghx "$NOTES" --grouped --profile balanced --block-size 8388608 | tee build/grouped-scale/write.json
-          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/write.json")); n=int(sys.argv[1]); s=(n-1)//65536+1; assert (x["verified_notes"],x["revision"],x["base_revision"],x["directory_groups"],x["sections"],x["section_pages_verified"])==(n,8,6,64,s,(s-1)//128+1)' "$NOTES"
-      - name: Full gameplay admission with disk-backed sections and ordinal index
-        run: |
-          set -o pipefail
-          /usr/bin/time -v -o build/grouped-scale/admission-time.txt build/ghx/ghx-paged-play build/grouped-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 --disk-sections --verify-ordinals --verify-timeline --verify-admission-digest | tee build/grouped-scale/admission.json
-          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/admission.json")); n=int(sys.argv[1]); assert x["verified_notes"]==n and x["disk_backed"] and x["disk_sections"]; assert x["sections"]==(n-1)//65536+1 and x["timeline_samples"]>0 and len(x["timeline_sha256"])==64 and len(x["admission_sha256"])==64; assert x["verified_ordinals"]==sorted({0,n-1}|{i for i in (2**32-2,2**32-1,2**32) if i<n})' "$NOTES"
+          /usr/bin/time -v -o build/grouped-scale/write-time.txt build/ghx/ghx-scale-generate build/grouped-scale/chart.ghx "$NOTES" --grouped --profile balanced --block-size 8388608 --construct-only | tee build/grouped-scale/construct.json
+          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/construct.json")); n=int(sys.argv[1]); assert (x["generated_notes"],x["verified_notes"],x["valid"],x["revision"],x["base_revision"],x["directory_groups"],x["sections"])==(n,0,False,8,6,64,(n-1)//65536+1); assert len(x["expected_ordered_sha256"])==64' "$NOTES"
+          cd build/grouped-scale
+          sha256sum chart.ghx > archive.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghx-scale-unverified-${{ env.NOTES }}
+          path: |
+            build/grouped-scale/chart.ghx
+            build/grouped-scale/construct.json
+            build/grouped-scale/archive.sha256
+            build/grouped-scale/write-time.txt
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ghx-grouped-scale-${{ matrix.notes }}
+          name: ghx-scale-construction-diagnostics
           path: |
-            build/grouped-scale/*.json
+            build/scale-smoke/*.json
             build/grouped-scale/*-time.txt
+          if-no-files-found: warn
+  verify:
+    needs: construct
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev time
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx-scale-generate --parallel 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: ghx-scale-unverified-${{ env.NOTES }}
+          path: build/grouped-scale
+      - name: Full independent record and section oracle
+        run: |
+          set -o pipefail
+          (cd build/grouped-scale && sha256sum -c archive.sha256)
+          /usr/bin/time -v -o build/grouped-scale/verify-time.txt build/ghx/ghx-scale-generate build/grouped-scale/chart.ghx "$NOTES" --grouped --profile balanced --block-size 8388608 --verify-existing | tee build/grouped-scale/verify.json
+          python3 -c 'import json,sys; a=json.load(open("build/grouped-scale/construct.json")); x=json.load(open("build/grouped-scale/verify.json")); n=int(sys.argv[1]); s=(n-1)//65536+1; assert (x["verified_notes"],x["revision"],x["base_revision"],x["directory_groups"],x["sections"],x["section_pages_verified"])==(n,8,6,64,s,(s-1)//128+1); assert x["ordered_sha256"]==a["expected_ordered_sha256"] and x["archive_bytes"]==a["archive_bytes"] and x["blocks"]==a["blocks"]' "$NOTES"
+          (cd build/grouped-scale && sha256sum -c archive.sha256)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-scale-record-verification-${{ env.NOTES }}
+          path: |
+            build/grouped-scale/verify.json
+            build/grouped-scale/verify-time.txt
+            build/grouped-scale/archive.sha256
+  admission:
+    needs: construct
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev time
+      - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/ghx --target ghx-paged-play --parallel 2
+      - uses: actions/download-artifact@v4
+        with:
+          name: ghx-scale-unverified-${{ env.NOTES }}
+          path: build/grouped-scale
+      - name: Full gameplay admission with disk-backed sections and ordinal index
+        run: |
+          set -o pipefail
+          (cd build/grouped-scale && sha256sum -c archive.sha256)
+          /usr/bin/time -v -o build/grouped-scale/admission-time.txt build/ghx/ghx-paged-play build/grouped-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 --disk-sections --verify-ordinals --verify-timeline --verify-admission-digest | tee build/grouped-scale/admission.json
+          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/admission.json")); n=int(sys.argv[1]); assert x["verified_notes"]==n and x["disk_backed"] and x["disk_sections"]; assert x["sections"]==(n-1)//65536+1 and x["timeline_samples"]>0 and len(x["timeline_sha256"])==64 and len(x["admission_sha256"])==64; assert x["verified_ordinals"]==sorted({0,n-1}|{i for i in (2**32-2,2**32-1,2**32) if i<n})' "$NOTES"
+          (cd build/grouped-scale && sha256sum -c archive.sha256)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-scale-gameplay-admission-${{ env.NOTES }}
+          path: |
+            build/grouped-scale/admission.json
+            build/grouped-scale/admission-time.txt
+            build/grouped-scale/archive.sha256
