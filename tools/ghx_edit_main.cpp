@@ -64,7 +64,7 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--adaptive-blocks]\n"
-                     <<"       ghx-edit SOURCE.json prefix-import DESTINATION.ghx --stage STAGE --stage-index INDEX --workspace DIR [--stop-after-chunks N] [--persist-pages] [--workers 1..4] [--profile fast|balanced|max|absolute] [--adaptive-blocks] [--block-size N] [--page-rows N] [--section-rows N] [--directory-groups N]\n"
+                     <<"       ghx-edit SOURCE.json prefix-import DESTINATION.ghx --stage STAGE --stage-index INDEX --workspace DIR [--stop-after-chunks N] [--persist-pages] [--persist-final] [--stop-before-validation] [--workers 1..4] [--profile fast|balanced|max|absolute] [--adaptive-blocks] [--block-size N] [--page-rows N] [--section-rows N] [--directory-groups N]\n"
                      <<"       ghx-edit SOURCE.json stage-json DESTINATION.gxst\n"
                      <<"       ghx-edit SOURCE.json stage-index STAGE INDEX [--target-bytes N]\n"
                      <<"       ghx-edit SOURCE.json verify-stage-index STAGE INDEX\n"
@@ -91,11 +91,13 @@ int main(int argc,char** argv){
         }
         if(command=="prefix-import"&&argc>=4){
             ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.page_rows=32;o.compact_blocks=true;
-            std::filesystem::path stage,index,workspace;uint64_t pause=0;bool persistPages=false;
+            std::filesystem::path stage,index,workspace;uint64_t pause=0;bool persistPages=false,persistFinal=false,stopBeforeValidation=false;
             for(int i=4;i<argc;++i){
                 std::string flag=argv[i];
                 if(flag=="--adaptive-blocks"){o.adaptive_blocks=true;continue;}
                 if(flag=="--persist-pages"){persistPages=true;continue;}
+                if(flag=="--persist-final"){persistFinal=true;continue;}
+                if(flag=="--stop-before-validation"){stopBeforeValidation=true;continue;}
                 if(++i>=argc)throw std::runtime_error("missing prefix option value");
                 std::string v=argv[i];
                 if(flag=="--stage")stage=v;else if(flag=="--stage-index")index=v;else if(flag=="--workspace")workspace=v;
@@ -109,9 +111,11 @@ int main(int argc,char** argv){
                 }else throw std::runtime_error("unknown prefix option");
             }
             if(stage.empty()||index.empty()||workspace.empty())throw std::runtime_error("prefix requires stage, index and workspace");
-            auto r=ghx::prefix_pack_json(argv[1],stage,index,argv[3],workspace,o,pause,admission.reader.indexBytes,admission.reader.cacheBytes,persistPages);
+            auto r=ghx::prefix_pack_json(argv[1],stage,index,argv[3],workspace,o,pause,admission.reader.indexBytes,admission.reader.cacheBytes,persistPages,persistFinal,stopBeforeValidation);
             std::cout<<"{\"actual_notes\":"<<r.notes<<",\"reused_chunks\":"<<r.reused_chunks<<",\"new_chunks\":"<<r.new_chunks
                      <<",\"blocks\":"<<r.blocks<<",\"reused_page_candidates\":"<<r.reused_page_candidates<<",\"new_page_candidates\":"<<r.new_page_candidates
+                     <<",\"final_candidate_reused\":"<<(r.final_candidate_reused?"true":"false")
+                     <<",\"final_candidate_saved\":"<<(r.final_candidate_saved?"true":"false")
                      <<",\"paused\":"<<(r.paused?"true":"false")<<",\"valid\":"<<(r.paused?"false":"true")<<"}\n";return 0;
         }
         if(command=="import-json"&&argc>=4){

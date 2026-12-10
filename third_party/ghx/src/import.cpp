@@ -306,7 +306,10 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
             const std::filesystem::path* reuse,bool preserve_trained=false,const SourceSnapshot* snapshot=nullptr,const std::function<void()>& before_publish={},
             const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure_trained={},
             const HistogramProvider& load_histogram={},const StageReplay& staged={},
-            const std::function<void(Writer&)>& replay_prefix={}) {
+            const std::function<void(Writer&)>& replay_prefix={},
+            const std::filesystem::path* completed_candidate=nullptr,
+            const std::function<void(const std::filesystem::path&)>& save_candidate={}) {
+    check((!completed_candidate&&!save_candidate)||(staged&&replay_prefix&&!reuse&&!snapshot&&!train_models),"invalid final candidate recovery configuration");
     check(!replay_prefix||(staged&&!reuse&&!snapshot&&!train_models),"invalid prefix replay configuration");
     check(!staged||(!reuse&&!snapshot),"staged input cannot use layout reuse");
     check(!force_models||train_models,"force models requires training");
@@ -325,7 +328,17 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
     check(!std::filesystem::exists(destination),"destination already exists");
     Temp temp(destination);auto candidate=temp.dir/"chart.ghx";
     U total,sectionCount=0;RecordDigest source_records,source_sections;S expectedSkeleton;
-    {
+    if(completed_candidate){
+        // Never publish a hard link to the persistent workspace archive.
+        check(std::filesystem::copy_file(*completed_candidate,candidate),"cannot copy recovered candidate");
+        SectionVisitor sections;
+        if(options.section_rows)sections=[&](std::uint32_t id,V sec){
+            check(id==sectionCount,"recovered section order mismatch");
+            source_sections.add(id,sec);++sectionCount;
+        };
+        auto replay=staged([&](const NoteRecord& n){source_records.add(n.section,n.json);},sections);
+        total=replay.notes;expectedSkeleton=std::move(replay.skeleton);validate_json_value(expectedSkeleton);
+    }else{
         std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create temporary GHX");
         Writer writer(out,options);
         // Layout-only candidates retain exact verified compressed blocks.
@@ -400,6 +413,14 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
         check(decoded.finish()==expected,"ordered source record digest mismatch");
         check(seenSections==sectionCount&&decodedSections.finish()==expectedSections,"ordered section metadata digest mismatch");
     };
+    if(save_candidate&&!completed_candidate)save_candidate(candidate);
+    if(completed_candidate){
+        Reader layout(candidate);
+        check(layout.base_revision()==(options.section_rows?6u:options.compact_blocks?4u:3u)&&
+              layout.directory_group_width()==options.directory_groups&&layout.directory_page_rows()==options.page_rows&&
+              (!options.section_rows||layout.section_page_rows()==options.section_rows)&&layout.indexed()==options.indexed&&
+              layout.declared_notes()==total,"recovered candidate layout mismatch");
+    }
     verify(candidate);
     if(train_models){
         auto trained=temp.dir/"trained.ghx";
@@ -884,7 +905,8 @@ void sync_prefix_file(const fs::path& path){
 }
 PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const fs::path& index,
     const fs::path& destination,const fs::path& workspace,WriterOptions options,U stop_after,
-    std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool persist_pages){
+    std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool persist_pages,bool persist_final,bool stop_before_validation){
+    check(!stop_before_validation||persist_final,"final pause requires persistent final candidate");
     check(options.workers>=1&&options.workers<=4&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit&&!options.page_compression_cache,
           "prefix recovery requires 1..4 workers without trained bank or external page cache");
     check(options.block_size>0&&options.block_size<=max_block&&options.page_rows>0&&options.page_rows<=4096&&
@@ -1015,8 +1037,47 @@ PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const
         }
         check(blocks==result.blocks,"prefix block count changed");
     };
-    result.notes=pack_json_impl(source,destination,options,verify_index_bytes,verify_cache_bytes,false,false,nullptr,false,nullptr,
-        unchanged,{}, {},replay,append_prefix);
+    // Atomic directory installation under the existing workspace lock.
+    const auto final_dir=workspace/"final-candidate";
+    const auto final_archive=final_dir/"chart.ghx",final_seal=final_dir/"seal";
+    const fs::path* completed=nullptr;
+    auto seal_prefix=S("GXFC\x01\0\0\0",8)+config_hash;
+    auto read_seal=[&](){
+        check(fs::is_directory(fs::symlink_status(final_dir))&&
+              fs::is_regular_file(fs::symlink_status(final_archive))&&
+              fs::is_regular_file(fs::symlink_status(final_seal))&&fs::file_size(final_seal)==112,
+              "invalid final candidate checkpoint");
+        std::ifstream in(final_seal,std::ios::binary);check(bool(in),"cannot open final candidate seal");
+        auto data=stream_exact(in,112);
+        check(V(data).substr(0,40)==seal_prefix&&journal_int(data,40,8)==fs::file_size(final_archive)&&
+              V(data).substr(48,32)==digest_text(source_digest(final_archive))&&
+              V(data).substr(80,32)==binary_digest(V(data).substr(0,80)),"final candidate seal mismatch");
+    };
+    if(persist_final){
+        for(const auto& p:{source,stage,index,destination,state,lock_path}){
+            different(p,final_dir);different(p,final_archive);different(p,final_seal);
+        }
+        if(fs::symlink_status(final_dir).type()!=fs::file_type::not_found){
+            read_seal();completed=&final_archive;result.final_candidate_reused=true;
+        }
+    }
+    auto save_final=[&](const fs::path& candidate){
+        Temp temp(final_dir);auto archive=temp.dir/"chart.ghx",seal=temp.dir/"seal";
+        check(fs::copy_file(candidate,archive),"cannot save final candidate");sync_prefix_file(archive);
+        S data=seal_prefix;journal_le(data,fs::file_size(archive),8);data+=digest_text(source_digest(archive));data+=binary_digest(data);
+        {NativeJournal snapshot(seal,data);}
+        unchanged();
+        check(fs::symlink_status(final_dir).type()==fs::file_type::not_found,"final candidate already exists");
+        fs::rename(temp.dir,final_dir);
+        result.final_candidate_saved=true;
+        if(stop_before_validation)throw PauseResume{};
+    };
+    if(completed&&stop_before_validation){unchanged();result.paused=true;return result;}
+    try{
+        result.notes=pack_json_impl(source,destination,options,verify_index_bytes,verify_cache_bytes,false,false,nullptr,false,nullptr,
+            [&](){unchanged();if(persist_final)read_seal();}, {}, {},replay,append_prefix,completed,
+            persist_final?std::function<void(const fs::path&)>(save_final):std::function<void(const fs::path&)>{});
+    }catch(const PauseResume&){unchanged();result.paused=true;}
     return result;
 }
 StageResult build_stage(const fs::path& source,const fs::path& destination,U budget){

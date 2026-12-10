@@ -92,10 +92,11 @@ StageIndexResult extract_stage_records(const std::filesystem::path& source,const
 std::vector<std::string> encode_checkpoint_window(std::string_view raw,std::uint64_t rows,WriterOptions);
 struct PrefixResult {std::uint64_t notes=0,reused_chunks=0,new_chunks=0,blocks=0;bool paused=false;
     std::uint64_t reused_page_candidates=0,new_page_candidates=0;
+    bool final_candidate_reused=false,final_candidate_saved=false;
 };
 PrefixResult prefix_pack_json(const std::filesystem::path& source,const std::filesystem::path& stage,
     const std::filesystem::path& index,const std::filesystem::path& destination,const std::filesystem::path& workspace,
-    WriterOptions={},std::uint64_t stop_after=0,std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,bool persist_pages=false);
+    WriterOptions={},std::uint64_t stop_after=0,std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,bool persist_pages=false,bool persist_final=false,bool stop_before_validation=false);
 // Write a candidate using histograms from an independently verified rev4
 // baseline. Caller owns the private temporary stream and must verify the
 // output against the intended ordered records before publication.

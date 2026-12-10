@@ -265,6 +265,22 @@ def main():
             assert repaired["new_page_candidates"]==1 and repaired["reused_page_candidates"]==len(saved_pages)-1
             assert page.read_bytes()==original_page and dst.read_bytes()==reference.read_bytes();dst.unlink()
             assert all((work/"pages"/name).read_bytes()==data for name,data in saved_pages.items())
+            pause=json.loads(call(*args,"--persist-pages","--persist-final","--stop-before-validation"))
+            assert pause["paused"] and pause["final_candidate_saved"] and not dst.exists()
+            final_dir=work/"final-candidate";sealed=final_dir/"chart.ghx";seal=final_dir/"seal"
+            assert sealed.read_bytes()==reference.read_bytes() and len(seal.read_bytes())==112
+            recovered=json.loads(call(*args,"--persist-pages","--persist-final","--workers",4))
+            assert recovered["valid"] and recovered["final_candidate_reused"] and not recovered["final_candidate_saved"]
+            assert recovered["new_page_candidates"]==recovered["reused_page_candidates"]==0
+            assert dst.read_bytes()==reference.read_bytes()
+            dst.write_bytes(b"modified");assert sealed.read_bytes()==reference.read_bytes();dst.unlink()
+            saved_seal=seal.read_bytes();seal.write_bytes(saved_seal[:-1]+bytes([saved_seal[-1]^1]))
+            call(*args,"--persist-final",ok=False);assert not dst.exists();seal.write_bytes(saved_seal)
+            saved_archive=sealed.read_bytes();sealed.write_bytes(saved_archive[:-1]+bytes([saved_archive[-1]^1]))
+            call(*args,"--persist-final",ok=False);assert not dst.exists();sealed.write_bytes(saved_archive)
+            recovered=json.loads(call(*args,"--persist-final"))
+            assert recovered["valid"] and recovered["final_candidate_reused"] and dst.read_bytes()==reference.read_bytes();dst.unlink()
+            call(*args,"--stop-before-validation",ok=False);assert not dst.exists()
             chunk=work/"chunk-0.bin";original_chunk=chunk.read_bytes()
             chunk.write_bytes(original_chunk[:-1]+bytes([original_chunk[-1]^1]))
             call(*args,ok=False);assert not dst.exists();chunk.write_bytes(original_chunk)
