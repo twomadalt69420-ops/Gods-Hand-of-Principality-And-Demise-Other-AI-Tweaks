@@ -303,7 +303,9 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
             std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,
             const std::filesystem::path* reuse,bool preserve_trained=false,const SourceSnapshot* snapshot=nullptr,const std::function<void()>& before_publish={},
             const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure_trained={},
-            const HistogramProvider& load_histogram={},const StageReplay& staged={}) {
+            const HistogramProvider& load_histogram={},const StageReplay& staged={},
+            const std::function<void(Writer&)>& prefix={}) {
+    check(!prefix||(staged&&!reuse&&!snapshot&&!train_models),"invalid prefix replay configuration");
     check(!staged||(!reuse&&!snapshot),"staged input cannot use layout reuse");
     check(!force_models||train_models,"force models requires training");
     check((!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit)||((!train_models||configure_trained)&&!reuse&&!snapshot),"checkpoint cannot use unconfigured training or layout reuse");
@@ -335,8 +337,9 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
             }
             check(reused_count==baseline->declared_notes(),"reused baseline count mismatch");
         }
+        if(prefix)prefix(writer);
         const NoteVisitor notes=[&](const NoteRecord& n){
-            if(!reuse)writer.append(n.section,n.json);
+            if(!reuse&&!prefix)writer.append(n.section,n.json);
             source_records.add(n.section,n.json);
         };
         SectionVisitor sections;
@@ -837,6 +840,134 @@ StageIndexResult extract_stage_records(const fs::path& source,const fs::path& st
     check(source_digest(index)==index_hash,"index changed during extraction");
     if(!trusted)check(source_digest(source)==source_hash&&digest_text(source_digest(stage))==ix.expected_stage_hash(),"source or stage changed");
     result.bytes=fs::file_size(candidate);fs::create_hard_link(candidate,destination);return result;
+}
+// Each committed chunk is independently immutable, bound to the exact GXSI
+// entry and all compression settings. Only uncommitted temp files may be lost.
+namespace {
+constexpr U prefix_chunk_header=130,prefix_chunk_footer=44;
+S prefix_header(V config,U ordinal,V row){
+    S h("GXPC\x01\0\0\0",8);h.append(config);journal_le(h,ordinal,8);h.append(row);
+    check(h.size()==prefix_chunk_header,"prefix header size mismatch");return h;
+}
+U inspect_prefix_chunk(const fs::path& path,V header,U expected_notes,const std::function<void(V)>& emit={}){
+    check(fs::is_regular_file(fs::symlink_status(path)),"prefix chunk must be a regular file");
+    auto size=fs::file_size(path);check(size>=prefix_chunk_header+prefix_chunk_footer,"truncated prefix chunk");
+    std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open prefix chunk");
+    check(stream_exact(in,prefix_chunk_header)==header,"prefix chunk binding mismatch");
+    stream_seek(in,size-prefix_chunk_footer);auto footer=stream_exact(in,prefix_chunk_footer);
+    check(footer.substr(0,4)=="GXPE"&&digest_text(source_digest(path,0,size-prefix_chunk_footer))==footer.substr(12,32),"prefix chunk checksum mismatch");
+    U frames=journal_int(footer,4,8),seen=0,blocks=0,pos=prefix_chunk_header,end=size-prefix_chunk_footer;
+    stream_seek(in,pos);
+    while(pos<end){
+        check(end-pos>=4,"truncated prefix frame length");auto n=journal_int(stream_exact(in,4),0,4);pos+=4;
+        check(n>=53&&n<=max_block+52&&n<=end-pos,"invalid prefix frame extent");
+        auto frame=stream_exact(in,static_cast<size_t>(n));pos+=n;
+        check(frame.substr(0,4)=="BLK1"&&V(frame).substr(5,3)==V("\0\0\0",3),"invalid prefix block");
+        auto count=journal_int(frame,8,4),raw=journal_int(frame,12,4),stored=journal_int(frame,16,4);
+        check(count>0&&count<=raw/8&&raw<=max_block&&stored>0&&stored==n-52&&count<=expected_notes-seen,"invalid prefix block count");
+        seen+=count;++blocks;if(emit)emit(frame);
+    }
+    check(pos==end&&seen==expected_notes&&blocks==frames,"prefix chunk coverage mismatch");
+    return blocks;
+}
+void sync_prefix_file(const fs::path& path){
+#ifdef _WIN32
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(_wfopen(path.c_str(),L"r+b"),std::fclose);
+    check(f&&_commit(_fileno(f.get()))==0,"prefix file commit failed");
+#else
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"r+b"),std::fclose);
+    check(f&&::fsync(fileno(f.get()))==0,"prefix file sync failed");
+#endif
+}
+}
+PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const fs::path& index,
+    const fs::path& destination,const fs::path& workspace,WriterOptions options,U stop_after,
+    std::size_t verify_index_bytes,std::size_t verify_cache_bytes){
+    check(options.workers==1&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit,
+          "prefix recovery requires one worker without trained bank");
+    check(options.block_size>0&&options.block_size<=max_block&&options.page_rows>0&&options.page_rows<=4096&&
+          options.section_rows<=4096&&(!options.section_rows||options.compact_blocks)&&
+          (!options.directory_groups||(options.compact_blocks&&(options.directory_groups==16||options.directory_groups==64||options.directory_groups==256))),
+          "invalid prefix layout");
+    different(source,stage);different(source,index);different(stage,index);
+    for(const auto& p:{source,stage,index,destination})different(p,workspace);
+    different(source,destination);different(stage,destination);different(index,destination);
+    check(fs::symlink_status(destination).type()==fs::file_type::not_found,"prefix destination exists");
+    if(fs::symlink_status(workspace).type()==fs::file_type::not_found)check(fs::create_directory(workspace),"cannot create prefix workspace");
+    check(fs::is_directory(fs::symlink_status(workspace)),"prefix workspace must be a directory");
+    const auto lock_path=workspace/"lock",state=workspace/"config";
+    for(const auto& p:{source,stage,index,destination}){different(p,lock_path);different(p,state);}
+    ResumeLock lock(lock_path);
+    const auto source_hash=source_digest(source),stage_hash=source_digest(stage),index_hash=source_digest(index);
+    StagedInput staged(stage,source_hash,options.max_notes,false);StageIndex ix(index,staged);
+    check(ix.expected_stage_hash()==digest_text(stage_hash),"prefix stage fingerprint mismatch");
+    S config("GXPF\x01\0\0\0",8);
+    config+=digest_text(source_hash);config+=digest_text(stage_hash);config+=digest_text(index_hash);
+    for(U v:{U(options.profile),U(options.block_size),U(options.page_rows),U(options.indexed),U(options.compact_blocks),
+             U(options.compressed_manifest),U(options.section_rows),U(options.directory_groups),options.max_notes,U(options.adaptive_blocks)})journal_le(config,v,8);
+    config+=binary_digest(config);const auto config_hash=binary_digest(config);
+    if(fs::symlink_status(state).type()==fs::file_type::not_found){
+        ix.verify();
+        Temp temp(state);auto candidate=temp.dir/"config";
+        {NativeJournal initial(candidate,config);}
+        fs::create_hard_link(candidate,state);
+    }else{
+        check(fs::is_regular_file(fs::symlink_status(state))&&fs::file_size(state)==config.size(),"invalid prefix config");
+        std::ifstream in(state,std::ios::binary);check(bool(in)&&stream_exact(in,config.size())==config,"prefix source/settings mismatch");
+    }
+    auto unchanged=[&](){check(source_digest(source)==source_hash&&source_digest(stage)==stage_hash&&
+        source_digest(index)==index_hash,"prefix input changed");};
+    PrefixResult result;
+    for(U i=0;i<ix.chunks();++i){
+        auto row=ix.entry(i);auto a=StagedInput::boundary(row,false),z=StagedInput::boundary(row,true);
+        auto path=workspace/("chunk-"+std::to_string(i)+".bin");auto header=prefix_header(config_hash,i,row);
+        for(const auto& p:{source,stage,index,destination,state,lock_path})different(p,path);
+        if(fs::symlink_status(path).type()!=fs::file_type::not_found){
+            result.blocks+=inspect_prefix_chunk(path,header,z.note-a.note);++result.reused_chunks;continue;
+        }
+        Temp temp(path);auto candidate=temp.dir/"chunk";U blocks=0,rows=0;S raw;
+        {
+            std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create prefix chunk");
+            RecordDigest digest;
+            auto write=[&](V data){out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"prefix chunk write failed");digest.bytes(data);};
+            write(header);
+            auto flush=[&](){
+                if(!rows)return;
+                for(const auto& frame:encode_checkpoint_window(raw,rows,options)){
+                    S length;journal_le(length,frame.size(),4);write(length);write(frame);++blocks;
+                }
+                raw.clear();rows=0;
+            };
+            auto emitted=staged.extract_chunk(row,a.note,z.note,[&](const NoteRecord& n){
+                if(!raw.empty()&&raw.size()+8+n.json.size()>options.block_size)flush();
+                check(raw.size()+8+n.json.size()<=max_block,"prefix record exceeds block capacity");
+                journal_le(raw,n.section,4);journal_le(raw,n.json.size(),4);raw.append(n.json);++rows;
+            });
+            check(emitted==z.note-a.note,"prefix chunk source count mismatch");flush();
+            S footer="GXPE";journal_le(footer,blocks,8);footer+=digest_text(digest.finish());
+            out.write(footer.data(),static_cast<std::streamsize>(footer.size()));out.close();check(bool(out),"prefix chunk close failed");
+        }
+        sync_prefix_file(candidate);
+        check(inspect_prefix_chunk(candidate,header,z.note-a.note)==blocks,"prefix candidate coverage mismatch");
+        fs::create_hard_link(candidate,path);result.blocks+=blocks;++result.new_chunks;
+        if(stop_after&&result.new_chunks>=stop_after){unchanged();result.paused=true;return result;}
+    }
+    // Final independent full stage replay supplies the source record/section
+    // digests. Retained physical payloads are decoded and verified, not
+    // re-encoded; ordinary Writer builds the directory and section pages.
+    auto replay=[&](const NoteVisitor& n,const SectionVisitor& s){return staged.replay(n,s);};
+    auto append_prefix=[&](Writer& writer){
+        U blocks=0;
+        for(U i=0;i<ix.chunks();++i){
+            auto row=ix.entry(i);auto a=StagedInput::boundary(row,false),z=StagedInput::boundary(row,true);
+            blocks+=inspect_prefix_chunk(workspace/("chunk-"+std::to_string(i)+".bin"),prefix_header(config_hash,i,row),z.note-a.note,
+                [&](V frame){writer.append_checkpoint_frame(frame);});
+        }
+        check(blocks==result.blocks,"prefix block count changed");
+    };
+    result.notes=pack_json_impl(source,destination,options,verify_index_bytes,verify_cache_bytes,false,false,nullptr,false,nullptr,
+        unchanged,{}, {},replay,append_prefix);
+    return result;
 }
 StageResult build_stage(const fs::path& source,const fs::path& destination,U budget){
     different(source,destination);

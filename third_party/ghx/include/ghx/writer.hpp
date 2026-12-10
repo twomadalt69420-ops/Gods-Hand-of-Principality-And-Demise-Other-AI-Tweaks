@@ -41,6 +41,8 @@ public:
     // bank equals the destination bank. Without it, trained blocks must
     // be re-encoded. The destination skeleton must support the section IDs.
     void append_verified_block(const VerifiedBlock&,bool preserve_model_payload=false);
+    // Internal prefix recovery: decode, verify and reframe one ordinary BLK1.
+    void append_checkpoint_frame(std::string_view frame);
     // Append one section skeleton in ordinal order. In paged mode finish()
     // takes a root skeleton with empty song.notes. Caller must verify output.
     void append_section(std::uint32_t section,std::string_view skeleton);
@@ -82,6 +84,12 @@ StageIndexResult verify_stage_index(const std::filesystem::path& source,const st
 StageIndexResult extract_stage_records(const std::filesystem::path& source,const std::filesystem::path& stage,
     const std::filesystem::path& index,const std::filesystem::path& destination,std::uint64_t begin,std::uint64_t end,
     std::uint64_t budget=default_note_budget,bool trusted=false);
+// Internal chunk encoder: returns exact ordinary BLK1 frames for a bounded input window.
+std::vector<std::string> encode_checkpoint_window(std::string_view raw,std::uint64_t rows,WriterOptions);
+struct PrefixResult {std::uint64_t notes=0,reused_chunks=0,new_chunks=0,blocks=0;bool paused=false;};
+PrefixResult prefix_pack_json(const std::filesystem::path& source,const std::filesystem::path& stage,
+    const std::filesystem::path& index,const std::filesystem::path& destination,const std::filesystem::path& workspace,
+    WriterOptions={},std::uint64_t stop_after=0,std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20);
 // Write a candidate using histograms from an independently verified rev4
 // baseline. Caller owns the private temporary stream and must verify the
 // output against the intended ordered records before publication.

@@ -64,6 +64,7 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--adaptive-blocks]\n"
+                     <<"       ghx-edit SOURCE.json prefix-import DESTINATION.ghx --stage STAGE --stage-index INDEX --workspace DIR [--stop-after-chunks N] [--profile fast|balanced|max|absolute] [--adaptive-blocks] [--block-size N] [--page-rows N] [--section-rows N] [--directory-groups N]\n"
                      <<"       ghx-edit SOURCE.json stage-json DESTINATION.gxst\n"
                      <<"       ghx-edit SOURCE.json stage-index STAGE INDEX [--target-bytes N]\n"
                      <<"       ghx-edit SOURCE.json verify-stage-index STAGE INDEX\n"
@@ -87,6 +88,28 @@ int main(int argc,char** argv){
         if(command=="stage-json"&&argc==4){
             auto r=ghx::build_stage(argv[1],argv[3],admission.reader.maxNotes);
             std::cout<<"{\"actual_notes\":"<<r.notes<<",\"sections\":"<<r.sections<<",\"bytes\":"<<r.bytes<<",\"valid\":true}\n";return 0;
+        }
+        if(command=="prefix-import"&&argc>=4){
+            ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.page_rows=32;o.compact_blocks=true;
+            std::filesystem::path stage,index,workspace;uint64_t pause=0;
+            for(int i=4;i<argc;++i){
+                std::string flag=argv[i];
+                if(flag=="--adaptive-blocks"){o.adaptive_blocks=true;continue;}
+                if(++i>=argc)throw std::runtime_error("missing prefix option value");
+                std::string v=argv[i];
+                if(flag=="--stage")stage=v;else if(flag=="--stage-index")index=v;else if(flag=="--workspace")workspace=v;
+                else if(flag=="--profile")o.profile=profile(v);
+                else if(flag=="--stop-after-chunks"){pause=number(v);if(!pause)throw std::runtime_error("invalid prefix pause");}
+                else if(flag=="--block-size"||flag=="--page-rows"||flag=="--section-rows"||flag=="--directory-groups"){
+                    auto n=number(v);if(n>SIZE_MAX)throw std::runtime_error("prefix option overflow");
+                    if(flag=="--block-size")o.block_size=size_t(n);else if(flag=="--page-rows")o.page_rows=size_t(n);
+                    else if(flag=="--section-rows")o.section_rows=size_t(n);else o.directory_groups=size_t(n);
+                }else throw std::runtime_error("unknown prefix option");
+            }
+            if(stage.empty()||index.empty()||workspace.empty())throw std::runtime_error("prefix requires stage, index and workspace");
+            auto r=ghx::prefix_pack_json(argv[1],stage,index,argv[3],workspace,o,pause,admission.reader.indexBytes,admission.reader.cacheBytes);
+            std::cout<<"{\"actual_notes\":"<<r.notes<<",\"reused_chunks\":"<<r.reused_chunks<<",\"new_chunks\":"<<r.new_chunks
+                     <<",\"blocks\":"<<r.blocks<<",\"paused\":"<<(r.paused?"true":"false")<<",\"valid\":"<<(r.paused?"false":"true")<<"}\n";return 0;
         }
         if(command=="import-json"&&argc>=4){
             ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.workers=2;

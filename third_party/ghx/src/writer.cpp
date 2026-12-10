@@ -478,6 +478,43 @@ void Writer::append(std::uint32_t section,V note) {
         ++p.rows;++p.total;p.previous=section;
     } catch(...) {p.failed=true;throw;}
 }
+std::vector<std::string> encode_checkpoint_window(V raw,U rows,WriterOptions options){
+    check(rows>0&&!raw.empty()&&raw.size()<=max_block&&!options.models&&!options.checkpoint_encoder&&
+          !options.checkpoint_recover&&!options.checkpoint_commit,"invalid prefix encoder window");
+    std::vector<S> frames;
+    for(auto& result:segment(raw,rows,options))frames.push_back(std::move(result.bytes));
+    return frames;
+}
+void Writer::append_checkpoint_frame(V frame){
+    auto& p=*impl_;
+    check(!p.finished&&!p.failed,"writer is closed");
+    try{
+        check(!p.options.models&&!p.options.checkpoint_encoder&&!p.options.checkpoint_recover&&!p.options.checkpoint_commit,
+              "invalid prefix writer configuration");
+        check(frame.size()>=53&&frame.substr(0,4)=="BLK1"&&frame.substr(5,3)==V("\0\0\0",3),"invalid prefix frame header");
+        auto field=[&](size_t at){U n=0;for(unsigned i=0;i<4;++i)n|=U(static_cast<unsigned char>(frame[at+i]))<<(8*i);return n;};
+        auto codec=static_cast<unsigned char>(frame[4]);auto count=field(8),size=field(12),stored=field(16);
+        check((codec<=26||codec==30)&&count>0&&size>0&&size<=max_block&&count<=size/8&&
+              stored>0&&stored<=max_block&&stored==frame.size()-52&&count<=p.options.max_notes-p.total,
+              "invalid prefix frame extent or count");
+        auto raw=decode_block(codec,frame.substr(52),static_cast<size_t>(size));
+        check(raw.size()==size&&hash(raw)==frame.substr(20,32),"prefix frame checksum mismatch");
+        V data(raw);size_t pos=0;U seen=0;auto previous=p.previous;
+        while(pos<data.size()){
+            check(data.size()-pos>=8,"short prefix record");
+            auto integer=[&](size_t at){U n=0;for(unsigned i=0;i<4;++i)n|=U(static_cast<unsigned char>(data[at+i]))<<(8*i);return n;};
+            auto section=integer(pos),length=integer(pos+4);pos+=8;
+            check(length>0&&length<=max_note&&length<=data.size()-pos&&seen<count&&
+                  ((!p.total&&!seen)||section>=previous),"invalid prefix record");
+            validate_note_json(data.substr(pos,static_cast<size_t>(length)));pos+=static_cast<size_t>(length);
+            previous=static_cast<std::uint32_t>(section);++seen;
+        }
+        check(seen==count,"prefix frame note count mismatch");
+        p.flush();while(!p.pending.empty())p.drain();
+        Result result;result.bytes=frame;if(p.options.indexed)result.bounds=temporal_bounds(raw);
+        p.publish(result);p.total+=count;p.previous=previous;
+    }catch(...){p.failed=true;throw;}
+}
 void Writer::append_verified_block(const VerifiedBlock& block,bool preserve_model_payload) {
     auto& p=*impl_;
     check(!p.finished&&!p.failed,"writer is closed");
