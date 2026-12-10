@@ -439,7 +439,8 @@ void different(const fs::path& a,const fs::path& b){
 class StagedInput {
     std::ifstream in;
     U end=0,notes=0,sections=0;
-    S root,events_hash;
+    S root,events_hash,stage_header,stage_footer;
+    U stage_size=0;
     S read(std::size_t n){
         check(n<=static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max()),"GXST read exceeds native range");
         S value(n,'\0');check(bool(in.read(value.data(),static_cast<std::streamsize>(n))),"truncated GXST");return value;
@@ -452,7 +453,7 @@ class StagedInput {
         auto bytes=d.finish();return S(reinterpret_cast<const char*>(bytes.data()),bytes.size());
     }
 public:
-    StagedInput(const fs::path& path,const std::array<unsigned char,32>& source,U limit):in(path,std::ios::binary){
+    StagedInput(const fs::path& path,const std::array<unsigned char,32>& source,U limit,bool verify_events=true):in(path,std::ios::binary){
         check(bool(in),"cannot open GXST");
         in.seekg(0,std::ios::end);auto extent=in.tellg();
         check(extent>=std::streamoff(141),"truncated GXST");U length=static_cast<U>(extent);
@@ -470,11 +471,82 @@ public:
         validate_json_value(root);
         S empty="[]";std::istringstream input(root);const NoteVisitor no_notes;
         Parser parser(input,no_notes,0,{},0,false,&empty);(void)parser.parse();
-        seek(40);RecordDigest h;U remaining=end-40;
-        while(remaining){auto n=static_cast<std::size_t>(std::min<U>(remaining,1u<<20));h.bytes(read(n));remaining-=n;}
-        check(digest_string(h)==events_hash,"GXST event checksum mismatch");
+        stage_header=header;stage_footer=footer;stage_size=length;
+        if(verify_events){
+            seek(40);RecordDigest h;U remaining=end-40;
+            while(remaining){auto n=static_cast<std::size_t>(std::min<U>(remaining,1u<<20));h.bytes(read(n));remaining-=n;}
+            check(digest_string(h)==events_hash,"GXST event checksum mismatch");
+        }
     }
     U section_count()const{return sections;}
+    U note_count()const{return notes;}
+    U event_end()const{return end;}
+    S binding()const{
+        S data;journal_le(data,stage_size,8);data+=stage_header;data+=stage_footer;return data;
+    }
+    struct State {U pos=40,note=0,section=0;bool pending=false;};
+    struct Event {S head,data;unsigned kind=0;};
+    Event next_event(State& s,U stop){
+        check(s.pos<=stop&&stop-s.pos>=13,"truncated indexed event");
+        auto head=read(13);s.pos+=13;
+        unsigned kind=static_cast<unsigned char>(head[0]);
+        auto ordinal=journal_int(head,1,4),n=journal_int(head,5,8);
+        check(kind<=1&&ordinal==s.section&&s.section<sections&&n>0&&n<=stop-s.pos&&
+              n<=(kind==0?max_note:limits::manifest_bytes()),"invalid indexed event");
+        auto payload=read(static_cast<std::size_t>(n));s.pos+=n;
+        if(kind==0){
+            check(s.note<notes,"indexed note count exceeded");validate_note_json(payload);++s.note;s.pending=true;
+        }else{
+            validate_json_value(payload);
+            S page="["+payload+"]";bool matched=false;
+            scan_section_page(page,s.section,[&](std::uint32_t id,V sec){
+                check(id==s.section&&sec==payload&&!matched,"invalid indexed section skeleton");matched=true;
+            });
+            check(matched,"missing indexed section skeleton");
+            // Membership of notes in a section requires an empty sectionNotes
+            // key; parse with numbers-as-strings to retain large lexical numbers.
+            rapidjson::Document d;d.Parse<rapidjson::kParseValidateEncodingFlag|rapidjson::kParseNumbersAsStringsFlag>(payload.data(),payload.size());
+            check(!d.HasParseError()&&d.IsObject()&&(!s.pending||d.HasMember("sectionNotes")),"indexed section membership mismatch");
+            ++s.section;s.pending=false;
+        }
+        return {std::move(head),std::move(payload),kind};
+    }
+    static S entry(const State& a,const State& z,V digest){
+        S row;for(U value:{a.pos,z.pos,a.note,z.note,a.section,z.section})journal_le(row,value,8);
+        row.push_back(char(a.pending));row.push_back(char(z.pending));row.append(digest);return row;
+    }
+    static State boundary(V row,bool last){
+        auto delta=last?8:0;
+        return {journal_int(row,delta,8),journal_int(row,16+delta,8),journal_int(row,32+delta,8),
+                static_cast<unsigned char>(row[last?49:48])!=0};
+    }
+    void scan_chunks(U target,const std::function<void(V)>& emit){
+        seek(40);State s,a;RecordDigest all;auto chunk=std::make_unique<RecordDigest>();
+        while(s.pos<end){
+            auto e=next_event(s,end);all.bytes(e.head);all.bytes(e.data);chunk->bytes(e.head);chunk->bytes(e.data);
+            if(s.pos-a.pos>=target||s.pos==end){
+                emit(entry(a,s,digest_string(*chunk)));a=s;chunk=std::make_unique<RecordDigest>();
+            }
+        }
+        check(s.note==notes&&s.section==sections&&!s.pending&&digest_string(all)==events_hash,"indexed stage count or digest mismatch");
+    }
+    U extract_chunk(V row,U begin,U finish,const NoteVisitor& emit){
+        auto a=boundary(row,false),z=boundary(row,true);
+        // Authenticate the entire selected interval before emitting any record.
+        seek(a.pos);RecordDigest first;U remaining=z.pos-a.pos;
+        while(remaining){auto n=static_cast<std::size_t>(std::min<U>(remaining,1u<<20));first.bytes(read(n));remaining-=n;}
+        check(digest_string(first)==row.substr(50,32),"indexed chunk checksum mismatch");
+        seek(a.pos);auto s=a;RecordDigest second;U emitted=0;
+        while(s.pos<z.pos){
+            auto ordinal=s.note,section=s.section;auto e=next_event(s,z.pos);
+            second.bytes(e.head);second.bytes(e.data);
+            check(s.note<=z.note&&s.section<=z.section,"indexed chunk count exceeded");
+            if(e.kind==0&&ordinal>=begin&&ordinal<finish){emit({static_cast<std::uint32_t>(section),e.data});++emitted;}
+        }
+        check(s.pos==z.pos&&s.note==z.note&&s.section==z.section&&s.pending==z.pending&&
+              digest_string(second)==row.substr(50,32),"indexed chunk coverage mismatch");
+        return emitted;
+    }
     JsonScanResult replay(const NoteVisitor& emit,const SectionVisitor& emit_section){
         seek(40);U pos=40,seen=0,section=0;bool has_notes=false;
         RecordDigest h;S skeletons="[";
@@ -509,6 +581,88 @@ public:
         std::istringstream input(root);const NoteVisitor no_notes;
         Parser parser(input,no_notes,0,{},0,false,&skeletons);
         auto result=parser.parse();validate_json_value(result);return {seen,std::move(result)};
+    }
+};
+// GXSI v1 table is streamed and queried from disk, never resident per note.
+constexpr U stage_index_header=196,stage_index_entry=82,stage_index_footer=44;
+bool valid_stage_target(U t){return t==65536||t==1048576||t==8388608;}
+S stream_exact(std::istream& in,std::size_t size){
+    S result(size,'\0');check(bool(in.read(result.data(),static_cast<std::streamsize>(size))),"truncated GXSI");return result;
+}
+void stream_seek(std::istream& in,U pos){
+    check(pos<=U(std::numeric_limits<std::streamoff>::max()),"GXSI seek exceeds native range");
+    in.clear();in.seekg(static_cast<std::streamoff>(pos));check(bool(in),"GXSI seek failed");
+}
+std::array<unsigned char,32> stage_source_binding(const fs::path& stage){
+    std::ifstream in(stage,std::ios::binary);check(bool(in),"cannot open GXST");
+    auto head=stream_exact(in,40);check(V(head).substr(0,8)==V("GXST\x01\0\0\0",8),"invalid GXST magic");
+    std::array<unsigned char,32> result{};
+    for(std::size_t i=0;i<result.size();++i)result[i]=static_cast<unsigned char>(head[8+i]);
+    return result;
+}
+S digest_text(const std::array<unsigned char,32>& hash){return S(reinterpret_cast<const char*>(hash.data()),hash.size());}
+class StageIndex {
+    std::ifstream in;
+    U count=0,target=0;
+    S stage_hash;
+    StagedInput& stage;
+public:
+    StageIndex(const fs::path& path,StagedInput& staged):in(path,std::ios::binary),stage(staged){
+        check(bool(in),"cannot open GXSI");
+        in.seekg(0,std::ios::end);auto extent=in.tellg();
+        check(extent>=std::streamoff(stage_index_header+stage_index_footer),"truncated GXSI");
+        U size=static_cast<U>(extent);
+        stream_seek(in,0);auto header=stream_exact(in,stage_index_header);
+        check(V(header).substr(0,8)==V("GXSI\x01\0\0\0",8)&&V(header).substr(8,148)==stage.binding(),"GXSI stage binding mismatch");
+        stage_hash=header.substr(156,32);target=journal_int(header,188,8);
+        check(valid_stage_target(target),"invalid GXSI target");
+        stream_seek(in,size-stage_index_footer);auto footer=stream_exact(in,stage_index_footer);
+        count=journal_int(footer,4,8);
+        check(footer.substr(0,4)=="GXIE"&&(size-stage_index_header-stage_index_footer)%stage_index_entry==0&&
+              count==(size-stage_index_header-stage_index_footer)/stage_index_entry,"invalid GXSI extent");
+        stream_seek(in,stage_index_header);RecordDigest digest;digest.bytes(header);
+        StagedInput::State previous;
+        for(U i=0;i<count;++i){
+            auto row=stream_exact(in,stage_index_entry);digest.bytes(row);
+            auto a=StagedInput::boundary(row,false),z=StagedInput::boundary(row,true);
+            check(static_cast<unsigned char>(row[48])<=1&&static_cast<unsigned char>(row[49])<=1&&
+                  a.pos==previous.pos&&a.note==previous.note&&a.section==previous.section&&a.pending==previous.pending&&
+                  z.pos>a.pos&&z.pos<=stage.event_end()&&z.note>=a.note&&z.note<=stage.note_count()&&
+                  z.section>=a.section&&z.section<=stage.section_count()&&(z.note>a.note||z.section>a.section)&&
+                  (z.pos==stage.event_end()||z.pos-a.pos>=target),"invalid GXSI entry chain");
+            previous=z;
+        }
+        check(previous.pos==stage.event_end()&&previous.note==stage.note_count()&&previous.section==stage.section_count()&&
+              !previous.pending&&digest_text(digest.finish())==footer.substr(12,32),"GXSI coverage or checksum mismatch");
+    }
+    U chunks()const{return count;}
+    S expected_stage_hash()const{return stage_hash;}
+    S entry(U i){
+        check(i<count,"GXSI entry out of range");
+        stream_seek(in,stage_index_header+i*stage_index_entry);return stream_exact(in,stage_index_entry);
+    }
+    void verify(){
+        U seen=0;stage.scan_chunks(target,[&](V row){check(seen<count&&row==entry(seen),"GXSI differs from full scan");++seen;});
+        check(seen==count,"GXSI chunk count mismatch");
+    }
+    StageIndexResult extract(U begin,U end,const NoteVisitor& emit){
+        check(begin<=end&&end<=stage.note_count(),"invalid GXSI ordinal range");
+        StageIndexResult result{end-begin,stage.section_count(),count};
+        if(begin==end)return result;
+        U lo=0,hi=count;
+        while(lo<hi){U mid=lo+(hi-lo)/2;auto row=entry(mid);if(journal_int(row,24,8)<=begin)lo=mid+1;else hi=mid;}
+        check(lo<count,"missing GXSI ordinal");
+        U emitted=0;
+        for(U i=lo;i<count;++i){
+            auto row=entry(i);auto a=StagedInput::boundary(row,false),z=StagedInput::boundary(row,true);
+            if(a.note>=end)break;
+            if(i==lo)check(a.note<=begin&&begin<z.note,"GXSI ordinal gap");
+            emitted+=stage.extract_chunk(row,begin,end,emit);++result.chunks_read;
+            check(z.pos-a.pos<=(UINT64_MAX-result.event_bytes_read)/2,"GXSI byte count overflow");
+            result.event_bytes_read+=2*(z.pos-a.pos);
+            if(z.note>=end)break;
+        }
+        check(emitted==end-begin,"GXSI output count mismatch");return result;
     }
 };
 struct ResumeLock {
@@ -631,6 +785,58 @@ public:
     }
     void finish(){check(position>=old_end,"journal contains excess frames");}
 };
+}
+StageIndexResult build_stage_index(const fs::path& source,const fs::path& stage,const fs::path& index,U target,U budget){
+    check(valid_stage_target(target),"invalid GXSI byte target");
+    different(source,stage);different(source,index);different(stage,index);
+    check(fs::symlink_status(index).type()==fs::file_type::not_found,"index destination exists");
+    const auto source_hash=source_digest(source),stage_hash=source_digest(stage);
+    Temp temp(index);auto candidate=temp.dir/"index";
+    StagedInput staged(stage,source_hash,budget,false);
+    U count=0;
+    {
+        std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create GXSI");
+        auto write=[&](V data){out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"GXSI write failed");};
+        S header("GXSI\x01\0\0\0",8);header+=staged.binding();header+=digest_text(stage_hash);journal_le(header,target,8);
+        check(header.size()==stage_index_header,"GXSI header mismatch");
+        RecordDigest digest;digest.bytes(header);write(header);
+        staged.scan_chunks(target,[&](V row){write(row);digest.bytes(row);++count;});
+        S footer="GXIE";journal_le(footer,count,8);footer+=digest_text(digest.finish());write(footer);
+        out.close();check(bool(out),"GXSI close failed");
+    }
+    {StageIndex verify(candidate,staged);verify.verify();check(verify.chunks()==count,"GXSI verification mismatch");}
+    check(source_digest(source)==source_hash&&source_digest(stage)==stage_hash,"source or stage changed during indexing");
+    fs::create_hard_link(candidate,index);return {staged.note_count(),staged.section_count(),count,0,0,fs::file_size(index)};
+}
+StageIndexResult verify_stage_index(const fs::path& source,const fs::path& stage,const fs::path& index,U budget){
+    const auto source_hash=source_digest(source),stage_hash=source_digest(stage),index_hash=source_digest(index);
+    StagedInput staged(stage,source_hash,budget,false);StageIndex ix(index,staged);
+    check(ix.expected_stage_hash()==digest_text(stage_hash),"GXSI full stage hash mismatch");ix.verify();
+    check(source_digest(source)==source_hash&&source_digest(stage)==stage_hash&&source_digest(index)==index_hash,"source, stage or index changed");
+    return {staged.note_count(),staged.section_count(),ix.chunks(),0,0,fs::file_size(index)};
+}
+StageIndexResult extract_stage_records(const fs::path& source,const fs::path& stage,const fs::path& index,
+    const fs::path& destination,U begin,U end,U budget,bool trusted){
+    different(source,destination);different(stage,destination);different(index,destination);
+    check(fs::symlink_status(destination).type()==fs::file_type::not_found,"record destination exists");
+    check(begin<=end&&end-begin<=budget,"invalid record range or budget");
+    const auto source_hash=trusted?stage_source_binding(stage):source_digest(source);
+    const auto index_hash=source_digest(index);
+    StagedInput staged(stage,source_hash,trusted?UINT64_MAX:budget,false);StageIndex ix(index,staged);
+    if(!trusted){check(digest_text(source_digest(stage))==ix.expected_stage_hash(),"GXSI full stage hash mismatch");ix.verify();}
+    Temp temp(destination);auto candidate=temp.dir/"records";StageIndexResult result;
+    {
+        std::ofstream out(candidate,std::ios::binary);check(bool(out),"cannot create record output");
+        result=ix.extract(begin,end,[&](const NoteRecord& n){
+            S head;journal_le(head,n.section,4);journal_le(head,n.json.size(),4);
+            out.write(head.data(),static_cast<std::streamsize>(head.size()));
+            out.write(n.json.data(),static_cast<std::streamsize>(n.json.size()));check(bool(out),"record output failed");
+        });
+        out.close();check(bool(out),"record output close failed");
+    }
+    check(source_digest(index)==index_hash,"index changed during extraction");
+    if(!trusted)check(source_digest(source)==source_hash&&digest_text(source_digest(stage))==ix.expected_stage_hash(),"source or stage changed");
+    result.bytes=fs::file_size(candidate);fs::create_hard_link(candidate,destination);return result;
 }
 StageResult build_stage(const fs::path& source,const fs::path& destination,U budget){
     different(source,destination);

@@ -74,6 +74,14 @@ ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem
 struct StageResult {std::uint64_t notes=0,sections=0;std::uintmax_t bytes=0;};
 StageResult build_stage(const std::filesystem::path& source,const std::filesystem::path& destination,
                         std::uint64_t budget=default_note_budget);
+struct StageIndexResult {std::uint64_t notes=0,sections=0,chunks=0,chunks_read=0,event_bytes_read=0;std::uintmax_t bytes=0;};
+StageIndexResult build_stage_index(const std::filesystem::path& source,const std::filesystem::path& stage,
+    const std::filesystem::path& index,std::uint64_t target=1048576,std::uint64_t budget=default_note_budget);
+StageIndexResult verify_stage_index(const std::filesystem::path& source,const std::filesystem::path& stage,
+    const std::filesystem::path& index,std::uint64_t budget=default_note_budget);
+StageIndexResult extract_stage_records(const std::filesystem::path& source,const std::filesystem::path& stage,
+    const std::filesystem::path& index,const std::filesystem::path& destination,std::uint64_t begin,std::uint64_t end,
+    std::uint64_t budget=default_note_budget,bool trusted=false);
 // Write a candidate using histograms from an independently verified rev4
 // baseline. Caller owns the private temporary stream and must verify the
 // output against the intended ordered records before publication.

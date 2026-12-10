@@ -65,9 +65,25 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--adaptive-blocks]\n"
                      <<"       ghx-edit SOURCE.json stage-json DESTINATION.gxst\n"
+                     <<"       ghx-edit SOURCE.json stage-index STAGE INDEX [--target-bytes N]\n"
+                     <<"       ghx-edit SOURCE.json verify-stage-index STAGE INDEX\n"
+                     <<"       ghx-edit SOURCE.json stage-records STAGE INDEX BEGIN END DESTINATION [--trusted-index]\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--section-rows N] [--page-rows N] [--compact-blocks] [--directory-groups 0|16|64|256] [--train-models|--force-models]\n";return 2;
         }
         std::string command=argv[2];
+        if(command=="stage-index"||command=="verify-stage-index"||command=="stage-records"){
+            ghx::StageIndexResult r;
+            if(command=="stage-index"&&(argc==5||(argc==7&&std::string_view(argv[5])=="--target-bytes")))
+                r=ghx::build_stage_index(argv[1],argv[3],argv[4],argc==7?number(argv[6]):1048576,admission.reader.maxNotes);
+            else if(command=="verify-stage-index"&&argc==5)
+                r=ghx::verify_stage_index(argv[1],argv[3],argv[4],admission.reader.maxNotes);
+            else if(command=="stage-records"&&(argc==8||(argc==9&&std::string_view(argv[8])=="--trusted-index")))
+                r=ghx::extract_stage_records(argv[1],argv[3],argv[4],argv[7],number(argv[5]),number(argv[6]),admission.reader.maxNotes,argc==9);
+            else throw std::runtime_error("invalid stage index command");
+            std::cout<<"{\"actual_notes\":"<<r.notes<<",\"sections\":"<<r.sections<<",\"chunks\":"<<r.chunks
+                     <<",\"chunks_read\":"<<r.chunks_read<<",\"event_bytes_read\":"<<r.event_bytes_read
+                     <<",\"bytes\":"<<r.bytes<<",\"valid\":true}\n";return 0;
+        }
         if(command=="stage-json"&&argc==4){
             auto r=ghx::build_stage(argv[1],argv[3],admission.reader.maxNotes);
             std::cout<<"{\"actual_notes\":"<<r.notes<<",\"sections\":"<<r.sections<<",\"bytes\":"<<r.bytes<<",\"valid\":true}\n";return 0;

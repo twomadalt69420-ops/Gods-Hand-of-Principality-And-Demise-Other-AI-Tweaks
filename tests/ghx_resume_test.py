@@ -180,4 +180,53 @@ def main():
         call(src,"stage-json",stage)
         call(src,"import-json",out,"--checkpoint",journal,"--stage",stage,"--page-rows",4)
         call(out,"export-json",export);assert export.read_bytes()==lexical
+        # GXSI byte-exact independent table oracle and selective ordinal reads.
+        limit=1100
+        src.write_bytes(json.dumps({"song":{"notes":[
+            {"sectionNotes":[],"padding":"y"*70000},
+            {"sectionNotes":[],"padding":"y"*70000},
+            {"sectionNotes":[[i,1,0,"x"*300] for i in range(800)]},
+            {"sectionNotes":[],"padding":"y"*70000},
+            {"sectionNotes":[[800+i,3,0] for i in range(300)]}
+        ]}},separators=(",",":")).encode())
+        ix=root/"chart.gxsi";records=root/"records.bin";stage=root/"indexed.gxst"
+        call(src,"stage-json",stage)
+        stage_bytes=stage.read_bytes();footer=stage_bytes[-100:]
+        event_end=struct.unpack_from("<Q",footer,4)[0]
+        header=struct.pack("<8sQ40s100s32sQ",b"GXSI\x01\0\0\0",len(stage_bytes),stage_bytes[:40],footer,hashlib.sha256(stage_bytes).digest(),65536)
+        rows=[];expected_records=[];pos=start=40;seen=first=section=first_section=0;pending=initial=0
+        while pos<event_end:
+            kind,ordinal,n=struct.unpack_from("<BIQ",stage_bytes,pos);payload=stage_bytes[pos+13:pos+13+n]
+            pos+=13+n
+            if kind==0:
+                expected_records.append(struct.pack("<II",ordinal,n)+payload);seen+=1;pending=1
+            else:section+=1;pending=0
+            if pos-start>=65536 or pos==event_end:
+                rows.append(struct.pack("<QQQQQQBB32s",start,pos,first,seen,first_section,section,initial,pending,hashlib.sha256(stage_bytes[start:pos]).digest()))
+                start=pos;first=seen;first_section=section;initial=pending
+        body=header+b"".join(rows);oracle=body+struct.pack("<4sQ32s",b"GXIE",len(rows),hashlib.sha256(body).digest())
+        built=json.loads(call(src,"stage-index",stage,ix,"--target-bytes",65536))
+        assert built["chunks"]==len(rows)>4 and ix.read_bytes()==oracle
+        assert json.loads(call(src,"verify-stage-index",stage,ix))["actual_notes"]==limit
+        for trusted in (False,True):
+            for a,b in ((0,1),(190,210),(799,801),(1099,1100),(0,1100),(1100,1100)):
+                args=[src,"stage-records",stage,ix,a,b,records]+(["--trusted-index"] if trusted else [])
+                report=json.loads(call(*args))
+                assert report["actual_notes"]==b-a and records.read_bytes()==b"".join(expected_records[a:b])
+                if a==0 and b==1:assert report["chunks_read"]<len(rows)
+                if a==b:assert report["chunks_read"]==report["event_bytes_read"]==0
+                records.unlink()
+        call(src,"stage-records",stage,ix,0,1101,records,ok=False)
+        bad=bytearray(oracle);bad[196+20]^=1;ix.write_bytes(bad)
+        call(src,"verify-stage-index",stage,ix,ok=False);ix.write_bytes(oracle)
+        first_note_row=next(row for row in rows if struct.unpack_from("<Q",row,24)[0]>0)
+        damaged=bytearray(stage_bytes);damaged[struct.unpack_from("<Q",first_note_row)[0]+13]^=1
+        stage.write_bytes(damaged);call(src,"stage-records",stage,ix,0,1,records,"--trusted-index",ok=False)
+        assert not records.exists()
+        stage.write_bytes(stage_bytes)
+        # A trusted immutable pair can read without the original source.
+        src.unlink()
+        call(src,"stage-records",stage,ix,1099,1100,records,"--trusted-index")
+        assert records.read_bytes()==expected_records[-1];records.unlink()
+        print(json.dumps({"stage_index":True,"notes":limit,"chunks":len(rows),"verified":True}),flush=True)
 if __name__=="__main__":main()
