@@ -9,6 +9,8 @@
 #include <array>
 #include <fstream>
 #include <functional>
+#include <future>
+#include <deque>
 #include <random>
 #include <limits>
 #include <set>
@@ -304,8 +306,8 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
             const std::filesystem::path* reuse,bool preserve_trained=false,const SourceSnapshot* snapshot=nullptr,const std::function<void()>& before_publish={},
             const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure_trained={},
             const HistogramProvider& load_histogram={},const StageReplay& staged={},
-            const std::function<void(Writer&)>& prefix={}) {
-    check(!prefix||(staged&&!reuse&&!snapshot&&!train_models),"invalid prefix replay configuration");
+            const std::function<void(Writer&)>& replay_prefix={}) {
+    check(!replay_prefix||(staged&&!reuse&&!snapshot&&!train_models),"invalid prefix replay configuration");
     check(!staged||(!reuse&&!snapshot),"staged input cannot use layout reuse");
     check(!force_models||train_models,"force models requires training");
     check((!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit)||((!train_models||configure_trained)&&!reuse&&!snapshot),"checkpoint cannot use unconfigured training or layout reuse");
@@ -337,9 +339,9 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
             }
             check(reused_count==baseline->declared_notes(),"reused baseline count mismatch");
         }
-        if(prefix)prefix(writer);
+        if(replay_prefix)replay_prefix(writer);
         const NoteVisitor notes=[&](const NoteRecord& n){
-            if(!reuse&&!prefix)writer.append(n.section,n.json);
+            if(!reuse&&!replay_prefix)writer.append(n.section,n.json);
             source_records.add(n.section,n.json);
         };
         SectionVisitor sections;
@@ -883,8 +885,8 @@ void sync_prefix_file(const fs::path& path){
 PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const fs::path& index,
     const fs::path& destination,const fs::path& workspace,WriterOptions options,U stop_after,
     std::size_t verify_index_bytes,std::size_t verify_cache_bytes){
-    check(options.workers==1&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit,
-          "prefix recovery requires one worker without trained bank");
+    check(options.workers>=1&&options.workers<=4&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit,
+          "prefix recovery requires 1..4 workers without trained bank");
     check(options.block_size>0&&options.block_size<=max_block&&options.page_rows>0&&options.page_rows<=4096&&
           options.section_rows<=4096&&(!options.section_rows||options.compact_blocks)&&
           (!options.directory_groups||(options.compact_blocks&&(options.directory_groups==16||options.directory_groups==64||options.directory_groups==256))),
@@ -931,19 +933,34 @@ PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const
             RecordDigest digest;
             auto write=[&](V data){out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"prefix chunk write failed");digest.bytes(data);};
             write(header);
-            auto flush=[&](){
-                if(!rows)return;
-                for(const auto& frame:encode_checkpoint_window(raw,rows,options)){
+            // The caller alone touches the stage, output and digest. Workers
+            // own bounded raw windows and return frames; drain in source order.
+            std::deque<std::future<std::vector<S>>> pending;
+            auto publish=[&](const std::vector<S>& frames){
+                for(const auto& frame:frames){
                     S length;journal_le(length,frame.size(),4);write(length);write(frame);++blocks;
                 }
-                raw.clear();rows=0;
+            };
+            auto drain=[&](){
+                auto frames=pending.front().get();pending.pop_front();publish(frames);
+            };
+            auto flush=[&](){
+                if(!rows)return;
+                auto count=rows;rows=0;
+                if(options.workers==1){publish(encode_checkpoint_window(raw,count,options));raw.clear();return;}
+                S data;data.swap(raw);
+                auto opts=options;opts.workers=1;
+                pending.push_back(std::async(std::launch::async,[data=std::move(data),count,opts](){
+                    return encode_checkpoint_window(data,count,opts);
+                }));
+                if(pending.size()>=options.workers)drain();
             };
             auto emitted=staged.extract_chunk(row,a.note,z.note,[&](const NoteRecord& n){
                 if(!raw.empty()&&raw.size()+8+n.json.size()>options.block_size)flush();
                 check(raw.size()+8+n.json.size()<=max_block,"prefix record exceeds block capacity");
                 journal_le(raw,n.section,4);journal_le(raw,n.json.size(),4);raw.append(n.json);++rows;
             });
-            check(emitted==z.note-a.note,"prefix chunk source count mismatch");flush();
+            check(emitted==z.note-a.note,"prefix chunk source count mismatch");flush();while(!pending.empty())drain();
             S footer="GXPE";journal_le(footer,blocks,8);footer+=digest_text(digest.finish());
             out.write(footer.data(),static_cast<std::streamsize>(footer.size()));out.close();check(bool(out),"prefix chunk close failed");
         }

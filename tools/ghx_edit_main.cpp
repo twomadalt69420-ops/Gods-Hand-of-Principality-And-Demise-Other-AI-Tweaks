@@ -64,7 +64,7 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
                      <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--adaptive-blocks]\n"
-                     <<"       ghx-edit SOURCE.json prefix-import DESTINATION.ghx --stage STAGE --stage-index INDEX --workspace DIR [--stop-after-chunks N] [--profile fast|balanced|max|absolute] [--adaptive-blocks] [--block-size N] [--page-rows N] [--section-rows N] [--directory-groups N]\n"
+                     <<"       ghx-edit SOURCE.json prefix-import DESTINATION.ghx --stage STAGE --stage-index INDEX --workspace DIR [--stop-after-chunks N] [--workers 1..4] [--profile fast|balanced|max|absolute] [--adaptive-blocks] [--block-size N] [--page-rows N] [--section-rows N] [--directory-groups N]\n"
                      <<"       ghx-edit SOURCE.json stage-json DESTINATION.gxst\n"
                      <<"       ghx-edit SOURCE.json stage-index STAGE INDEX [--target-bytes N]\n"
                      <<"       ghx-edit SOURCE.json verify-stage-index STAGE INDEX\n"
@@ -99,6 +99,7 @@ int main(int argc,char** argv){
                 std::string v=argv[i];
                 if(flag=="--stage")stage=v;else if(flag=="--stage-index")index=v;else if(flag=="--workspace")workspace=v;
                 else if(flag=="--profile")o.profile=profile(v);
+                else if(flag=="--workers"){auto n=number(v);if(n<1||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);}
                 else if(flag=="--stop-after-chunks"){pause=number(v);if(!pause)throw std::runtime_error("invalid prefix pause");}
                 else if(flag=="--block-size"||flag=="--page-rows"||flag=="--section-rows"||flag=="--directory-groups"){
                     auto n=number(v);if(n>SIZE_MAX)throw std::runtime_error("prefix option overflow");

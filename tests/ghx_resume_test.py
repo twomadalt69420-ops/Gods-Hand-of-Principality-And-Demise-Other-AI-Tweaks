@@ -232,10 +232,10 @@ def main():
             flags=["--stage",stage,"--stage-index",ix,"--profile","fast","--block-size",8192,"--page-rows",4,"--section-rows",1,"--directory-groups",64]
             if adaptive:flags.append("--adaptive-blocks")
             args=[src,"prefix-import",dst,*flags,"--workspace",work]
-            first=json.loads(call(*args,"--stop-after-chunks",2))
+            first=json.loads(call(*args,"--workers",4,"--stop-after-chunks",2))
             assert first["paused"] and first["new_chunks"]==2 and not dst.exists()
             original={p.name:p.read_bytes() for p in work.glob("chunk-*.bin")}
-            second=json.loads(call(*args,"--stop-after-chunks",2))
+            second=json.loads(call(*args,"--workers",2,"--stop-after-chunks",2))
             assert second["paused"] and second["reused_chunks"]==2 and second["new_chunks"]==2
             assert all((work/name).read_bytes()==data for name,data in original.items())
             result=json.loads(call(*args))
@@ -244,12 +244,13 @@ def main():
             assert dst.read_bytes()==reference.read_bytes()
             call(dst,"export-json",expanded);assert expanded.read_bytes()==src.read_bytes();expanded.unlink()
             dst.unlink()
-            result=json.loads(call(*args));assert result["new_chunks"]==0 and result["reused_chunks"]==len(rows)
+            result=json.loads(call(*args,"--workers",4));assert result["new_chunks"]==0 and result["reused_chunks"]==len(rows)
             assert dst.read_bytes()==reference.read_bytes();dst.unlink()
             chunk=work/"chunk-0.bin";original_chunk=chunk.read_bytes()
             chunk.write_bytes(original_chunk[:-1]+bytes([original_chunk[-1]^1]))
             call(*args,ok=False);assert not dst.exists();chunk.write_bytes(original_chunk)
             call(*args,"--block-size",8193,ok=False);assert not dst.exists()
+            call(*args,"--workers",5,ok=False);assert not dst.exists()
             lock=work/"lock";lock.mkdir();call(*args,ok=False);lock.rmdir()
             reference.unlink()
             print(json.dumps({"prefix":True,"adaptive":adaptive,"notes":limit,"chunks":len(rows),"verified":True}),flush=True)
