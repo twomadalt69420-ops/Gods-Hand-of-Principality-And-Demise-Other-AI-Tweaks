@@ -76,7 +76,7 @@ ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem
                              const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0,
                              std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,
                              bool train_models=false,bool force_models=false,
-                             const std::filesystem::path& stage={});
+                             const std::filesystem::path& stage={},bool force_window_mode=false);
 struct StageResult {std::uint64_t notes=0,sections=0;std::uintmax_t bytes=0;};
 StageResult build_stage(const std::filesystem::path& source,const std::filesystem::path& destination,
                         std::uint64_t budget=default_note_budget);
@@ -126,6 +126,8 @@ struct OptimizationResult {
     std::uint64_t training_passes=0,reused_trained_layouts=0;
     std::uint64_t source_parse_passes=0,source_hash_passes=0;
     std::uint64_t checkpoint_reused=0,checkpoint_saved=0;bool paused=false;
+    std::uint64_t checkpoint_windows_reused=0,checkpoint_windows_saved=0,checkpoint_histograms_reused=0;
+    bool paused_inside_candidate=false;
 };
 struct OptimizationSearch {
     std::vector<std::size_t> block_sizes,page_targets,section_targets,group_targets;
@@ -135,6 +137,8 @@ struct OptimizationSearch {
     bool cache_source_metadata=true; // one verified metadata spool, no uncompressed note spool
     std::filesystem::path checkpoint_workspace;
     std::uint64_t stop_after_candidates=0;
+    bool checkpoint_windows=false;
+    std::uint64_t stop_after_windows=0;
     std::size_t verify_index_bytes=64u<<20,verify_cache_bytes=32u<<20;
 };
 // Finite exhaustive search of compatible configurations; empty vectors use

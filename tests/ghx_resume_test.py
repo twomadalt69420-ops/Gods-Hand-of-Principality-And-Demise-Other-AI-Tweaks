@@ -320,6 +320,43 @@ def main():
         original=src.read_bytes();src.write_bytes(original+b"\n");call(*args,ok=False);src.write_bytes(original)
         call(*args);assert opt.read_bytes()==ref.read_bytes();opt.unlink();ref.unlink()
         print(json.dumps({"optimizer_checkpoint":True,"candidates":result["candidates"],"verified":True}),flush=True)
+        # Fine-grained optimizer journals: pause within an independent
+        # candidate, change worker count and recover exact bytes. Both ordinary
+        # and forced trained candidates use stable GXNJ v2 at any worker count.
+        for reuse in (True,False):
+            opt=root/"opt-window.ghx";ref=root/"opt-window-reference.ghx";work=root/("opt-windows-reuse" if reuse else "opt-windows-independent")
+            flags=["--block-sizes","8192","--page-targets","4","--section-targets","1","--group-targets","0,16","--profiles","fast","--train-models"]
+            if not reuse:flags+=["--no-reuse"]
+            args=[src,"optimize-json",opt,*flags,"--checkpoint-workspace",work,"--checkpoint-windows"]
+            p=json.loads(call(*args,"--workers",4,"--stop-after-windows",3))
+            assert p["paused"] and p["paused_inside_candidate"] and p["checkpoint_windows_saved"]==3 and p["checkpoint_saved"]==0 and not opt.exists()
+            journal=work/"pending-0.native-journal"
+            assert journal.read_bytes()[:8]==b"GXNJ\x02\0\0\0"
+            q=json.loads(call(*args,"--workers",1,"--stop-after-windows",2))
+            assert q["paused"] and q["paused_inside_candidate"] and q["checkpoint_windows_reused"]==3 and q["checkpoint_windows_saved"]==2
+            assert not opt.exists()
+            if not reuse:
+                # Seal the conventional base and grouped candidate, then
+                # enter the forced-training candidate's independent base.
+                p=json.loads(call(*args,"--workers",2,"--stop-after-candidates",2))
+                assert p["paused"] and not p["paused_inside_candidate"] and p["checkpoint_saved"]==2
+                p=json.loads(call(*args,"--workers",4,"--stop-after-windows",3))
+                assert p["paused_inside_candidate"] and p["checkpoint_reused"]==2 and p["checkpoint_windows_saved"]==3
+                assert (work/"pending-2.native-journal").is_file()
+            result=json.loads(call(*args,"--workers",2))
+            assert result["valid"] and result["checkpoint_windows_reused"]>0
+            call(src,"optimize-json",ref,*flags,"--workers",1)
+            assert opt.read_bytes()==ref.read_bytes()
+            if not reuse:
+                assert (work/"pending-2.native-journal.trained").is_file()
+                assert (work/"pending-2.native-journal.histogram").is_file()
+            opt.unlink()
+            complete=json.loads(call(*args,"--workers",4))
+            assert complete["valid"] and complete["checkpoint_windows_saved"]==complete["checkpoint_windows_reused"]==0
+            assert complete["checkpoint_saved"]==complete["compression_passes"]==0 and opt.read_bytes()==ref.read_bytes()
+            opt.unlink();ref.unlink()
+        call(src,"optimize-json",opt,"--checkpoint-windows",ok=False)
+        call(src,"optimize-json",opt,"--checkpoint-workspace",root/"invalid-window-pause","--stop-after-windows",1,ok=False)
         # A trusted immutable pair can read without the original source.
         src.unlink()
         call(src,"stage-records",stage,ix,1099,1100,records,"--trusted-index")

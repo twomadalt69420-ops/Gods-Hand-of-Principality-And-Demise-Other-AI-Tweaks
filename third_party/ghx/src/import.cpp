@@ -1132,12 +1132,12 @@ StageResult build_stage(const fs::path& source,const fs::path& destination,U bud
     fs::create_hard_link(candidate,destination);return {notes,sections,fs::file_size(destination)};
 }
 ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination,const fs::path& journal,
-                              WriterOptions options,U stop_after,std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,const fs::path& stage){
+                              WriterOptions options,U stop_after,std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,const fs::path& stage,bool force_window_mode){
     check(options.workers>=1&&options.workers<=4&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit,
           "invalid native checkpoint options");
     check(!force_models||train_models,"force models requires training");
     check(!train_models||(options.compact_blocks&&options.page_rows),"checkpoint training requires compact paged baseline");
-    const bool window_mode=options.adaptive_blocks||options.workers>1||!stage.empty();
+    const bool window_mode=force_window_mode||options.adaptive_blocks||options.workers>1||!stage.empty();
     check(options.block_size>0&&options.block_size<=max_block&&options.page_rows<=4096&&options.section_rows<=4096&&
           (!options.compact_blocks||options.page_rows)&&(!options.section_rows||(options.compact_blocks&&options.page_rows))&&
           (!options.directory_groups||(options.compact_blocks&&options.page_rows&&(options.directory_groups==16||options.directory_groups==64||options.directory_groups==256))),
@@ -1325,7 +1325,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U source_hash_passes=0,source_parse_passes=0;
     auto hash_source=[&](){++source_hash_passes;return source_digest(source);};
     const auto fingerprint=hash_source();
-    check(!search.stop_after_candidates||!search.checkpoint_workspace.empty(),"optimization pause requires checkpoint workspace");
+    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
+    check(!search.stop_after_windows||search.checkpoint_windows,"window pause requires optimizer window checkpoints");
     const bool persistent=!search.checkpoint_workspace.empty();
     std::unique_ptr<ResumeLock> checkpoint_lock;
     S checkpoint_hash;
@@ -1368,6 +1369,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     }
     const auto* expected=snapshot?snapshot.get():independent.get();
     U saved_count=0,recovered_count=0,sequence=0;
+    U windows_saved=0,windows_reused=0,histograms_reused=0;bool paused_inside=false;
     // Each candidate is stored with its exact search ordinal and layout,
     // immutable file hash and source/configuration binding. Recovery uses
     // a private copy and repeats full record/metadata validation.
@@ -1476,7 +1478,32 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                     const bool do_train=trained&&!reuse_trained;
                     const unsigned base=s?(trained?7:6):p?(compact?(trained?5:4):3):o.indexed?2:1;
                     const auto count=cached(candidate,o,0,base,[&](){
-                        const auto n=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,do_train,do_train,
+                        U n=0;
+                        if(search.checkpoint_windows&&!use_baseline&&!reuse_trained){
+                            // Only independently encoded candidates use a native
+                            // window journal. Layout-only reframe/reuse retains
+                            // the original optimizer path and exact partitions.
+                            check(sequence>0,"missing optimizer candidate ordinal");
+                            auto journal=workspace/("pending-"+std::to_string(sequence-1)+".native-journal");
+                            auto sidecars=std::vector<fs::path>{journal};
+                            for(const char* suffix:{".lock",".histogram",".trained"}){auto path=journal;path+=suffix;sidecars.push_back(path);}
+                            for(const auto& path:sidecars){
+                                different(source,path);different(destination,path);
+                                different(workspace/"config",path);different(workspace/"lock",path);
+                            }
+                            check(!search.stop_after_windows||windows_saved<search.stop_after_windows,"invalid optimizer window pause threshold");
+                            const U limit=search.stop_after_windows?search.stop_after_windows-windows_saved:0;
+                            // Force GXNJ v2 even with a single worker, so
+                            // resuming at another worker count is unambiguous.
+                            auto r=resume_pack_json(source,candidate,journal,o,limit,search.verify_index_bytes,search.verify_cache_bytes,
+                                                   do_train,do_train,{},true);
+                            auto add=[](U& counter,U value){check(value<=UINT64_MAX-counter,"optimizer window counter overflow");counter+=value;};
+                            add(windows_saved,r.new_blocks);add(windows_saved,r.trained_new_blocks);
+                            add(windows_reused,r.reused_blocks);add(windows_reused,r.trained_reused_blocks);
+                            if(r.histogram_reused)add(histograms_reused,1);
+                            if(r.paused){paused_inside=true;throw PauseResume{};}
+                            n=r.notes;
+                        }else n=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,do_train,do_train,
                                                     reuse_trained?&trained_baseline:use_baseline?&baseline:nullptr,reuse_trained,snapshot.get());
                         if(!snapshot||!use_baseline)++source_parse_passes;
                         if(use_baseline)++reused_layouts;else ++compression_passes;
@@ -1513,6 +1540,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     }catch(const PauseResume&){
         check(persistent&&hash_source()==fingerprint,"source changed during optimization pause");
         best.paused=true;best.candidates=tested;best.checkpoint_saved=saved_count;best.checkpoint_reused=recovered_count;
+        best.checkpoint_windows_saved=windows_saved;best.checkpoint_windows_reused=windows_reused;
+        best.checkpoint_histograms_reused=histograms_reused;best.paused_inside_candidate=paused_inside;
         best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
         best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
         best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;return best;
@@ -1533,7 +1562,9 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
     best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
     best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;
-    best.checkpoint_saved=saved_count;best.checkpoint_reused=recovered_count;return best;
+    best.checkpoint_saved=saved_count;best.checkpoint_reused=recovered_count;
+    best.checkpoint_windows_saved=windows_saved;best.checkpoint_windows_reused=windows_reused;
+    best.checkpoint_histograms_reused=histograms_reused;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes){
