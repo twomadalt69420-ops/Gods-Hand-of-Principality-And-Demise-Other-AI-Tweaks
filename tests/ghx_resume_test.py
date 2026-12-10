@@ -335,21 +335,37 @@ def main():
             q=json.loads(call(*args,"--workers",1,"--stop-after-windows",2))
             assert q["paused"] and q["paused_inside_candidate"] and q["checkpoint_windows_reused"]==3 and q["checkpoint_windows_saved"]==2
             assert not opt.exists()
-            if not reuse:
-                # Seal the conventional base and grouped candidate, then
-                # enter the forced-training candidate's independent base.
-                p=json.loads(call(*args,"--workers",2,"--stop-after-candidates",2))
-                assert p["paused"] and not p["paused_inside_candidate"] and p["checkpoint_saved"]==2
-                p=json.loads(call(*args,"--workers",4,"--stop-after-windows",3))
-                assert p["paused_inside_candidate"] and p["checkpoint_reused"]==2 and p["checkpoint_windows_saved"]==3
+            # Seal the conventional base and grouped candidate; then
+            # pause in independent base or reused-base trained pass.
+            p=json.loads(call(*args,"--workers",2,"--stop-after-candidates",2))
+            assert p["paused"] and not p["paused_inside_candidate"] and p["checkpoint_saved"]==2
+            p=json.loads(call(*args,"--workers",4,"--stop-after-windows",3))
+            assert p["paused_inside_candidate"] and p["checkpoint_reused"]==2 and p["checkpoint_windows_saved"]==3
+            if reuse:
+                assert not (work/"pending-2.native-journal").exists()
+                trained=work/"pending-2.native-journal.trained";histogram=work/"pending-2.native-journal.histogram"
+                assert trained.is_file() and histogram.is_file()
+                saved_histogram=histogram.read_bytes();saved_trained=trained.read_bytes()
+                histogram.write_bytes(saved_histogram[:-1]+bytes([saved_histogram[-1]^1]))
+                call(*args,ok=False);assert not opt.exists()
+                histogram.write_bytes(saved_histogram)
+                trained.write_bytes(saved_trained[:-1]+bytes([saved_trained[-1]^1]))
+                call(*args,ok=False);assert not opt.exists()
+                trained.write_bytes(saved_trained)
+                p=json.loads(call(*args,"--workers",1,"--stop-after-windows",2))
+                assert p["paused_inside_candidate"] and p["checkpoint_histograms_reused"]==1
+                assert p["checkpoint_windows_reused"]==3 and p["checkpoint_windows_saved"]==2
+            else:
                 assert (work/"pending-2.native-journal").is_file()
             result=json.loads(call(*args,"--workers",2))
             assert result["valid"] and result["checkpoint_windows_reused"]>0
             call(src,"optimize-json",ref,*flags,"--workers",1)
             assert opt.read_bytes()==ref.read_bytes()
-            if not reuse:
-                assert (work/"pending-2.native-journal.trained").is_file()
-                assert (work/"pending-2.native-journal.histogram").is_file()
+            assert (work/"pending-2.native-journal.trained").is_file()
+            assert (work/"pending-2.native-journal.histogram").is_file()
+            if reuse:
+                assert result["checkpoint_histograms_reused"]==1
+                assert not (work/"pending-2.native-journal").exists()
             opt.unlink()
             complete=json.loads(call(*args,"--workers",4))
             assert complete["valid"] and complete["checkpoint_windows_saved"]==complete["checkpoint_windows_reused"]==0

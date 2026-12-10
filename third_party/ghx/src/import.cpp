@@ -1131,6 +1131,47 @@ StageResult build_stage(const fs::path& source,const fs::path& destination,U bud
     check(source_digest(source)==fingerprint,"source changed during staging");
     fs::create_hard_link(candidate,destination);return {notes,sections,fs::file_size(destination)};
 }
+// Shared histogram checkpoint for independently encoded and reused bases.
+static ModelHistogram recover_training_histogram(const fs::path& histogram_path,V header,const fs::path& baseline,
+    Reader& reader,U budget,ResumeResult& result,std::array<unsigned char,32>& histogram_baseline_hash){
+        histogram_baseline_hash=source_digest(baseline);
+        S prefix("GXHT\x01\0\0\0",8);
+        prefix.append(reinterpret_cast<const char*>(histogram_baseline_hash.data()),histogram_baseline_hash.size());
+        prefix+=binary_digest(header);
+        journal_le(prefix,reader.declared_notes(),8);journal_le(prefix,reader.blocks(),8);
+        ModelHistogram histogram{};
+        constexpr std::size_t payload_bytes=5*256*8;
+        const auto size=prefix.size()+payload_bytes+32;
+        const auto status=fs::symlink_status(histogram_path);
+        if(status.type()!=fs::file_type::not_found){
+            check(fs::is_regular_file(status)&&fs::file_size(histogram_path)==size,"invalid histogram checkpoint extent");
+            std::ifstream in(histogram_path,std::ios::binary);check(bool(in),"cannot open histogram checkpoint");
+            S data(size,'\0');check(bool(in.read(data.data(),static_cast<std::streamsize>(size))),"truncated histogram checkpoint");
+            check(in.peek()==EOF&&!in.bad()&&V(data).substr(0,prefix.size())==prefix&&
+                  V(data).substr(size-32)==binary_digest(V(data).substr(0,size-32)),"histogram checkpoint binding or checksum mismatch");
+            std::size_t pos=prefix.size();
+            for(auto& row:histogram)for(auto& frequency:row){frequency=journal_int(data,pos,8);pos+=8;}
+            // Reject arithmetic overflow before normalization. The encoder's
+            // model streams are bounded by the maximum decoded block extent.
+            for(const auto& row:histogram){
+                U sum=0;for(auto frequency:row){check(frequency<=UINT64_MAX-sum,"histogram count overflow");sum+=frequency;}
+                check(sum<=UINT64_MAX/4096,"histogram normalization overflow");
+            }
+            result.histogram_reused=true;
+            return histogram;
+        }
+        histogram=scan_training_histogram(reader,budget,&result.histogram_blocks_scanned);
+        check(source_digest(baseline)==histogram_baseline_hash,"baseline changed during histogram scan");
+        S data=prefix;
+        for(const auto& row:histogram)for(auto frequency:row)journal_le(data,frequency,8);
+        data+=binary_digest(data);
+        // NativeJournal writes and syncs its supplied header before returning.
+        // Publish the completed, bounded snapshot atomically without overwrite.
+        Temp temp(histogram_path);auto candidate=temp.dir/"histogram";
+        {NativeJournal snapshot(candidate,data);}
+        fs::create_hard_link(candidate,histogram_path);
+        return histogram;
+}
 ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination,const fs::path& journal,
                               WriterOptions options,U stop_after,std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,const fs::path& stage,bool force_window_mode){
     check(options.workers>=1&&options.workers<=4&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit,
@@ -1187,43 +1228,7 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
     std::array<unsigned char,32> histogram_baseline_hash{};
     auto load_histogram=[&](const fs::path& baseline,Reader& reader,U budget)->ModelHistogram{
         saved.finish();
-        histogram_baseline_hash=source_digest(baseline);
-        S prefix("GXHT\x01\0\0\0",8);
-        prefix.append(reinterpret_cast<const char*>(histogram_baseline_hash.data()),histogram_baseline_hash.size());
-        prefix+=binary_digest(header);
-        journal_le(prefix,reader.declared_notes(),8);journal_le(prefix,reader.blocks(),8);
-        ModelHistogram histogram{};
-        constexpr std::size_t payload_bytes=5*256*8;
-        const auto size=prefix.size()+payload_bytes+32;
-        const auto status=fs::symlink_status(histogram_path);
-        if(status.type()!=fs::file_type::not_found){
-            check(fs::is_regular_file(status)&&fs::file_size(histogram_path)==size,"invalid histogram checkpoint extent");
-            std::ifstream in(histogram_path,std::ios::binary);check(bool(in),"cannot open histogram checkpoint");
-            S data(size,'\0');check(bool(in.read(data.data(),static_cast<std::streamsize>(size))),"truncated histogram checkpoint");
-            check(in.peek()==EOF&&!in.bad()&&V(data).substr(0,prefix.size())==prefix&&
-                  V(data).substr(size-32)==binary_digest(V(data).substr(0,size-32)),"histogram checkpoint binding or checksum mismatch");
-            std::size_t pos=prefix.size();
-            for(auto& row:histogram)for(auto& frequency:row){frequency=journal_int(data,pos,8);pos+=8;}
-            // Reject arithmetic overflow before normalization. The encoder's
-            // model streams are bounded by the maximum decoded block extent.
-            for(const auto& row:histogram){
-                U sum=0;for(auto frequency:row){check(frequency<=UINT64_MAX-sum,"histogram count overflow");sum+=frequency;}
-                check(sum<=UINT64_MAX/4096,"histogram normalization overflow");
-            }
-            result.histogram_reused=true;
-            return histogram;
-        }
-        histogram=scan_training_histogram(reader,budget,&result.histogram_blocks_scanned);
-        check(source_digest(baseline)==histogram_baseline_hash,"baseline changed during histogram scan");
-        S data=prefix;
-        for(const auto& row:histogram)for(auto frequency:row)journal_le(data,frequency,8);
-        data+=binary_digest(data);
-        // NativeJournal writes and syncs its supplied header before returning.
-        // Publish the completed, bounded snapshot atomically without overwrite.
-        Temp temp(histogram_path);auto candidate=temp.dir/"histogram";
-        {NativeJournal snapshot(candidate,data);}
-        fs::create_hard_link(candidate,histogram_path);
-        return histogram;
+        return recover_training_histogram(histogram_path,header,baseline,reader,budget,result,histogram_baseline_hash);
     };
     U trained_stop=0;
     auto configure=[&](const fs::path& baseline,WriterOptions& opts){
@@ -1559,6 +1564,63 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                             if(r.histogram_reused)add(histograms_reused,1);
                             if(r.paused){paused_inside=true;throw PauseResume{};}
                             n=r.notes;
+                        }else if(search.checkpoint_windows&&use_baseline&&do_train){
+                            // The ordinary compression baseline is already
+                            // verified and retained. Reframe it exactly as
+                            // the original optimizer, then checkpoint only
+                            // histogram accumulation and trained blocks.
+                            check(sequence>0,"missing trained optimizer ordinal");
+                            auto journal=workspace/("pending-"+std::to_string(sequence-1)+".native-journal");
+                            auto lock=journal;lock+=".lock";
+                            auto histogram=journal;histogram+=".histogram";
+                            auto trained_path=journal;trained_path+=".trained";
+                            for(const auto& path:{journal,lock,histogram,trained_path}){
+                                for(const auto& protected_path:{source,destination,candidate,baseline,workspace/"config",workspace/"lock"})
+                                    different(protected_path,path);
+                            }
+                            different(journal,histogram);different(journal,trained_path);different(histogram,trained_path);
+                            check(fs::symlink_status(journal).type()==fs::file_type::not_found,"unexpected conventional journal for reused training base");
+                            ResumeLock training_lock(lock);
+                            S header("GXNJ\x02\0\0\0",8);header+=digest_text(fingerprint);
+                            for(U v:{U(o.profile),U(o.block_size),U(o.page_rows),U(o.indexed),
+                                     U(o.compact_blocks),U(o.compressed_manifest),U(o.section_rows),
+                                     U(o.directory_groups),o.max_notes,U(o.adaptive_blocks)})journal_le(header,v,8);
+                            header+=binary_digest(header);
+                            std::array<unsigned char,32> baseline_hash{};
+                            ResumeResult r;
+                            std::unique_ptr<NativeJournal> trained_journal;
+                            auto load=[&](const fs::path& path,Reader& reader,U budget){
+                                return recover_training_histogram(histogram,header,path,reader,budget,r,baseline_hash);
+                            };
+                            check(!search.stop_after_windows||windows_saved<search.stop_after_windows,"invalid reused training pause threshold");
+                            U limit=search.stop_after_windows?search.stop_after_windows-windows_saved:0;
+                            auto configure=[&](const fs::path& path,WriterOptions& opts){
+                                check(source_digest(path)==baseline_hash,"reused training baseline changed");
+                                S trained_header("GXNJ\x03\0\0\0",8);trained_header+=header;
+                                trained_header+=digest_text(baseline_hash);
+                                for(const auto& row:*opts.models)for(auto frequency:row)journal_le(trained_header,frequency,4);
+                                trained_header+=binary_digest(trained_header);
+                                trained_journal=std::make_unique<NativeJournal>(trained_path,trained_header);
+                                opts.reuse_identical_blocks=false;
+                                opts.checkpoint_recover=[&](V raw,U rows){return trained_journal->recover_window(raw,rows);};
+                                opts.checkpoint_commit=[&](V raw,U rows,const std::vector<S>& frames){trained_journal->commit_window(raw,rows,frames,limit);};
+                            };
+                            auto account=[&](){
+                                if(trained_journal){
+                                    check(trained_journal->reused<=UINT64_MAX-windows_reused&&trained_journal->added<=UINT64_MAX-windows_saved,
+                                          "optimizer trained window count overflow");
+                                    windows_reused+=trained_journal->reused;windows_saved+=trained_journal->added;
+                                }
+                                if(r.histogram_reused){check(histograms_reused<UINT64_MAX,"histogram count overflow");++histograms_reused;}
+                            };
+                            try{
+                                n=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,true,true,
+                                    &baseline,false,snapshot.get(),[&](){
+                                        check(bool(trained_journal),"missing reused training journal");
+                                        trained_journal->finish();check(hash_source()==fingerprint,"source changed during reused training");
+                                    },configure,load);
+                            }catch(const PauseResume&){account();paused_inside=true;throw;}
+                            account();
                         }else n=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,do_train,do_train,
                                                     reuse_trained?&trained_baseline:use_baseline?&baseline:nullptr,reuse_trained,snapshot.get());
                         if(!snapshot||!use_baseline)++source_parse_passes;
