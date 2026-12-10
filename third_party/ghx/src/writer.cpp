@@ -104,13 +104,13 @@ std::vector<Result> recover_window(V raw,U rows,const std::vector<S>& frames,con
             pos=4;codec=static_cast<unsigned>(integer(1));pos+=3;n=integer(4);size=integer(4);
             auto stored=integer(4);check(stored==data.size()-52,"checkpoint frame length mismatch");
         }
-        check((codec<=26 || codec==30) && pos<=data.size() && data.size()-pos>32 &&
+        check((codec<=26 || codec==30 || (codec==27&&options.models)) && pos<=data.size() && data.size()-pos>32 &&
               data.size()-pos-32<=max_block && n>0 && n<=rows-total &&
               size>0 && size<=max_block && size<=raw.size()-offset && n<=size/8,
               "invalid checkpoint block");
         checksum=data.substr(pos,32);pos+=32;
         auto part=raw.substr(offset,static_cast<std::size_t>(size));
-        check(hash(part)==checksum && decode_block(codec,data.substr(pos),static_cast<std::size_t>(size))==part,
+        check(hash(part)==checksum && (codec==27?decode_trained(data.substr(pos),static_cast<std::size_t>(size),*options.models):decode_block(codec,data.substr(pos),static_cast<std::size_t>(size)))==part,
               "checkpoint frame differs from source");
         std::size_t cursor=0;U count=0;
         while(cursor<part.size()){
@@ -357,7 +357,7 @@ struct Writer::Impl {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
         check(!opts.checkpoint_encoder||(opts.workers==1&&!opts.adaptive_blocks&&!opts.models&&!opts.reuse_identical_blocks),"checkpoint requires fixed single-worker encoding without cache or bank");
-        check(bool(opts.checkpoint_recover)==bool(opts.checkpoint_commit)&&(!opts.checkpoint_recover||(!opts.checkpoint_encoder&&!opts.models&&!opts.reuse_identical_blocks)),"invalid window checkpoint hooks");
+        check(bool(opts.checkpoint_recover)==bool(opts.checkpoint_commit)&&(!opts.checkpoint_recover||(!opts.checkpoint_encoder&&!opts.reuse_identical_blocks)),"invalid window checkpoint hooks");
         check(opts.page_rows<=4096&&(!opts.compact_blocks||opts.page_rows)&&(!opts.models||opts.compact_blocks),"invalid page rows or compact/model layout");
         if(opts.models)for(const auto& model:*opts.models){unsigned sum=0;for(auto n:model){check(n&&n<=4096-sum,"invalid model frequency");sum+=n;}check(sum==4096,"invalid model sum");}
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
@@ -490,6 +490,16 @@ void Writer::append_verified_block(const VerifiedBlock& block,bool preserve_mode
         check(block.count_<=p.options.max_notes-p.total,"note budget exceeded");
         check(!p.total||block.first_>=p.previous,"section order mismatch");
         p.flush();while(!p.pending.empty())p.drain();
+        if(p.options.checkpoint_recover){
+            check(p.options.models&&!preserve_model_payload,"verified-block checkpoint requires trained pass");
+            auto frames=p.options.checkpoint_recover(block.raw_,block.count_);
+            if(!frames.empty()){
+                auto recovered=recover_window(block.raw_,block.count_,frames,p.options);
+                check(recovered.size()==1,"trained checkpoint changed baseline partition");
+                p.publish(recovered.front());
+                p.total+=block.count_;p.previous=block.last_;return;
+            }
+        }
         Result result;
         result.bytes=block.encoded_;
         if(p.options.models&&!preserve_model_payload){auto trained=encode_trained(block.raw_,*p.options.models);
@@ -499,7 +509,8 @@ void Writer::append_verified_block(const VerifiedBlock& block,bool preserve_mode
             }
         }
         if(p.options.indexed)result.bounds=block.bounds_verified_?block.bounds_:temporal_bounds(block.raw_);
-        p.publish(std::move(result));
+        if(p.options.checkpoint_commit)p.commit_window(block.raw_,block.count_,std::vector<Result>{result});
+        p.publish(result);
         p.total+=block.count_;p.previous=block.last_;
     }catch(...){p.failed=true;throw;}
 }

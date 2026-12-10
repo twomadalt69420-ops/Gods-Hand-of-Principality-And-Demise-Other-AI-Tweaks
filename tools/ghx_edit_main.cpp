@@ -99,10 +99,11 @@ int main(int argc,char** argv){
             if((train||o.section_rows||o.directory_groups)&&!o.page_rows)o.page_rows=32;
             if(stopAfter&&checkpoint.empty())throw std::runtime_error("pause requires checkpoint");
             if(!checkpoint.empty()){
-                if(train)throw std::runtime_error("checkpoint does not support training");
                 if(!explicitWorkers)o.workers=1;
-                auto r=ghx::resume_pack_json(argv[1],argv[3],checkpoint,o,stopAfter,admission.reader.indexBytes,admission.reader.cacheBytes);
+                auto r=ghx::resume_pack_json(argv[1],argv[3],checkpoint,o,stopAfter,admission.reader.indexBytes,admission.reader.cacheBytes,train,force);
                 std::cout<<"{\"actual_notes\":"<<r.notes<<",\"reused_blocks\":"<<r.reused_blocks<<",\"new_blocks\":"<<r.new_blocks
+                         <<",\"trained_reused_blocks\":"<<r.trained_reused_blocks<<",\"trained_new_blocks\":"<<r.trained_new_blocks
+                         <<",\"training_started\":"<<(r.training_started?"true":"false")
                          <<",\"repaired_tail\":"<<(r.repaired_tail?"true":"false")<<",\"paused\":"<<(r.paused?"true":"false")
                          <<",\"valid\":"<<(r.paused?"false":"true")<<"}\n";return 0;
             }

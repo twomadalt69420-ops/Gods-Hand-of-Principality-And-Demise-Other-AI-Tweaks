@@ -46,7 +46,7 @@ def main():
             journal.write_bytes(saved[:-1]+bytes([saved[-1]^1]));call(*args,ok=False);assert not out.exists()
             journal.write_bytes(saved)
             call(*args,"--workers",2,ok=False)
-            call(*args,"--train-models",ok=False)
+            call(*args,"--profile","balanced",ok=False)
             call(*args,"--block-size",241,ok=False)
             lock=root/"state.lock";lock.mkdir();call(*args,ok=False);assert lock.is_dir();lock.rmdir()
             src.write_bytes(source+b"\n");call(*args,ok=False);src.write_bytes(source)
@@ -89,4 +89,32 @@ def main():
                 journal.unlink();plain.unlink()
                 print(json.dumps({"adaptive":adaptive,"layout":layout,"notes":limit,"verified":True}),flush=True)
 
+        # Complete base journal first, then interrupt the separate trained pass.
+        limit=2000
+        src.write_bytes(source)
+        for layout in (["--page-rows",4,"--compact-blocks"],["--page-rows",4,"--section-rows",1],["--page-rows",4,"--section-rows",1,"--directory-groups",64]):
+            flags=["--profile","fast","--block-size",8192,*layout]
+            args=[src,"import-json",out,*flags,"--checkpoint",journal]
+            base=json.loads(call(*args))
+            assert base["valid"] and base["new_blocks"]>3
+            out.unlink()
+            trained_path=Path(str(journal)+".trained")
+            first=json.loads(call(*args,"--force-models","--stop-after-blocks",3))
+            assert first["paused"] and not first["valid"] and first["training_started"] and first["new_blocks"]==0 and first["trained_new_blocks"]==3 and not out.exists()
+            saved=trained_path.read_bytes();assert saved[:8]==b"GXNJ\x03\0\0\0"
+            second=json.loads(call(*args,"--force-models","--stop-after-blocks",2))
+            assert second["paused"] and second["trained_reused_blocks"]==3 and second["trained_new_blocks"]==2
+            result=json.loads(call(*args,"--force-models"))
+            assert result["valid"] and result["trained_reused_blocks"]==5 and result["actual_notes"]==limit
+            call(src,"import-json",plain,*flags,"--force-models","--workers",1)
+            ref=plain.read_bytes();assert out.read_bytes()==ref
+            call(out,"export-json",export);assert export.read_bytes()==source;export.unlink();out.unlink()
+            result=json.loads(call(*args,"--force-models"))
+            assert result["trained_new_blocks"]==0 and out.read_bytes()==ref;out.unlink()
+            trained_path.write_bytes(saved[:-1]);result=json.loads(call(*args,"--force-models"))
+            assert result["repaired_tail"] and result["trained_reused_blocks"]==2 and out.read_bytes()==ref;out.unlink()
+            trained_path.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+            call(*args,"--force-models",ok=False);assert not out.exists()
+            trained_path.unlink();journal.unlink();plain.unlink()
+            print(json.dumps({"trained":True,"layout":layout,"notes":limit,"verified":True}),flush=True)
 if __name__=="__main__":main()
