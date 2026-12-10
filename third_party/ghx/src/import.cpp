@@ -1330,7 +1330,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U source_hash_passes=0,source_parse_passes=0;
     auto hash_source=[&](){++source_hash_passes;return source_digest(source);};
     const auto fingerprint=hash_source();
-    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.prune_completed_journals&&!search.share_candidate_objects)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
+    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.prune_completed_journals&&!search.share_candidate_objects&&!search.prune_orphan_objects)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
     check(!search.stop_after_windows||search.checkpoint_windows,"window pause requires optimizer window checkpoints");
     const bool persistent=!search.checkpoint_workspace.empty();
     std::unique_ptr<ResumeLock> checkpoint_lock;
@@ -1382,6 +1382,9 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     // so different metadata/layouts can reuse an identical compressed prefix.
     constexpr U object_target=1u<<20;
     const auto object_dir=workspace/"objects";
+    U orphan_objects=0,orphan_bytes=0;
+    const auto marks=temp.dir/"object-marks";
+    if(search.prune_orphan_objects)check(fs::create_directory(marks),"cannot create private object marks");
     auto ensure_objects=[&](bool create){
         different(source,object_dir);different(destination,object_dir);
         if(create&&fs::symlink_status(object_dir).type()==fs::file_type::not_found)
@@ -1454,9 +1457,84 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         std::ofstream out(output,std::ios::binary);check(bool(out),"cannot restore optimizer candidate");
         auto write=[&](V data){out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"optimizer restore write failed");archive_hash.bytes(data);};
         write(V(head).substr(24,8));
-        ranges(size,split,[&](U n){auto hash=stream_exact(in,32);recipe_hash.bytes(hash);write(get_object(hash,n));});
+        ranges(size,split,[&](U n){
+            auto hash=stream_exact(in,32);recipe_hash.bytes(hash);write(get_object(hash,n));
+            if(search.prune_orphan_objects){
+                // One empty private marker per distinct live object. No
+                // unbounded in-memory set of recipe hashes.
+                auto mark=marks/object_path(hash).filename();
+                if(fs::symlink_status(mark).type()==fs::file_type::not_found){
+                    std::ofstream marker(mark,std::ios::binary);check(bool(marker),"cannot mark live optimizer object");
+                    marker.close();check(bool(marker),"cannot close optimizer object mark");
+                }
+            }
+        });
         check(stream_exact(in,32)==digest_text(recipe_hash.finish())&&in.peek()==EOF&&!in.bad(),"optimizer recipe checksum mismatch");
         out.close();check(bool(out)&&fs::file_size(output)==size&&digest_text(archive_hash.finish())==expected_hash,"restored optimizer candidate checksum mismatch");
+    };
+    // All candidate recipes are marked during reconstruction. Sweep only
+    // after the full deterministic grid and final winner have been verified.
+    // Unknown candidate namespaces could contain additional references:
+    // reject rather than treating them as garbage.
+    auto sweep_objects=[&](){
+        if(!search.prune_orphan_objects)return;
+        U seen=0;
+        for(const auto& entry:fs::directory_iterator(workspace)){
+            auto name=entry.path().filename().string();
+            if(!V(name).starts_with("candidate-"))continue;
+            auto digits=V(name).substr(10);U id=0;
+            check(!digits.empty()&&(digits.size()==1||digits.front()!='0'),"unknown optimizer candidate namespace");
+            for(char c:digits){
+                check(c>='0'&&c<='9'&&id<=(UINT64_MAX-U(c-'0'))/10,"unknown optimizer candidate ordinal");
+                id=id*10+U(c-'0');
+            }
+            check(id<sequence&&fs::is_directory(entry.symlink_status())&&seen<sequence,"unknown optimizer candidate");
+            ++seen;
+        }
+        check(seen==sequence,"incomplete optimizer candidate namespace");
+        if(fs::symlink_status(object_dir).type()==fs::file_type::not_found)return;
+        ensure_objects(false);
+        auto orphan=[&](const fs::directory_entry& entry)->bool{
+            auto name=entry.path().filename().string();
+            if(name.size()!=68||name.substr(64)!=".bin")return false;
+            for(unsigned i=0;i<64;++i)if(!((name[i]>='0'&&name[i]<='9')||(name[i]>='a'&&name[i]<='f')))return false;
+            return fs::symlink_status(marks/name).type()==fs::file_type::not_found;
+        };
+        auto inspect=[&](const fs::directory_entry& entry)->U{
+            auto path=entry.path();auto name=path.filename().string();S digest;
+            auto hex=[](char c){return unsigned(c<='9'?c-'0':c-'a'+10);};
+            for(unsigned i=0;i<64;i+=2)digest.push_back(char((hex(name[i])<<4)|hex(name[i+1])));
+            check(fs::is_regular_file(entry.symlink_status())&&fs::hard_link_count(path)==1,"unsafe orphan optimizer object");
+            for(const auto& protected_path:{source,destination,workspace/"config",workspace/"lock",winner})
+                different(protected_path,path);
+            auto size=fs::file_size(path);
+            check(get_object(digest,size).size()==size,"invalid orphan optimizer object");
+            return size;
+        };
+        // Preflight every orphan before deleting any. A disk-backed list
+        // avoids iterator invalidation and an unbounded vector of paths.
+        auto list=temp.dir/"orphan-list";
+        {
+            std::ofstream out(list,std::ios::binary);check(bool(out),"cannot create orphan list");
+            for(const auto& entry:fs::directory_iterator(object_dir))if(orphan(entry)){
+                auto size=inspect(entry);auto name=entry.path().filename().string();
+                S row=name;journal_le(row,size,8);out.write(row.data(),static_cast<std::streamsize>(row.size()));
+                check(bool(out),"cannot write orphan list");
+            }
+            out.close();check(bool(out),"cannot close orphan list");
+        }
+        check(hash_source()==fingerprint,"source changed before optimizer object cleanup");
+        std::ifstream in(list,std::ios::binary);check(bool(in),"cannot read orphan list");
+        while(in.peek()!=EOF){
+            auto row=stream_exact(in,76);auto path=object_dir/row.substr(0,68);
+            fs::directory_entry entry(path);
+            check(orphan(entry)&&inspect(entry)==journal_int(row,68,8),"orphan changed before cleanup");
+            auto size=journal_int(row,68,8);
+            check(orphan_objects<UINT64_MAX&&size<=UINT64_MAX-orphan_bytes,"optimizer cleanup counter overflow");
+            check(fs::remove(path),"cannot remove orphan optimizer object");
+            ++orphan_objects;orphan_bytes+=size;
+        }
+        check(in.eof()&&!in.bad(),"orphan list read failed");
     };
     // Only clean a deterministic candidate's exact native sidecars after
     // its complete sealed replacement has been independently admitted.
@@ -1784,6 +1862,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         }
     }
     check(hash_source()==fingerprint,"source changed before publication");
+    sweep_objects();
     fs::create_hard_link(winner,destination);best.candidates=tested;
     best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
     best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
@@ -1794,7 +1873,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     best.checkpoint_journals_pruned=journals_pruned;best.checkpoint_journal_bytes_removed=journal_bytes_removed;
     best.checkpoint_objects_saved=objects_saved;best.checkpoint_objects_reused=objects_reused;
     best.checkpoint_object_bytes_saved=object_bytes_saved;best.checkpoint_object_bytes_reused=object_bytes_reused;
-    best.checkpoint_object_candidates_restored=object_candidates_restored;return best;
+    best.checkpoint_object_candidates_restored=object_candidates_restored;
+    best.checkpoint_objects_pruned=orphan_objects;best.checkpoint_object_bytes_removed=orphan_bytes;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes){

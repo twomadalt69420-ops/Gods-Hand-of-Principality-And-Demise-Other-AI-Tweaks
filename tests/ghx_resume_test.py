@@ -455,7 +455,40 @@ def main():
         victim=work/"objects"/(saved[32:64].hex()+".bin");original=victim.read_bytes()
         victim.write_bytes(original[:-1]+bytes([original[-1]^1]));call(*args,ok=False);assert not opt.exists();victim.write_bytes(original)
         victim.unlink();call(*args,ok=False);assert not opt.exists();victim.write_bytes(original)
-        call(*args);assert opt.read_bytes()==ref.read_bytes();opt.unlink();ref.unlink()
+        call(*args);assert opt.read_bytes()==ref.read_bytes();opt.unlink()
+        # Safe mark/sweep: protect every referenced object and unknown file,
+        # refuse corrupt or unknown candidate namespaces before deletion.
+        objects=work/"objects"
+        payloads=[b"unreferenced optimizer object A",b"unreferenced optimizer object B"]
+        orphans=[objects/(hashlib.sha256(data).hexdigest()+".bin") for data in payloads]
+        for path,data in zip(orphans,payloads):path.write_bytes(data)
+        unrelated=objects/"user-data.bin";unrelated.write_bytes(b"keep")
+        unknown=work/"candidate-999";unknown.mkdir()
+        call(*args,"--prune-orphan-objects",ok=False);assert not opt.exists() and all(p.exists() for p in orphans)
+        unknown.rmdir()
+        recipe.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+        call(*args,"--prune-orphan-objects",ok=False);assert not opt.exists() and all(p.exists() for p in orphans)
+        recipe.write_bytes(saved)
+        orphans[0].write_bytes(b"bad")
+        call(*args,"--prune-orphan-objects",ok=False);assert not opt.exists() and all(p.exists() for p in orphans)
+        orphans[0].write_bytes(payloads[0])
+        cleaned=json.loads(call(*args,"--prune-orphan-objects"))
+        assert cleaned["valid"] and cleaned["checkpoint_objects_pruned"]==2
+        assert cleaned["checkpoint_object_bytes_removed"]==sum(map(len,payloads))
+        assert not any(p.exists() for p in orphans) and all(p.is_file() for p in refs)
+        assert unrelated.read_bytes()==b"keep" and opt.read_bytes()==ref.read_bytes();opt.unlink()
+        cleaned=json.loads(call(*args,"--prune-orphan-objects"))
+        assert cleaned["checkpoint_objects_pruned"]==cleaned["checkpoint_object_bytes_removed"]==0
+        assert opt.read_bytes()==ref.read_bytes();opt.unlink()
+        # Deliberate candidate pause must never sweep, even with the flag.
+        paused=root/"optimizer-shared-paused";paused.mkdir();(paused/"objects").mkdir()
+        orphan=paused/"objects"/orphans[0].name;orphan.write_bytes(payloads[0])
+        p=json.loads(call(src,"optimize-json",opt,*flags,"--checkpoint-workspace",paused,"--share-candidate-objects","--prune-orphan-objects","--stop-after-candidates",1))
+        assert p["paused"] and p["checkpoint_objects_pruned"]==0 and orphan.is_file() and not opt.exists()
+        q=json.loads(call(src,"optimize-json",opt,*flags,"--checkpoint-workspace",paused,"--share-candidate-objects","--prune-orphan-objects"))
+        assert q["valid"] and q["checkpoint_objects_pruned"]==1 and not orphan.exists()
+        assert opt.read_bytes()==ref.read_bytes();opt.unlink();ref.unlink()
+        call(src,"optimize-json",opt,"--prune-orphan-objects",ok=False)
         call(src,"optimize-json",opt,"--share-candidate-objects",ok=False)
         # A trusted immutable pair can read without the original source.
         src.unlink()
