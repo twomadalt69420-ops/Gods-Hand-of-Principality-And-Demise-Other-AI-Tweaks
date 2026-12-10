@@ -414,6 +414,50 @@ def main():
         call(src,"optimize-json",opt,"--prune-completed-journals",ok=False)
         call(src,"optimize-json",opt,"--checkpoint-windows",ok=False)
         call(src,"optimize-json",opt,"--checkpoint-workspace",root/"invalid-window-pause","--stop-after-windows",1,ok=False)
+        # Shared exact byte objects: mixed old/new workspaces, interrupted
+        # save, reconstruct without the opt-in flag, and corruption rejection.
+        opt=root/"shared.ghx";ref=root/"shared-reference.ghx";work=root/"optimizer-shared"
+        flags=["--block-sizes","8192","--page-targets","4,8","--section-targets","1","--group-targets","0,16,64,256","--profiles","fast","--train-models"]
+        args=[src,"optimize-json",opt,*flags,"--checkpoint-workspace",work]
+        p=json.loads(call(*args,"--stop-after-candidates",1))
+        assert p["paused"] and (work/"candidate-0"/"chart.ghx").is_file()
+        p=json.loads(call(*args,"--share-candidate-objects","--stop-after-candidates",3))
+        assert p["paused"] and p["checkpoint_reused"]==1 and p["checkpoint_objects_saved"]>0 and p["checkpoint_objects_reused"]>0
+        assert not opt.exists()
+        q=json.loads(call(*args,"--share-candidate-objects","--checkpoint-windows","--prune-completed-journals"))
+        assert q["valid"] and q["checkpoint_object_candidates_restored"]==3 and q["checkpoint_object_bytes_reused"]>0
+        call(src,"optimize-json",ref,*flags);assert opt.read_bytes()==ref.read_bytes()
+        opt.unlink()
+        recipes=sorted(work.glob("candidate-*/recipe"))
+        assert recipes and all(not (p.parent/"chart.ghx").exists() for p in recipes)
+        # Independent reconstruction of every GXOD byte recipe and GXOC seal.
+        import hashlib
+        logical=0;refs=set()
+        for recipe in recipes:
+            data=recipe.read_bytes()
+            assert data[:8]==b"GXOD\x01\0\0\0" and hashlib.sha256(data[:-32]).digest()==data[-32:]
+            size,split=struct.unpack_from("<QQ",data,8)
+            reconstructed=bytearray(data[24:32]);pos=32
+            for extent in (split-8,size-split):
+                while extent:
+                    n=min(extent,1048576);digest=data[pos:pos+32];pos+=32
+                    path=work/"objects"/(digest.hex()+".bin");chunk=path.read_bytes()
+                    assert len(chunk)==n and hashlib.sha256(chunk).digest()==digest
+                    reconstructed+=chunk;refs.add(path);logical+=n;extent-=n
+            seal=(recipe.parent/"seal").read_bytes()
+            assert pos==len(data)-32 and len(reconstructed)==size
+            assert hashlib.sha256(reconstructed).digest()==seal[-64:-32]
+        assert sum(p.stat().st_size for p in refs)<logical
+        replay=json.loads(call(*args))
+        assert replay["valid"] and replay["checkpoint_saved"]==replay["compression_passes"]==0
+        assert replay["checkpoint_object_candidates_restored"]==len(recipes) and opt.read_bytes()==ref.read_bytes();opt.unlink()
+        recipe=recipes[0];saved=recipe.read_bytes();recipe.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+        call(*args,ok=False);assert not opt.exists();recipe.write_bytes(saved)
+        victim=work/"objects"/(saved[32:64].hex()+".bin");original=victim.read_bytes()
+        victim.write_bytes(original[:-1]+bytes([original[-1]^1]));call(*args,ok=False);assert not opt.exists();victim.write_bytes(original)
+        victim.unlink();call(*args,ok=False);assert not opt.exists();victim.write_bytes(original)
+        call(*args);assert opt.read_bytes()==ref.read_bytes();opt.unlink();ref.unlink()
+        call(src,"optimize-json",opt,"--share-candidate-objects",ok=False)
         # A trusted immutable pair can read without the original source.
         src.unlink()
         call(src,"stage-records",stage,ix,1099,1100,records,"--trusted-index")

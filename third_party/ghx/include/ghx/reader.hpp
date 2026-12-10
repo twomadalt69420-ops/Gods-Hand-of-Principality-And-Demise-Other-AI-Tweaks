@@ -61,6 +61,8 @@ public:
     std::size_t directory_group_width() const noexcept { return group_width_; }
     std::string directory_entry(std::size_t page);
     std::uint64_t directory_offset() const noexcept {return directory_;}
+    // Exact end of the contiguous physical note-block region in every revision.
+    std::uint64_t note_region_end() const noexcept {return manifest_offset_;}
     std::string chart_json() const;
     const ModelBank& model_bank() const noexcept {return models_;}
     struct StoredSectionPage {std::string bytes;std::size_t raw_size;};
