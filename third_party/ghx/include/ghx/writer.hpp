@@ -21,6 +21,8 @@ struct WriterOptions {
     bool reuse_identical_blocks=true; // exact encoder window cache, no wire change
     // Internal fixed-window checkpoint hook; single worker, no bank or cache.
     std::function<EncodedBlock(std::string_view,std::uint64_t)> checkpoint_encoder;
+    std::function<std::vector<std::string>(std::string_view,std::uint64_t)> checkpoint_recover;
+    std::function<void(std::string_view,std::uint64_t,const std::vector<std::string>&)> checkpoint_commit;
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty

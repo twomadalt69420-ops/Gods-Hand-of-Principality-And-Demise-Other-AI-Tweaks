@@ -63,7 +63,7 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
-                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stop-after-blocks N]\n"
+                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stop-after-blocks N] [--adaptive-blocks]\n"
                      <<"       ghx-edit SOURCE apply OPERATIONS.txt DESTINATION [--profile fast|balanced|max|absolute] [--workers 1..4] [--block-size BYTES] [--reuse-blocks] [--section-rows N] [--page-rows N] [--compact-blocks] [--directory-groups 0|16|64|256] [--train-models|--force-models]\n";return 2;
         }
         std::string command=argv[2];
@@ -72,7 +72,7 @@ int main(int argc,char** argv){
             bool train=false,force=false,explicitWorkers=false;
             std::filesystem::path checkpoint;uint64_t stopAfter=0;
             for(int i=4;i<argc;++i){
-                std::string option=argv[i];if(option=="--no-block-cache"){o.reuse_identical_blocks=false;continue;}if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
+                std::string option=argv[i];if(option=="--adaptive-blocks"){o.adaptive_blocks=true;continue;}if(option=="--no-block-cache"){o.reuse_identical_blocks=false;continue;}if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
                 std::string value=argv[i];
                 if(option=="--profile"){
                     if(value=="fast")o.profile=ghx::CompressionProfile::fast;
@@ -99,8 +99,8 @@ int main(int argc,char** argv){
             if((train||o.section_rows||o.directory_groups)&&!o.page_rows)o.page_rows=32;
             if(stopAfter&&checkpoint.empty())throw std::runtime_error("pause requires checkpoint");
             if(!checkpoint.empty()){
-                if(train||(explicitWorkers&&o.workers!=1))throw std::runtime_error("checkpoint requires fixed single-worker encoding without training");
-                o.workers=1;
+                if(train)throw std::runtime_error("checkpoint does not support training");
+                if(!explicitWorkers)o.workers=1;
                 auto r=ghx::resume_pack_json(argv[1],argv[3],checkpoint,o,stopAfter,admission.reader.indexBytes,admission.reader.cacheBytes);
                 std::cout<<"{\"actual_notes\":"<<r.notes<<",\"reused_blocks\":"<<r.reused_blocks<<",\"new_blocks\":"<<r.new_blocks
                          <<",\"repaired_tail\":"<<(r.repaired_tail?"true":"false")<<",\"paused\":"<<(r.paused?"true":"false")

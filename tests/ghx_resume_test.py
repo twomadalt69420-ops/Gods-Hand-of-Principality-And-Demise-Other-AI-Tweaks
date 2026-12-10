@@ -2,6 +2,7 @@
 """Fork native checkpoint conformance on all supported indexed layouts."""
 import argparse
 import json
+import random
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,8 +12,9 @@ def main():
     p.add_argument("--bin",type=Path,required=True)
     a=p.parse_args()
     exe=a.bin.resolve()
+    limit=400
     def call(*args,ok=True):
-        r=subprocess.run([str(exe),"--max-notes","400",*map(str,args)],capture_output=True,timeout=120)
+        r=subprocess.run([str(exe),"--max-notes",str(limit),*map(str,args)],capture_output=True,timeout=120)
         if (r.returncode==0)!=ok:
             raise RuntimeError(f"unexpected status {r.returncode}: {r.stderr!r}")
         return r.stdout
@@ -54,4 +56,37 @@ def main():
         call(src,"import-json",out,"--checkpoint",src,ok=False)
         call(src,"import-json",out,"--stop-after-blocks",1,ok=False)
         assert not out.exists() and src.read_bytes()==source
+        # V2 whole-window recovery: variable partitions, ordered commits and worker switches.
+        limit=2000
+        rng=random.Random(855)
+        notes=[[0,1,0,"Normal"] if i//180%2==0 else [i*7,rng.randrange(4),rng.randrange(500),rng.randbytes(32).hex()] for i in range(limit)]
+        source=json.dumps({"song":{"song":"resume v2","bpm":120,"notes":[{"sectionNotes":notes}]}},separators=(",",":")).encode()
+        src.write_bytes(source)
+        for adaptive in (False,True):
+            for layout in (["--page-rows",4],["--page-rows",4,"--compact-blocks"],["--page-rows",4,"--section-rows",1,"--directory-groups",64]):
+                flags=["--profile","fast","--block-size",8192,*layout]
+                if adaptive:flags.append("--adaptive-blocks")
+                args=[src,"import-json",out,*flags,"--checkpoint",journal]
+                first=json.loads(call(*args,"--workers",4,"--stop-after-blocks",3))
+                assert first["paused"] and first["new_blocks"]==3 and not out.exists()
+                saved=journal.read_bytes();assert saved[:8]==b"GXNJ\x02\0\0\0"
+                second=json.loads(call(*args,"--workers",2,"--stop-after-blocks",2))
+                assert second["paused"] and second["reused_blocks"]==3 and second["new_blocks"]==2
+                workers=1 if adaptive else 4
+                result=json.loads(call(*args,"--workers",workers))
+                assert result["valid"] and result["actual_notes"]==limit and result["reused_blocks"]==5
+                call(src,"import-json",plain,*flags,"--workers",4)
+                ref=plain.read_bytes()
+                assert out.read_bytes()==ref
+                call(out,"export-json",export);assert export.read_bytes()==source;export.unlink();out.unlink()
+                result=json.loads(call(*args,"--workers",2))
+                assert result["new_blocks"]==0 and out.read_bytes()==ref;out.unlink()
+                for truncated,reused in ((saved[:-1],2),(saved[:152]+b"\x00",0)):
+                    journal.write_bytes(truncated);result=json.loads(call(*args,"--workers",4))
+                    assert result["reused_blocks"]==reused and result["repaired_tail"] and out.read_bytes()==ref;out.unlink()
+                journal.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
+                call(*args,"--workers",4,ok=False);assert not out.exists()
+                journal.unlink();plain.unlink()
+                print(json.dumps({"adaptive":adaptive,"layout":layout,"notes":limit,"verified":True}),flush=True)
+
 if __name__=="__main__":main()
