@@ -431,7 +431,6 @@ def main():
         recipes=sorted(work.glob("candidate-*/recipe"))
         assert recipes and all(not (p.parent/"chart.ghx").exists() for p in recipes)
         # Independent reconstruction of every GXOD byte recipe and GXOC seal.
-        import hashlib
         logical=0;refs=set()
         for recipe in recipes:
             data=recipe.read_bytes()
