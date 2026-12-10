@@ -30,7 +30,7 @@ struct Result {
     std::array<S,3> bounds;
 };
 Result encode(S raw,U rows,WriterOptions options) {
-    auto encoded=encode_block(raw,options.profile);
+    auto encoded=options.checkpoint_encoder?options.checkpoint_encoder(raw,rows):encode_block(raw,options.profile);
     if(options.models){auto trained=encode_trained(raw,*options.models);
         if(!trained.empty()&&trained.size()<encoded.payload.size())encoded={27,std::move(trained)};}
     Result result;
@@ -303,6 +303,7 @@ struct Writer::Impl {
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
+        check(!opts.checkpoint_encoder||(opts.workers==1&&!opts.adaptive_blocks&&!opts.models&&!opts.reuse_identical_blocks),"checkpoint requires fixed single-worker encoding without cache or bank");
         check(opts.page_rows<=4096&&(!opts.compact_blocks||opts.page_rows)&&(!opts.models||opts.compact_blocks),"invalid page rows or compact/model layout");
         if(opts.models)for(const auto& model:*opts.models){unsigned sum=0;for(auto n:model){check(n&&n<=4096-sum,"invalid model frequency");sum+=n;}check(sum==4096,"invalid model sum");}
         if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);

@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Fork native checkpoint conformance on all supported indexed layouts."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--bin",type=Path,required=True)
+    a=p.parse_args()
+    exe=a.bin.resolve()
+    def call(*args,ok=True):
+        r=subprocess.run([str(exe),"--max-notes","400",*map(str,args)],capture_output=True,timeout=120)
+        if (r.returncode==0)!=ok:
+            raise RuntimeError(f"unexpected status {r.returncode}: {r.stderr!r}")
+        return r.stdout
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp);src=root/"chart.json";out=root/"out.ghx";plain=root/"plain.ghx";journal=root/"state";export=root/"export.json"
+        source=json.dumps({"song":{"song":"resume","bpm":120,"notes":[{"sectionNotes":[[i*4,i%8,i%5] for i in range(200)]},{"sectionNotes":[]},{"sectionNotes":[[800+i*4,i%8,0] for i in range(200)]}]}},separators=(",",":")).encode()
+        src.write_bytes(source)
+        for rev,layout in ((2,[]),(3,["--page-rows",4]),(4,["--page-rows",4,"--compact-blocks"]),(6,["--section-rows",1,"--page-rows",4]),(8,["--page-rows",4,"--directory-groups",16]),(8,["--page-rows",4,"--section-rows",1,"--directory-groups",64])):
+            flags=["--profile","fast","--block-size",240,*layout]
+            args=[src,"import-json",out,*flags,"--checkpoint",journal]
+            first=json.loads(call(*args,"--stop-after-blocks",3))
+            assert first["paused"] and not first["valid"] and first["new_blocks"]==3 and not out.exists()
+            saved=journal.read_bytes()
+            second=json.loads(call(*args,"--stop-after-blocks",2))
+            assert second["paused"] and second["reused_blocks"]==3 and second["new_blocks"]==2
+            result=json.loads(call(*args))
+            assert result["valid"] and result["actual_notes"]==400 and result["reused_blocks"]==5
+            call(src,"import-json",plain,*flags,"--workers",1)
+            ref=plain.read_bytes()
+            assert out.read_bytes()==ref and int.from_bytes(ref[4:8],"little")==rev
+            call(out,"export-json",export);assert export.read_bytes()==source;export.unlink()
+            call(*args,ok=False)
+            out.unlink()
+            result=json.loads(call(*args));assert result["new_blocks"]==0 and out.read_bytes()==ref;out.unlink()
+            for truncated,reused in ((saved[:-1],2),(saved[:144]+b"\x00",0)):
+                journal.write_bytes(truncated);result=json.loads(call(*args))
+                assert result["reused_blocks"]==reused and result["repaired_tail"] and out.read_bytes()==ref
+                out.unlink()
+            journal.write_bytes(saved[:-1]+bytes([saved[-1]^1]));call(*args,ok=False);assert not out.exists()
+            journal.write_bytes(saved)
+            call(*args,"--workers",2,ok=False)
+            call(*args,"--train-models",ok=False)
+            call(*args,"--block-size",241,ok=False)
+            lock=root/"state.lock";lock.mkdir();call(*args,ok=False);assert lock.is_dir();lock.rmdir()
+            src.write_bytes(source+b"\n");call(*args,ok=False);src.write_bytes(source)
+            assert not out.exists()
+            journal.unlink();plain.unlink()
+            print(json.dumps({"revision":rev,"layout":layout,"notes":400,"verified":True}),flush=True)
+        call(src,"import-json",out,"--checkpoint",src,ok=False)
+        call(src,"import-json",out,"--stop-after-blocks",1,ok=False)
+        assert not out.exists() and src.read_bytes()==source
+if __name__=="__main__":main()

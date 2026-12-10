@@ -1,0 +1,42 @@
+name: GHX native checkpoint conformance
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'third_party/ghx/**'
+      - 'tools/ghx_edit_main.cpp'
+      - 'tests/ghx_resume_test.py'
+      - '.github/workflows/ghx-resume.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resume:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/ghx --target ghx-edit --parallel 2
+          python tests/ghx_resume_test.py --bin build/ghx/ghx-edit
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install zlib bzip2 liblzma zstd openssl rapidjson --triplet x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S . -B build/ghx -A x64 -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/ghx --config Release --target ghx-edit --parallel 2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/ghx_resume_test.py --bin build/ghx/Release/ghx-edit.exe

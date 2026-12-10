@@ -19,6 +19,8 @@ struct WriterOptions {
     std::size_t section_rows=0; // 1..4096: paged section metadata (revision 6/7)
     std::size_t directory_groups=0; // 0 or 16/64/256, compact paged revision 8
     bool reuse_identical_blocks=true; // exact encoder window cache, no wire change
+    // Internal fixed-window checkpoint hook; single worker, no bank or cache.
+    std::function<EncodedBlock(std::string_view,std::uint64_t)> checkpoint_encoder;
 };
 // Writes to a fresh binary stream. Caller owns publication/rollback and must
 // discard output on failure. finish() takes a Psych JSON skeleton (empty
@@ -58,6 +60,10 @@ JsonScanResult scan_json(const std::filesystem::path&,const NoteVisitor&,
 std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::path&, WriterOptions={},
                         std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,
                         bool train_models=false,bool force_models=false);
+struct ResumeResult {std::uint64_t notes=0,reused_blocks=0,new_blocks=0;bool paused=false,repaired_tail=false;};
+ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem::path&,
+                             const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0,
+                             std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20);
 // Write a candidate using histograms from an independently verified rev4
 // baseline. Caller owns the private temporary stream and must verify the
 // output against the intended ordered records before publication.
