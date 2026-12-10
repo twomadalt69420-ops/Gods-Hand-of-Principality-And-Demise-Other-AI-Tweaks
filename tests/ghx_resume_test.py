@@ -234,9 +234,11 @@ def main():
             args=[src,"prefix-import",dst,*flags,"--workspace",work]
             first=json.loads(call(*args,"--workers",4,"--stop-after-chunks",2))
             assert first["paused"] and first["new_chunks"]==2 and not dst.exists()
+            assert first["encoded_windows"]==first["worker_threads_started"]==0
             original={p.name:p.read_bytes() for p in work.glob("chunk-*.bin")}
             second=json.loads(call(*args,"--workers",2,"--stop-after-chunks",2))
             assert second["paused"] and second["reused_chunks"]==2 and second["new_chunks"]==2
+            assert second["encoded_windows"]>2 and second["worker_threads_started"]==2
             assert all((work/name).read_bytes()==data for name,data in original.items())
             result=json.loads(call(*args))
             assert result["valid"] and result["actual_notes"]==limit and result["reused_chunks"]==4
@@ -245,6 +247,7 @@ def main():
             call(dst,"export-json",expanded);assert expanded.read_bytes()==src.read_bytes();expanded.unlink()
             dst.unlink()
             result=json.loads(call(*args,"--workers",4));assert result["new_chunks"]==0 and result["reused_chunks"]==len(rows)
+            assert result["encoded_windows"]==result["worker_threads_started"]==0
             assert dst.read_bytes()==reference.read_bytes();dst.unlink()
             # Page compression candidates can be added to an existing GXPF
             # workspace; the output must be identical to uncached finalization.

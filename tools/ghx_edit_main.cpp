@@ -113,7 +113,8 @@ int main(int argc,char** argv){
             if(stage.empty()||index.empty()||workspace.empty())throw std::runtime_error("prefix requires stage, index and workspace");
             auto r=ghx::prefix_pack_json(argv[1],stage,index,argv[3],workspace,o,pause,admission.reader.indexBytes,admission.reader.cacheBytes,persistPages,persistFinal,stopBeforeValidation);
             std::cout<<"{\"actual_notes\":"<<r.notes<<",\"reused_chunks\":"<<r.reused_chunks<<",\"new_chunks\":"<<r.new_chunks
-                     <<",\"blocks\":"<<r.blocks<<",\"reused_page_candidates\":"<<r.reused_page_candidates<<",\"new_page_candidates\":"<<r.new_page_candidates
+                     <<",\"blocks\":"<<r.blocks<<",\"encoded_windows\":"<<r.encoded_windows<<",\"worker_threads_started\":"<<r.worker_threads_started
+                     <<",\"reused_page_candidates\":"<<r.reused_page_candidates<<",\"new_page_candidates\":"<<r.new_page_candidates
                      <<",\"final_candidate_reused\":"<<(r.final_candidate_reused?"true":"false")
                      <<",\"final_candidate_saved\":"<<(r.final_candidate_saved?"true":"false")
                      <<",\"paused\":"<<(r.paused?"true":"false")<<",\"valid\":"<<(r.paused?"false":"true")<<"}\n";return 0;

@@ -7,6 +7,7 @@
 #include <deque>
 #include <future>
 #include "limits.hpp"
+#include "worker_pool.hpp"
 #include <rapidjson/reader.h>
 #include <rapidjson/memorystream.h>
 #include <openssl/sha.h>
@@ -752,6 +753,7 @@ U Reader::visit_all_addressed_parallel(const AddressedVisitor& visitor,U budget,
     validate_sections(sections_visitor);
     struct Decoded {std::string bytes;U count;};
     struct Pending {std::size_t block,charge;std::future<Decoded> task;};
+    detail::WorkerPool pool(workers);
     std::deque<Pending> pending;
     std::size_t inflight=0;
     U scheduled=0,seen=0,previous=0;bool first=true;
@@ -780,7 +782,7 @@ U Reader::visit_all_addressed_parallel(const AddressedVisitor& visitor,U budget,
         check(charge<=byte_budget-inflight,"validation buffer budget exceeded");
         bool has_bounds=indexed();
         auto expected=has_bounds?block_bounds(i):std::array<std::string,3>{};
-        auto task=std::async(std::launch::async,[frame=std::move(frame),has_bounds,expected=std::move(expected),this]() -> Decoded {
+        auto task=pool.submit([frame=std::move(frame),has_bounds,expected=std::move(expected),this]() -> Decoded {
             auto bytes=frame.codec==27?decode_trained(frame.packed,frame.raw_size,models_):decode_block(frame.codec,frame.packed,frame.raw_size);
             hash(bytes,frame.checksum);
             V raw(bytes);std::size_t pos=0;U count=0,previous=0;

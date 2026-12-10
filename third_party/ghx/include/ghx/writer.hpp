@@ -93,6 +93,7 @@ std::vector<std::string> encode_checkpoint_window(std::string_view raw,std::uint
 struct PrefixResult {std::uint64_t notes=0,reused_chunks=0,new_chunks=0,blocks=0;bool paused=false;
     std::uint64_t reused_page_candidates=0,new_page_candidates=0;
     bool final_candidate_reused=false,final_candidate_saved=false;
+    std::uint64_t encoded_windows=0,worker_threads_started=0;
 };
 PrefixResult prefix_pack_json(const std::filesystem::path& source,const std::filesystem::path& stage,
     const std::filesystem::path& index,const std::filesystem::path& destination,const std::filesystem::path& workspace,

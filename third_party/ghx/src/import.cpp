@@ -2,6 +2,7 @@
 #include "ghx/temporal.hpp"
 #include "ghx/codec.hpp"
 #include "limits.hpp"
+#include "worker_pool.hpp"
 #include <rapidjson/document.h>
 #include <algorithm>
 #include <chrono>
@@ -942,6 +943,8 @@ PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const
     auto unchanged=[&](){check(source_digest(source)==source_hash&&source_digest(stage)==stage_hash&&
         source_digest(index)==index_hash,"prefix input changed");};
     PrefixResult result;
+    // Lazy pool survives all missing GXSI chunks; complete recovery needs none.
+    std::unique_ptr<detail::WorkerPool> pool;
     for(U i=0;i<ix.chunks();++i){
         auto row=ix.entry(i);auto a=StagedInput::boundary(row,false),z=StagedInput::boundary(row,true);
         auto path=workspace/("chunk-"+std::to_string(i)+".bin");auto header=prefix_header(config_hash,i,row);
@@ -968,11 +971,12 @@ PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const
             };
             auto flush=[&](){
                 if(!rows)return;
-                auto count=rows;rows=0;
+                auto count=rows;rows=0;++result.encoded_windows;
                 if(options.workers==1){publish(encode_checkpoint_window(raw,count,options));raw.clear();return;}
+                if(!pool){pool=std::make_unique<detail::WorkerPool>(options.workers);result.worker_threads_started=options.workers;}
                 S data;data.swap(raw);
                 auto opts=options;opts.workers=1;
-                pending.push_back(std::async(std::launch::async,[data=std::move(data),count,opts](){
+                pending.push_back(pool->submit([data=std::move(data),count,opts](){
                     return encode_checkpoint_window(data,count,opts);
                 }));
                 if(pending.size()>=options.workers)drain();
@@ -991,6 +995,7 @@ PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const
         fs::create_hard_link(candidate,path);result.blocks+=blocks;++result.new_chunks;
         if(stop_after&&result.new_chunks>=stop_after){unchanged();result.paused=true;return result;}
     }
+    pool.reset(); // no idle compression workers during final verification
     // Optional cache of completed page compression candidates, independent of
     // the GXPC chunks. Page rows and offsets are reconstructed as before.
     if(persist_pages){

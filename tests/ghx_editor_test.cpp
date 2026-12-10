@@ -1,6 +1,9 @@
 #include "ghx_editor.hpp"
 #include "ghx_editor_timeline.hpp"
 #include "ghx/reader.hpp"
+#include "../third_party/ghx/src/worker_pool.hpp"
+#include <atomic>
+#include <set>
 #include <sstream>
 #include <tuple>
 #include "ghx/temporal.hpp"
@@ -30,6 +33,30 @@ static std::vector<std::string> blocks(const fs::path& p){
 }
 int main(int argc,char** argv){
     try{
+        // Direct pool regression: bounded identities, future exceptions,
+        // sequential reuse after failure, and drain-on-destruction.
+        rejects([](){ghx::detail::WorkerPool invalid(0);});
+        rejects([](){ghx::detail::WorkerPool invalid(5);});
+        for(unsigned workers:{1u,2u,4u}){
+            std::atomic<unsigned> finished{0};
+            std::vector<std::future<unsigned>> tail;
+            {
+                ghx::detail::WorkerPool pool(workers);
+                std::set<std::thread::id> identities;
+                for(unsigned batch=0;batch<32;++batch){
+                    std::vector<std::future<std::thread::id>> tasks;
+                    for(unsigned i=0;i<workers;++i)tasks.push_back(pool.submit([](){return std::this_thread::get_id();}));
+                    for(auto& task:tasks)identities.insert(task.get());
+                }
+                check(!identities.empty()&&identities.size()<=workers,"pool created new worker identities");
+                auto bad=pool.submit([]()->unsigned{throw std::runtime_error("expected worker error");});
+                rejects([&](){(void)bad.get();});
+                check(pool.submit([](){return 7u;}).get()==7,"pool failed after worker exception");
+                for(unsigned i=0;i<workers;++i)tail.push_back(pool.submit([&,i](){++finished;return i;}));
+            }
+            check(finished==workers,"pool did not join outstanding work");
+            for(unsigned i=0;i<workers;++i)check(tail[i].get()==i,"pool result lost during destruction");
+        }
         check(argc==2,"expected fixture directory");fs::path dir=argv[1],src=dir/"indexed.ghx",dest=dir/"edited.ghx";
         fs::remove(dest);std::string before,after;
         check(sha256File(src.string(),before),"source hash");

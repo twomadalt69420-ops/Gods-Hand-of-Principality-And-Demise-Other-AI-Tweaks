@@ -4,7 +4,6 @@ on:
     branches: [main]
     paths:
       - 'tools/ghx_scale_generate_main.cpp'
-      - 'third_party/ghx/src/reader.cpp'
       - '.github/workflows/ghx-grouped-scale.yml'
   workflow_dispatch:
     inputs:
@@ -20,14 +19,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        notes: ${{ fromJSON(inputs.notes && format('[{0}]', inputs.notes) || '[1000000000]') }}
-    runs-on: ubuntu-latest
+        notes: ${{ fromJSON(inputs.notes && format('[{0}]', inputs.notes) || '[4294967297]') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
       NOTES: ${{ matrix.notes }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev time
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev time
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/ghx --target ghx-scale-generate ghx-paged-play --parallel 2
       - name: Explicit grouped archive and full ordered-record verification
@@ -39,8 +38,8 @@ jobs:
       - name: Full gameplay admission with disk-backed sections and ordinal index
         run: |
           set -o pipefail
-          /usr/bin/time -v -o build/grouped-scale/admission-time.txt build/ghx/ghx-paged-play build/grouped-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 --disk-sections --verify-ordinals --verify-timeline | tee build/grouped-scale/admission.json
-          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/admission.json")); n=int(sys.argv[1]); assert x["verified_notes"]==n and x["disk_backed"] and x["disk_sections"]; assert x["sections"]==(n-1)//65536+1 and x["timeline_samples"]>0 and len(x["timeline_sha256"])==64; assert x["verified_ordinals"]==sorted({0,n-1}|{i for i in (2**32-2,2**32-1,2**32) if i<n})' "$NOTES"
+          /usr/bin/time -v -o build/grouped-scale/admission-time.txt build/ghx/ghx-paged-play build/grouped-scale/chart.ghx --admission-only --max-notes "$NOTES" --gameplay-index-bytes 0 --disk-sections --verify-ordinals --verify-timeline --verify-admission-digest | tee build/grouped-scale/admission.json
+          python3 -c 'import json,sys; x=json.load(open("build/grouped-scale/admission.json")); n=int(sys.argv[1]); assert x["verified_notes"]==n and x["disk_backed"] and x["disk_sections"]; assert x["sections"]==(n-1)//65536+1 and x["timeline_samples"]>0 and len(x["timeline_sha256"])==64 and len(x["admission_sha256"])==64; assert x["verified_ordinals"]==sorted({0,n-1}|{i for i in (2**32-2,2**32-1,2**32) if i<n})' "$NOTES"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

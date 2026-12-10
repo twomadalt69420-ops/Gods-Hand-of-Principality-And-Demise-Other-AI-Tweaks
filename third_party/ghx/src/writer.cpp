@@ -1,6 +1,7 @@
 #include "ghx/writer.hpp"
 #include "ghx/temporal.hpp"
 #include "limits.hpp"
+#include "worker_pool.hpp"
 #include <openssl/sha.h>
 #include <openssl/evp.h>
 #include <cstdio>
@@ -29,7 +30,7 @@ struct Result {
     S bytes;
     std::array<S,3> bounds;
 };
-Result encode(S raw,U rows,WriterOptions options) {
+Result encode(V raw,U rows,WriterOptions options) {
     auto encoded=options.checkpoint_encoder?options.checkpoint_encoder(raw,rows):encode_block(raw,options.profile);
     if(options.models){auto trained=encode_trained(raw,*options.models);
         if(!trained.empty()&&trained.size()<encoded.payload.size())encoded={27,std::move(trained)};}
@@ -41,7 +42,7 @@ Result encode(S raw,U rows,WriterOptions options) {
     return result;
 }
 std::vector<Result> segment(V raw,U rows,WriterOptions options,unsigned depth=2) {
-    std::vector<Result> whole;whole.push_back(encode(S(raw),rows,options));
+    std::vector<Result> whole;whole.push_back(encode(raw,rows,options));
     if(!options.adaptive_blocks || !depth || raw.size()<2048)return whole;
     std::size_t p=0,cut=0,section_cut=0,distance=std::numeric_limits<std::size_t>::max(),section_distance=distance;
     U count=0,left=0,section_left=0,previous=0;
@@ -364,7 +365,7 @@ struct Writer::Impl {
     U position=0,total=0,rows=0;
     std::uint32_t previous=0;
     bool finished=false,failed=false;
-    struct Pending {std::shared_future<std::vector<Result>> task;S checkpoint_raw;U rows=0;};
+    struct Pending {std::shared_future<std::vector<Result>> task;std::shared_ptr<const S> checkpoint_raw;U rows=0;};
     std::deque<Pending> pending;
     S cached_raw;
     U cached_rows=0;
@@ -374,6 +375,12 @@ struct Writer::Impl {
     S offsets,index;
     std::unique_ptr<PageSpool> spool;
     std::unique_ptr<SectionSpool> section_spool;
+    // Declared last: join all tasks before other writer members are destroyed.
+    std::unique_ptr<detail::WorkerPool> pool;
+    detail::WorkerPool& workers(){
+        if(!pool)pool=std::make_unique<detail::WorkerPool>(options.workers);
+        return *pool;
+    }
     Impl(std::ostream& o,WriterOptions opts):out(o),options(opts) {
         check(opts.block_size>0 && opts.block_size<=max_block,"invalid block target");
         check(opts.workers>=1 && opts.workers<=4,"workers must be 1..4");
@@ -434,7 +441,7 @@ struct Writer::Impl {
     void drain() {
         auto& next=pending.front();
         const auto& results=next.task.get();
-        if(options.checkpoint_commit)commit_window(next.checkpoint_raw,next.rows,results);
+        if(options.checkpoint_commit){check(bool(next.checkpoint_raw),"missing checkpoint raw window");commit_window(*next.checkpoint_raw,next.rows,results);}
         for(const auto& r:results)publish(r);
         pending.pop_front();
     }
@@ -453,9 +460,10 @@ struct Writer::Impl {
                 auto results=segment(data,count,options);commit_window(data,count,results);
                 for(const auto& r:results)publish(r);
             }else{
-                auto opts=options;opts.checkpoint_recover={};opts.checkpoint_commit={};
-                auto task=std::async(std::launch::async,[data,count,opts](){return segment(data,count,opts);}).share();
-                pending.push_back(Pending{std::move(task),std::move(data),count});
+                auto opts=options;opts.checkpoint_recover={};opts.checkpoint_commit={};opts.page_compression_cache={};
+                auto shared=std::make_shared<const S>(std::move(data));
+                auto task=workers().submit([shared,count,opts](){return segment(*shared,count,opts);}).share();
+                pending.push_back(Pending{std::move(task),std::move(shared),count});
                 if(pending.size()>=options.workers)drain();
             }
             return;
@@ -471,8 +479,8 @@ struct Writer::Impl {
         }else{
             if(hit)pending.push_back(Pending{cached_future,{},0});
             else{
-                auto opts=options;
-                auto task=std::async(std::launch::async,[data=std::move(data),count,opts]() mutable {
+                auto opts=options;opts.page_compression_cache={};
+                auto task=workers().submit([data=std::move(data),count,opts]() mutable {
                     return segment(data,count,opts);
                 }).share();
                 if(options.reuse_identical_blocks)cached_future=task;
