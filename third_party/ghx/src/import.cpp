@@ -258,19 +258,28 @@ JsonScanResult scan_json(const std::filesystem::path& source,const NoteVisitor& 
     Parser parser(in,visitor,budget,sections);auto skeleton=parser.parse();
     validate_json_value(skeleton);return {parser.count(),std::move(skeleton)};
 }
+using HistogramProvider=std::function<ModelHistogram(const std::filesystem::path&,Reader&,U)>;
+static ModelHistogram scan_training_histogram(Reader& baseline,U budget,U* scanned=nullptr){
+    ModelHistogram histogram{};U count=0;
+    for(std::size_t b=0;b<baseline.blocks();++b){
+        auto block=baseline.read_verified_block(b,budget-count);
+        collect_models(block.raw_records(),histogram);count+=block.notes();
+        if(scanned)++*scanned;
+    }
+    check(count==baseline.declared_notes(),"training record count mismatch");
+    return histogram;
+}
 static U write_trained_candidate_impl(const std::filesystem::path& source,std::ostream& out,V skeleton,WriterOptions options,
-                                     const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure){
+                                     const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure,
+                                     const HistogramProvider& load_histogram={}){
     check(options.compact_blocks&&options.page_rows&&!options.models,"training requires compact paged baseline");
     Reader baseline(source);
     check(baseline.base_revision()==(options.section_rows?6u:4u)&&baseline.directory_group_width()==options.directory_groups&&baseline.declared_notes()<=options.max_notes,"invalid training baseline");
     check(!options.section_rows||options.section_rows==baseline.section_page_rows(),"training section width mismatch");
     check(baseline.manifest_json().starts_with("{\"chart\":"+S(skeleton)+",\"notes\":"),"training skeleton mismatch");
-    ModelHistogram histogram{};U count=0;
-    for(std::size_t b=0;b<baseline.blocks();++b){
-        auto block=baseline.read_verified_block(b,options.max_notes-count);
-        collect_models(block.raw_records(),histogram);count+=block.notes();
-    }
-    check(count==baseline.declared_notes(),"training record count mismatch");
+    const auto histogram=load_histogram?load_histogram(source,baseline,options.max_notes):
+        scan_training_histogram(baseline,options.max_notes);
+    U count=0;
     options.models=std::make_shared<const ModelBank>(normalize_models(histogram));
     options.checkpoint_encoder={};options.checkpoint_recover={};options.checkpoint_commit={};
     if(configure)configure(source,options);
@@ -291,7 +300,8 @@ U write_trained_candidate(const std::filesystem::path& source,std::ostream& out,
 static U pack_json_impl(const std::filesystem::path& source,const std::filesystem::path& destination,WriterOptions options,
             std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool train_models,bool force_models,
             const std::filesystem::path* reuse,bool preserve_trained=false,const SourceSnapshot* snapshot=nullptr,const std::function<void()>& before_publish={},
-            const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure_trained={}) {
+            const std::function<void(const std::filesystem::path&,WriterOptions&)>& configure_trained={},
+            const HistogramProvider& load_histogram={}) {
     check(!force_models||train_models,"force models requires training");
     check((!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit)||((!train_models||configure_trained)&&!reuse&&!snapshot),"checkpoint cannot use unconfigured training or layout reuse");
     check(!train_models||(options.compact_blocks&&options.page_rows&&!options.models),"training requires compact paged baseline");
@@ -384,7 +394,7 @@ static U pack_json_impl(const std::filesystem::path& source,const std::filesyste
         auto trained=temp.dir/"trained.ghx";
         {
             std::ofstream out(trained,std::ios::binary);check(bool(out),"cannot create trained candidate");
-            check(write_trained_candidate_impl(candidate,out,expectedSkeleton,options,configure_trained)==total,"trained writer count mismatch");
+            check(write_trained_candidate_impl(candidate,out,expectedSkeleton,options,configure_trained,load_histogram)==total,"trained writer count mismatch");
             out.close();check(bool(out),"could not close trained candidate");
         }
         verify(trained);
@@ -556,7 +566,12 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
     auto lock_path=journal;lock_path+=".lock";
     different(source,lock_path);different(destination,lock_path);
     auto trained_path=journal;trained_path+=".trained";
-    if(train_models){different(source,trained_path);different(destination,trained_path);different(journal,trained_path);different(lock_path,trained_path);}
+    auto histogram_path=journal;histogram_path+=".histogram";
+    if(train_models){
+        different(source,trained_path);different(destination,trained_path);different(journal,trained_path);different(lock_path,trained_path);
+        different(source,histogram_path);different(destination,histogram_path);different(journal,histogram_path);
+        different(lock_path,histogram_path);different(trained_path,histogram_path);
+    }
     ResumeLock lock(lock_path);
     auto fingerprint=source_digest(source);
     // Native lexical parser and encoder are deliberately a separate journal
@@ -575,6 +590,47 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
         options.checkpoint_commit=[&](V raw,U rows,const std::vector<S>& frames){saved.commit_window(raw,rows,frames,stop_after);};
     }else options.checkpoint_encoder=[&](V raw,U rows){return saved.encode(raw,rows,options.profile,stop_after);};
     std::unique_ptr<NativeJournal> trained;
+    std::array<unsigned char,32> histogram_baseline_hash{};
+    auto load_histogram=[&](const fs::path& baseline,Reader& reader,U budget)->ModelHistogram{
+        saved.finish();
+        histogram_baseline_hash=source_digest(baseline);
+        S prefix("GXHT\x01\0\0\0",8);
+        prefix.append(reinterpret_cast<const char*>(histogram_baseline_hash.data()),histogram_baseline_hash.size());
+        prefix+=binary_digest(header);
+        journal_le(prefix,reader.declared_notes(),8);journal_le(prefix,reader.blocks(),8);
+        ModelHistogram histogram{};
+        constexpr std::size_t payload_bytes=5*256*8;
+        const auto size=prefix.size()+payload_bytes+32;
+        const auto status=fs::symlink_status(histogram_path);
+        if(status.type()!=fs::file_type::not_found){
+            check(fs::is_regular_file(status)&&fs::file_size(histogram_path)==size,"invalid histogram checkpoint extent");
+            std::ifstream in(histogram_path,std::ios::binary);check(bool(in),"cannot open histogram checkpoint");
+            S data(size,'\0');check(bool(in.read(data.data(),static_cast<std::streamsize>(size))),"truncated histogram checkpoint");
+            check(in.peek()==EOF&&!in.bad()&&V(data).substr(0,prefix.size())==prefix&&
+                  V(data).substr(size-32)==binary_digest(V(data).substr(0,size-32)),"histogram checkpoint binding or checksum mismatch");
+            std::size_t pos=prefix.size();
+            for(auto& row:histogram)for(auto& frequency:row){frequency=journal_int(data,pos,8);pos+=8;}
+            // Reject arithmetic overflow before normalization. The encoder's
+            // model streams are bounded by the maximum decoded block extent.
+            for(const auto& row:histogram){
+                U sum=0;for(auto frequency:row){check(frequency<=UINT64_MAX-sum,"histogram count overflow");sum+=frequency;}
+                check(sum<=UINT64_MAX/4096,"histogram normalization overflow");
+            }
+            result.histogram_reused=true;
+            return histogram;
+        }
+        histogram=scan_training_histogram(reader,budget,&result.histogram_blocks_scanned);
+        check(source_digest(baseline)==histogram_baseline_hash,"baseline changed during histogram scan");
+        S data=prefix;
+        for(const auto& row:histogram)for(auto frequency:row)journal_le(data,frequency,8);
+        data+=binary_digest(data);
+        // NativeJournal writes and syncs its supplied header before returning.
+        // Publish the completed, bounded snapshot atomically without overwrite.
+        Temp temp(histogram_path);auto candidate=temp.dir/"histogram";
+        {NativeJournal snapshot(candidate,data);}
+        fs::create_hard_link(candidate,histogram_path);
+        return histogram;
+    };
     U trained_stop=0;
     auto configure=[&](const fs::path& baseline,WriterOptions& opts){
         saved.finish();
@@ -583,6 +639,7 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
         S trained_header("GXNJ\x03\0\0\0",8);
         trained_header+=header;
         const auto baseline_hash=source_digest(baseline);
+        check(baseline_hash==histogram_baseline_hash,"baseline changed after histogram recovery");
         trained_header.append(reinterpret_cast<const char*>(baseline_hash.data()),baseline_hash.size());
         for(const auto& row:*opts.models)for(auto frequency:row)journal_le(trained_header,frequency,4);
         trained_header+=binary_digest(trained_header);
@@ -598,7 +655,8 @@ ResumeResult resume_pack_json(const fs::path& source,const fs::path& destination
     try{
         result.notes=pack_json_impl(source,destination,options,verify_index_bytes,verify_cache_bytes,train_models,force_models,nullptr,false,nullptr,
             [&](){saved.finish();if(trained)trained->finish();unchanged();},
-            train_models?std::function<void(const fs::path&,WriterOptions&)>(configure):std::function<void(const fs::path&,WriterOptions&)>{});
+            train_models?std::function<void(const fs::path&,WriterOptions&)>(configure):std::function<void(const fs::path&,WriterOptions&)>{},
+            train_models?HistogramProvider(load_histogram):HistogramProvider{});
     }catch(const PauseResume&){unchanged();result.paused=true;}
     result.reused_blocks=saved.reused;result.new_blocks=saved.added;result.repaired_tail=saved.repaired;
     if(trained){result.trained_reused_blocks=trained->reused;result.trained_new_blocks=trained->added;result.repaired_tail=result.repaired_tail||trained->repaired;}

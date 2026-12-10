@@ -99,13 +99,19 @@ def main():
             assert base["valid"] and base["new_blocks"]>3
             out.unlink()
             trained_path=Path(str(journal)+".trained")
+            histogram_path=Path(str(journal)+".histogram")
             first=json.loads(call(*args,"--force-models","--stop-after-blocks",3))
+            assert not first["histogram_reused"] and first["histogram_blocks_scanned"]>3
+            histogram=histogram_path.read_bytes()
+            assert histogram[:8]==b"GXHT\x01\0\0\0" and len(histogram)==10360
             assert first["paused"] and not first["valid"] and first["training_started"] and first["new_blocks"]==0 and first["trained_new_blocks"]==3 and not out.exists()
             saved=trained_path.read_bytes();assert saved[:8]==b"GXNJ\x03\0\0\0"
             second=json.loads(call(*args,"--force-models","--stop-after-blocks",2))
             assert second["paused"] and second["trained_reused_blocks"]==3 and second["trained_new_blocks"]==2
+            assert second["histogram_reused"] and second["histogram_blocks_scanned"]==0
             result=json.loads(call(*args,"--force-models"))
             assert result["valid"] and result["trained_reused_blocks"]==5 and result["actual_notes"]==limit
+            assert result["histogram_reused"] and result["histogram_blocks_scanned"]==0
             call(src,"import-json",plain,*flags,"--force-models","--workers",1)
             ref=plain.read_bytes();assert out.read_bytes()==ref
             call(out,"export-json",export);assert export.read_bytes()==source;export.unlink();out.unlink()
@@ -113,8 +119,15 @@ def main():
             assert result["trained_new_blocks"]==0 and out.read_bytes()==ref;out.unlink()
             trained_path.write_bytes(saved[:-1]);result=json.loads(call(*args,"--force-models"))
             assert result["repaired_tail"] and result["trained_reused_blocks"]==2 and out.read_bytes()==ref;out.unlink()
+            for invalid in (histogram[:-1],histogram[:-1]+bytes([histogram[-1]^1])):
+                histogram_path.write_bytes(invalid)
+                call(*args,"--force-models",ok=False);assert not out.exists()
+            histogram_path.unlink()
+            result=json.loads(call(*args,"--force-models"))
+            assert not result["histogram_reused"] and result["histogram_blocks_scanned"]>3
+            assert out.read_bytes()==ref and histogram_path.read_bytes()==histogram;out.unlink()
             trained_path.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
             call(*args,"--force-models",ok=False);assert not out.exists()
-            trained_path.unlink();journal.unlink();plain.unlink()
+            histogram_path.unlink();trained_path.unlink();journal.unlink();plain.unlink()
             print(json.dumps({"trained":True,"layout":layout,"notes":limit,"verified":True}),flush=True)
 if __name__=="__main__":main()

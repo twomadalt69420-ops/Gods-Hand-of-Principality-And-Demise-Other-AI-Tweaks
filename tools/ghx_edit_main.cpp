@@ -104,6 +104,8 @@ int main(int argc,char** argv){
                 std::cout<<"{\"actual_notes\":"<<r.notes<<",\"reused_blocks\":"<<r.reused_blocks<<",\"new_blocks\":"<<r.new_blocks
                          <<",\"trained_reused_blocks\":"<<r.trained_reused_blocks<<",\"trained_new_blocks\":"<<r.trained_new_blocks
                          <<",\"training_started\":"<<(r.training_started?"true":"false")
+                         <<",\"histogram_reused\":"<<(r.histogram_reused?"true":"false")
+                         <<",\"histogram_blocks_scanned\":"<<r.histogram_blocks_scanned
                          <<",\"repaired_tail\":"<<(r.repaired_tail?"true":"false")<<",\"paused\":"<<(r.paused?"true":"false")
                          <<",\"valid\":"<<(r.paused?"false":"true")<<"}\n";return 0;
             }
