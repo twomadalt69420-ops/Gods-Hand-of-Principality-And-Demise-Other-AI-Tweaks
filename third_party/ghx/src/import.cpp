@@ -1325,7 +1325,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U source_hash_passes=0,source_parse_passes=0;
     auto hash_source=[&](){++source_hash_passes;return source_digest(source);};
     const auto fingerprint=hash_source();
-    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
+    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.prune_completed_journals)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
     check(!search.stop_after_windows||search.checkpoint_windows,"window pause requires optimizer window checkpoints");
     const bool persistent=!search.checkpoint_workspace.empty();
     std::unique_ptr<ResumeLock> checkpoint_lock;
@@ -1370,6 +1370,56 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     const auto* expected=snapshot?snapshot.get():independent.get();
     U saved_count=0,recovered_count=0,sequence=0;
     U windows_saved=0,windows_reused=0,histograms_reused=0;bool paused_inside=false;
+    U journals_pruned=0,journal_bytes_removed=0;
+    // Only clean a deterministic candidate's exact native sidecars after
+    // its complete sealed replacement has been independently admitted.
+    // Never remove an active/stale lock, symlink, directory or alias.
+    auto prune_journals=[&](U id,const WriterOptions& o,unsigned base,const fs::path& archive,const fs::path& seal){
+        if(!search.prune_completed_journals)return;
+        auto journal=workspace/("pending-"+std::to_string(id)+".native-journal");
+        auto lock=journal;lock+=".lock";
+        check(fs::symlink_status(lock).type()==fs::file_type::not_found,"candidate journal is locked; cannot prune");
+        S header("GXNJ\x02\0\0\0",8);header+=digest_text(fingerprint);
+        for(U value:{U(o.profile),U(o.block_size),U(o.page_rows),U(o.indexed),
+                     U(o.compact_blocks),U(o.compressed_manifest),U(o.section_rows),
+                     U(o.directory_groups),o.max_notes,U(o.adaptive_blocks)})journal_le(header,value,8);
+        header+=binary_digest(header);
+        auto trained=journal;trained+=".trained";auto histogram=journal;histogram+=".histogram";
+        // Preflight every sidecar before unlinking any of them. Base last
+        // permits an interrupted cleanup to retry independently.
+        std::vector<std::pair<fs::path,U>> removable;
+        for(const auto& path:{trained,histogram,journal}){
+            const auto status=fs::symlink_status(path);
+            if(status.type()==fs::file_type::not_found)continue;
+            check(fs::is_regular_file(status),"invalid journal cleanup entry");
+            for(const auto& protected_path:{source,destination,archive,seal,workspace/"config",workspace/"lock",lock})
+                different(protected_path,path);
+            check(fs::hard_link_count(path)==1,"journal cleanup refuses shared file");
+            const auto size=fs::file_size(path);
+            std::ifstream in(path,std::ios::binary);check(bool(in),"cannot inspect journal for cleanup");
+            if(path==journal){
+                check(size>=header.size()&&stream_exact(in,header.size())==header,"journal cleanup binding mismatch");
+            }else if(path==trained){
+                check(base==5||base==7,"unexpected trained journal");
+                S prefix("GXNJ\x03\0\0\0",8);prefix+=header;
+                check(size>=prefix.size()+32+5*256*4+32&&stream_exact(in,prefix.size())==prefix,"trained journal cleanup binding mismatch");
+            }else{
+                check(base==5||base==7,"unexpected histogram checkpoint");
+                check(size==10360,"invalid histogram cleanup extent");
+                auto data=stream_exact(in,10360);
+                check(V(data).substr(0,8)==V("GXHT\x01\0\0\0",8)&&V(data).substr(40,32)==binary_digest(header)&&
+                      V(data).substr(data.size()-32)==binary_digest(V(data).substr(0,data.size()-32)),"histogram cleanup binding mismatch");
+            }
+            removable.emplace_back(path,size);
+        }
+        if(removable.empty())return;
+        check(hash_source()==fingerprint,"source changed before journal cleanup");
+        for(const auto& item:removable){
+            check(item.second<=UINT64_MAX-journal_bytes_removed&&journals_pruned<UINT64_MAX,"journal cleanup counter overflow");
+            check(fs::remove(item.first),"cannot remove redundant journal");
+            journal_bytes_removed+=item.second;++journals_pruned;
+        }
+    };
     // Each candidate is stored with its exact search ordinal and layout,
     // immutable file hash and source/configuration binding. Recovery uses
     // a private copy and repeats full record/metadata validation.
@@ -1417,7 +1467,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                   V(data).substr(data.size()-32)==binary_digest(V(data).substr(0,data.size()-32)),"optimizer seal mismatch");
             check(fs::copy_file(archive,output),"cannot copy optimizer checkpoint");
             check(V(data).substr(head.size()+8,32)==digest_text(source_digest(output)),"optimizer candidate checksum mismatch");
-            verify(output);++recovered_count;return expected->notes;
+            verify(output);if(!group)prune_journals(id,o,base,archive,seal);++recovered_count;return expected->notes;
         }
         auto count=build();check(count==expected->notes,"optimizer checkpoint count mismatch");
         // build already performed independent admission; seal the exact bytes
@@ -1428,6 +1478,12 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         {NativeJournal snapshot_file(s,data);}
         check(fs::symlink_status(dir).type()==fs::file_type::not_found,"optimizer checkpoint already exists");
         fs::rename(t.dir,dir);++saved_count;
+        if(!group&&search.prune_completed_journals){
+            // Confirm the retained archive equals the admitted output
+            // before removing redundant recovery state.
+            check(source_digest(archive)==source_digest(output),"committed optimizer candidate differs from output");
+            prune_journals(id,o,base,archive,seal);
+        }
         if(search.stop_after_candidates&&saved_count>=search.stop_after_candidates)throw PauseResume{};
         return count;
     };
@@ -1542,6 +1598,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         best.paused=true;best.candidates=tested;best.checkpoint_saved=saved_count;best.checkpoint_reused=recovered_count;
         best.checkpoint_windows_saved=windows_saved;best.checkpoint_windows_reused=windows_reused;
         best.checkpoint_histograms_reused=histograms_reused;best.paused_inside_candidate=paused_inside;
+        best.checkpoint_journals_pruned=journals_pruned;best.checkpoint_journal_bytes_removed=journal_bytes_removed;
         best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
         best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
         best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;return best;
@@ -1564,7 +1621,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;
     best.checkpoint_saved=saved_count;best.checkpoint_reused=recovered_count;
     best.checkpoint_windows_saved=windows_saved;best.checkpoint_windows_reused=windows_reused;
-    best.checkpoint_histograms_reused=histograms_reused;return best;
+    best.checkpoint_histograms_reused=histograms_reused;
+    best.checkpoint_journals_pruned=journals_pruned;best.checkpoint_journal_bytes_removed=journal_bytes_removed;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
                                  WriterOptions options,std::vector<std::size_t> sizes){

@@ -128,6 +128,7 @@ struct OptimizationResult {
     std::uint64_t checkpoint_reused=0,checkpoint_saved=0;bool paused=false;
     std::uint64_t checkpoint_windows_reused=0,checkpoint_windows_saved=0,checkpoint_histograms_reused=0;
     bool paused_inside_candidate=false;
+    std::uint64_t checkpoint_journals_pruned=0,checkpoint_journal_bytes_removed=0;
 };
 struct OptimizationSearch {
     std::vector<std::size_t> block_sizes,page_targets,section_targets,group_targets;
@@ -138,6 +139,7 @@ struct OptimizationSearch {
     std::filesystem::path checkpoint_workspace;
     std::uint64_t stop_after_candidates=0;
     bool checkpoint_windows=false;
+    bool prune_completed_journals=false;
     std::uint64_t stop_after_windows=0;
     std::size_t verify_index_bytes=64u<<20,verify_cache_bytes=32u<<20;
 };

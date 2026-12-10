@@ -59,7 +59,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N] [--checkpoint-workspace DIR] [--stop-after-candidates N] [--checkpoint-windows] [--stop-after-windows N]\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N] [--checkpoint-workspace DIR] [--stop-after-candidates N] [--checkpoint-windows] [--stop-after-windows N] [--prune-completed-journals]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
@@ -173,6 +173,7 @@ int main(int argc,char** argv){
                 std::string opt=argv[i];
                 if(opt=="--no-source-cache"){s.cache_source_metadata=false;continue;}
                 if(opt=="--checkpoint-windows"){s.checkpoint_windows=true;continue;}
+                if(opt=="--prune-completed-journals"){s.prune_completed_journals=true;continue;}
                 if(opt=="--no-block-cache"){o.reuse_identical_blocks=false;continue;}
                 if(opt=="--no-reuse"){s.reuse_compressed_blocks=false;continue;}
                 if(opt=="--compare-adaptive"){s.compare_segments=true;continue;}
@@ -200,6 +201,7 @@ int main(int argc,char** argv){
                      <<",\"checkpoint_saved\":"<<r.checkpoint_saved<<",\"checkpoint_reused\":"<<r.checkpoint_reused
                      <<",\"checkpoint_windows_saved\":"<<r.checkpoint_windows_saved<<",\"checkpoint_windows_reused\":"<<r.checkpoint_windows_reused
                      <<",\"checkpoint_histograms_reused\":"<<r.checkpoint_histograms_reused
+                     <<",\"checkpoint_journals_pruned\":"<<r.checkpoint_journals_pruned<<",\"checkpoint_journal_bytes_removed\":"<<r.checkpoint_journal_bytes_removed
                      <<",\"paused_inside_candidate\":"<<(r.paused_inside_candidate?"true":"false")
                      <<",\"paused\":"<<(r.paused?"true":"false")<<",\"valid\":"<<(r.paused?"false":"true")
                      <<",\"block_size\":"<<r.block_size<<",\"page_rows\":"<<r.page_rows<<",\"section_rows\":"<<r.section_rows

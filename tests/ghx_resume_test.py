@@ -354,7 +354,48 @@ def main():
             complete=json.loads(call(*args,"--workers",4))
             assert complete["valid"] and complete["checkpoint_windows_saved"]==complete["checkpoint_windows_reused"]==0
             assert complete["checkpoint_saved"]==complete["compression_passes"]==0 and opt.read_bytes()==ref.read_bytes()
-            opt.unlink();ref.unlink()
+            opt.unlink()
+            # Opt-in migration of existing workspaces: only verified sealed
+            # candidates can retire their exact journal sidecars.
+            journals={p:p.read_bytes() for p in work.glob("pending-*.native-journal*") if p.is_file()}
+            assert journals
+            lock=Path(str(journal)+".lock");lock.mkdir()
+            call(*args,"--prune-completed-journals",ok=False)
+            assert not opt.exists() and all(p.read_bytes()==data for p,data in journals.items())
+            lock.rmdir()
+            seal=work/"candidate-0"/"seal";original_seal=seal.read_bytes()
+            seal.write_bytes(original_seal[:-1]+bytes([original_seal[-1]^1]))
+            call(*args,"--prune-completed-journals",ok=False)
+            assert not opt.exists() and all(p.read_bytes()==data for p,data in journals.items())
+            seal.write_bytes(original_seal)
+            original_journal=journal.read_bytes()
+            journal.write_bytes(b"not a journal")
+            call(*args,"--prune-completed-journals",ok=False);assert not opt.exists()
+            assert journal.read_bytes()==b"not a journal";journal.write_bytes(original_journal)
+            unrelated=work/"user-data.bin";unrelated.write_bytes(b"keep")
+            cleanup=json.loads(call(*args,"--prune-completed-journals"))
+            assert cleanup["valid"] and cleanup["checkpoint_journals_pruned"]==len(journals)
+            assert cleanup["checkpoint_journal_bytes_removed"]==sum(map(len,journals.values()))
+            assert all(not p.exists() for p in journals) and unrelated.read_bytes()==b"keep"
+            assert opt.read_bytes()==ref.read_bytes();opt.unlink()
+            again=json.loads(call(*args,"--prune-completed-journals"))
+            assert again["checkpoint_journals_pruned"]==again["checkpoint_journal_bytes_removed"]==0
+            assert opt.read_bytes()==ref.read_bytes();opt.unlink();ref.unlink()
+        # A partial candidate must retain its live journal despite cleanup.
+        work=root/"opt-prune-partial";flags=["--block-sizes","8192","--page-targets","4","--section-targets","1","--group-targets","0","--profiles","fast","--no-reuse","--train-models"]
+        args=[src,"optimize-json",opt,*flags,"--checkpoint-workspace",work,"--checkpoint-windows","--prune-completed-journals"]
+        p=json.loads(call(*args,"--stop-after-windows",3))
+        assert p["paused_inside_candidate"] and p["checkpoint_journals_pruned"]==0
+        assert (work/"pending-0.native-journal").is_file()
+        q=json.loads(call(*args,"--stop-after-candidates",1))
+        assert q["paused"] and q["checkpoint_journals_pruned"]==1 and not (work/"pending-0.native-journal").exists()
+        p=json.loads(call(*args,"--stop-after-windows",3))
+        assert p["paused_inside_candidate"] and (work/"pending-1.native-journal").is_file() and not opt.exists()
+        q=json.loads(call(*args))
+        assert q["valid"] and q["checkpoint_journals_pruned"]==3 and not list(work.glob("pending-*.native-journal*"))
+        call(src,"optimize-json",ref,*flags);assert opt.read_bytes()==ref.read_bytes()
+        opt.unlink();ref.unlink()
+        call(src,"optimize-json",opt,"--prune-completed-journals",ok=False)
         call(src,"optimize-json",opt,"--checkpoint-windows",ok=False)
         call(src,"optimize-json",opt,"--checkpoint-workspace",root/"invalid-window-pause","--stop-after-windows",1,ok=False)
         # A trusted immutable pair can read without the original source.
