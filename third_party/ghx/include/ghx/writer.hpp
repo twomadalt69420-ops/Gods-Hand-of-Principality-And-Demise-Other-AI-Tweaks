@@ -71,12 +71,13 @@ std::uint64_t pack_json(const std::filesystem::path&, const std::filesystem::pat
 struct ResumeResult {std::uint64_t notes=0,reused_blocks=0,new_blocks=0;bool paused=false,repaired_tail=false;
     std::uint64_t trained_reused_blocks=0,trained_new_blocks=0;bool training_started=false;
     bool histogram_reused=false;std::uint64_t histogram_blocks_scanned=0;
+    std::uint64_t histogram_blocks_reused=0;bool histogram_paused=false,histogram_repaired_tail=false;
 };
 ResumeResult resume_pack_json(const std::filesystem::path&,const std::filesystem::path&,
                              const std::filesystem::path& journal,WriterOptions={},std::uint64_t stop_after=0,
                              std::size_t verify_index_bytes=64u<<20,std::size_t verify_cache_bytes=32u<<20,
                              bool train_models=false,bool force_models=false,
-                             const std::filesystem::path& stage={},bool force_window_mode=false);
+                             const std::filesystem::path& stage={},bool force_window_mode=false,std::uint64_t stop_after_histogram_blocks=0);
 struct StageResult {std::uint64_t notes=0,sections=0;std::uintmax_t bytes=0;};
 StageResult build_stage(const std::filesystem::path& source,const std::filesystem::path& destination,
                         std::uint64_t budget=default_note_budget);
@@ -128,6 +129,7 @@ struct OptimizationResult {
     std::uint64_t checkpoint_reused=0,checkpoint_saved=0;bool paused=false;
     std::uint64_t checkpoint_windows_reused=0,checkpoint_windows_saved=0,checkpoint_histograms_reused=0;
     bool paused_inside_candidate=false;
+    std::uint64_t checkpoint_histogram_blocks_reused=0,checkpoint_histogram_blocks_scanned=0;
     std::uint64_t checkpoint_journals_pruned=0,checkpoint_journal_bytes_removed=0;
     std::uint64_t checkpoint_objects_saved=0,checkpoint_objects_reused=0,checkpoint_object_bytes_saved=0,checkpoint_object_bytes_reused=0;
     std::uint64_t checkpoint_object_candidates_restored=0;

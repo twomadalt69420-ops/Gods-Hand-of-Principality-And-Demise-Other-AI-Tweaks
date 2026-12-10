@@ -63,7 +63,7 @@ int main(int argc,char** argv){
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
-                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--adaptive-blocks]\n"
+                     <<"       ghx-edit SOURCE.json import-json DESTINATION.ghx [--section-rows N] [--directory-groups 16|64|256] [--train-models|--force-models] [--no-block-cache] [--checkpoint PATH] [--stage PATH] [--stop-after-blocks N] [--stop-after-histogram-blocks N] [--adaptive-blocks]\n"
                      <<"       ghx-edit SOURCE.json prefix-import DESTINATION.ghx --stage STAGE --stage-index INDEX --workspace DIR [--stop-after-chunks N] [--persist-pages] [--persist-final] [--stop-before-validation] [--workers 1..4] [--profile fast|balanced|max|absolute] [--adaptive-blocks] [--block-size N] [--page-rows N] [--section-rows N] [--directory-groups N]\n"
                      <<"       ghx-edit SOURCE.json stage-json DESTINATION.gxst\n"
                      <<"       ghx-edit SOURCE.json stage-index STAGE INDEX [--target-bytes N]\n"
@@ -122,7 +122,7 @@ int main(int argc,char** argv){
         if(command=="import-json"&&argc>=4){
             ghx::WriterOptions o;o.indexed=true;o.max_notes=admission.reader.maxNotes;o.workers=2;
             bool train=false,force=false,explicitWorkers=false;
-            std::filesystem::path checkpoint,stage;uint64_t stopAfter=0;
+            std::filesystem::path checkpoint,stage;uint64_t stopAfter=0,stopHistogram=0;
             for(int i=4;i<argc;++i){
                 std::string option=argv[i];if(option=="--adaptive-blocks"){o.adaptive_blocks=true;continue;}if(option=="--no-block-cache"){o.reuse_identical_blocks=false;continue;}if(option=="--compact-blocks"){o.compact_blocks=true;continue;}if(option=="--train-models"||option=="--force-models"){train=true;force=force||option=="--force-models";o.compact_blocks=true;continue;}if(++i>=argc)throw std::runtime_error("missing import option value");
                 std::string value=argv[i];
@@ -138,6 +138,8 @@ int main(int argc,char** argv){
                     if(!stage.empty()||value.empty())throw std::runtime_error("invalid or duplicate stage");stage=value;
                 }else if(option=="--stop-after-blocks"){
                     if(stopAfter)throw std::runtime_error("duplicate pause threshold");stopAfter=number(value);if(!stopAfter)throw std::runtime_error("invalid pause threshold");
+                }else if(option=="--stop-after-histogram-blocks"){
+                    if(stopHistogram)throw std::runtime_error("duplicate histogram pause");stopHistogram=number(value);if(!stopHistogram)throw std::runtime_error("invalid histogram pause");
                 }else if(option=="--workers"){
                     auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);explicitWorkers=true;
                 }else if(option=="--page-rows"){
@@ -151,15 +153,19 @@ int main(int argc,char** argv){
                 }else throw std::runtime_error("unknown import option");
             }
             if((train||o.section_rows||o.directory_groups)&&!o.page_rows)o.page_rows=32;
-            if((stopAfter||!stage.empty())&&checkpoint.empty())throw std::runtime_error("pause and stage require checkpoint");
+            if(stopHistogram&&!train)throw std::runtime_error("histogram pause requires training");
+            if((stopAfter||stopHistogram||!stage.empty())&&checkpoint.empty())throw std::runtime_error("pause and stage require checkpoint");
             if(!checkpoint.empty()){
                 if(!explicitWorkers)o.workers=1;
-                auto r=ghx::resume_pack_json(argv[1],argv[3],checkpoint,o,stopAfter,admission.reader.indexBytes,admission.reader.cacheBytes,train,force,stage);
+                auto r=ghx::resume_pack_json(argv[1],argv[3],checkpoint,o,stopAfter,admission.reader.indexBytes,admission.reader.cacheBytes,train,force,stage,false,stopHistogram);
                 std::cout<<"{\"actual_notes\":"<<r.notes<<",\"reused_blocks\":"<<r.reused_blocks<<",\"new_blocks\":"<<r.new_blocks
                          <<",\"trained_reused_blocks\":"<<r.trained_reused_blocks<<",\"trained_new_blocks\":"<<r.trained_new_blocks
                          <<",\"training_started\":"<<(r.training_started?"true":"false")
                          <<",\"histogram_reused\":"<<(r.histogram_reused?"true":"false")
                          <<",\"histogram_blocks_scanned\":"<<r.histogram_blocks_scanned
+                         <<",\"histogram_blocks_reused\":"<<r.histogram_blocks_reused
+                         <<",\"histogram_paused\":"<<(r.histogram_paused?"true":"false")
+                         <<",\"histogram_repaired_tail\":"<<(r.histogram_repaired_tail?"true":"false")
                          <<",\"repaired_tail\":"<<(r.repaired_tail?"true":"false")<<",\"paused\":"<<(r.paused?"true":"false")
                          <<",\"valid\":"<<(r.paused?"false":"true")<<"}\n";return 0;
             }
@@ -203,6 +209,7 @@ int main(int argc,char** argv){
                      <<",\"checkpoint_saved\":"<<r.checkpoint_saved<<",\"checkpoint_reused\":"<<r.checkpoint_reused
                      <<",\"checkpoint_windows_saved\":"<<r.checkpoint_windows_saved<<",\"checkpoint_windows_reused\":"<<r.checkpoint_windows_reused
                      <<",\"checkpoint_histograms_reused\":"<<r.checkpoint_histograms_reused
+                     <<",\"checkpoint_histogram_blocks_reused\":"<<r.checkpoint_histogram_blocks_reused<<",\"checkpoint_histogram_blocks_scanned\":"<<r.checkpoint_histogram_blocks_scanned
                      <<",\"checkpoint_journals_pruned\":"<<r.checkpoint_journals_pruned<<",\"checkpoint_journal_bytes_removed\":"<<r.checkpoint_journal_bytes_removed
                      <<",\"checkpoint_objects_saved\":"<<r.checkpoint_objects_saved<<",\"checkpoint_objects_reused\":"<<r.checkpoint_objects_reused
                      <<",\"checkpoint_object_bytes_saved\":"<<r.checkpoint_object_bytes_saved<<",\"checkpoint_object_bytes_reused\":"<<r.checkpoint_object_bytes_reused

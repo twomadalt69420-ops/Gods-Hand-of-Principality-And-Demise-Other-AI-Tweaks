@@ -102,8 +102,25 @@ def main():
             out.unlink()
             trained_path=Path(str(journal)+".trained")
             histogram_path=Path(str(journal)+".histogram")
+            partial=Path(str(histogram_path)+".partial")
+            p=json.loads(call(*args,"--force-models","--stop-after-histogram-blocks",2))
+            assert p["paused"] and p["histogram_paused"] and p["histogram_blocks_scanned"]==2 and p["histogram_blocks_reused"]==0
+            assert not out.exists() and not histogram_path.exists() and not trained_path.exists()
+            original=partial.read_bytes()
+            assert original[:8]==b"GXHP\x01\0\0\0" and len(original)==120+10288
+            assert hashlib.sha256(original[:88]).digest()==original[88:120]
+            assert struct.unpack_from("<Q",original,120)[0]==2
+            assert hashlib.sha256(original[120:-32]).digest()==original[-32:]
+            partial.write_bytes(original[:-1]+bytes([original[-1]^1]))
+            call(*args,"--force-models",ok=False);assert not out.exists()
+            partial.write_bytes(original+b"x")
+            p=json.loads(call(*args,"--force-models","--stop-after-histogram-blocks",2))
+            assert p["paused"] and p["histogram_paused"] and p["histogram_repaired_tail"]
+            assert p["histogram_blocks_reused"]==2 and p["histogram_blocks_scanned"]==2
+            assert partial.read_bytes().startswith(original)
             first=json.loads(call(*args,"--force-models","--stop-after-blocks",3))
-            assert not first["histogram_reused"] and first["histogram_blocks_scanned"]>3
+            assert not first["histogram_reused"] and first["histogram_blocks_reused"]==4
+            assert first["histogram_blocks_reused"]+first["histogram_blocks_scanned"]>4 and not partial.exists()
             histogram=histogram_path.read_bytes()
             assert histogram[:8]==b"GXHT\x01\0\0\0" and len(histogram)==10360
             assert first["paused"] and not first["valid"] and first["training_started"] and first["new_blocks"]==0 and first["trained_new_blocks"]==3 and not out.exists()
