@@ -884,9 +884,9 @@ void sync_prefix_file(const fs::path& path){
 }
 PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const fs::path& index,
     const fs::path& destination,const fs::path& workspace,WriterOptions options,U stop_after,
-    std::size_t verify_index_bytes,std::size_t verify_cache_bytes){
-    check(options.workers>=1&&options.workers<=4&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit,
-          "prefix recovery requires 1..4 workers without trained bank");
+    std::size_t verify_index_bytes,std::size_t verify_cache_bytes,bool persist_pages){
+    check(options.workers>=1&&options.workers<=4&&!options.models&&!options.checkpoint_encoder&&!options.checkpoint_recover&&!options.checkpoint_commit&&!options.page_compression_cache,
+          "prefix recovery requires 1..4 workers without trained bank or external page cache");
     check(options.block_size>0&&options.block_size<=max_block&&options.page_rows>0&&options.page_rows<=4096&&
           options.section_rows<=4096&&(!options.section_rows||options.compact_blocks)&&
           (!options.directory_groups||(options.compact_blocks&&(options.directory_groups==16||options.directory_groups==64||options.directory_groups==256))),
@@ -969,9 +969,42 @@ PrefixResult prefix_pack_json(const fs::path& source,const fs::path& stage,const
         fs::create_hard_link(candidate,path);result.blocks+=blocks;++result.new_chunks;
         if(stop_after&&result.new_chunks>=stop_after){unchanged();result.paused=true;return result;}
     }
+    // Optional cache of completed page compression candidates, independent of
+    // the GXPC chunks. Page rows and offsets are reconstructed as before.
+    if(persist_pages){
+        auto directory=workspace/"pages";
+        for(const auto& p:{source,stage,index,destination,state,lock_path})different(p,directory);
+        if(fs::symlink_status(directory).type()==fs::file_type::not_found)check(fs::create_directory(directory),"cannot create page cache");
+        check(fs::is_directory(fs::symlink_status(directory)),"page cache must be a directory");
+        options.page_compression_cache=[&,directory](unsigned kind,U ordinal,V raw,const std::function<S()>& compress){
+            check(kind<=3&&raw.size()>0&&raw.size()<=max_block,"invalid page cache key");
+            auto path=directory/(std::to_string(kind)+"-"+std::to_string(ordinal)+".bin");
+            for(const auto& p:{source,stage,index,destination})different(p,path);
+            S header("GXPG\x01\0\0\0",8);header+=config_hash;
+            journal_le(header,kind,4);journal_le(header,ordinal,8);journal_le(header,raw.size(),8);header+=binary_digest(raw);
+            const auto status=fs::symlink_status(path);
+            if(status.type()!=fs::file_type::not_found){
+                check(fs::is_regular_file(status),"page cache entry must be regular file");
+                auto size=fs::file_size(path);
+                check(size>=header.size()+8+32&&size<=header.size()+8+32+raw.size(),"invalid page cache extent");
+                std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open page cache");
+                auto data=stream_exact(in,static_cast<std::size_t>(size));
+                check(V(data).substr(0,header.size())==header&&
+                      journal_int(data,header.size(),8)==size-header.size()-8-32&&
+                      V(data).substr(size-32)==binary_digest(V(data).substr(0,size-32)),"page cache binding or checksum mismatch");
+                ++result.reused_page_candidates;
+                return data.substr(header.size()+8,size-header.size()-8-32);
+            }
+            auto packed=compress();check(packed.empty()||packed.size()<raw.size(),"invalid page compression result");
+            S data=header;journal_le(data,packed.size(),8);data+=packed;data+=binary_digest(data);
+            Temp temp(path);auto candidate=temp.dir/"page";
+            {NativeJournal snapshot(candidate,data);}
+            fs::create_hard_link(candidate,path);++result.new_page_candidates;return packed;
+        };
+    }
     // Final independent full stage replay supplies the source record/section
     // digests. Retained physical payloads are decoded and verified, not
-    // re-encoded; ordinary Writer builds the directory and section pages.
+    // re-encoded; ordinary Writer rebuilds rows and uses cached page candidates.
     auto replay=[&](const NoteVisitor& n,const SectionVisitor& s){return staged.replay(n,s);};
     auto append_prefix=[&](Writer& writer){
         U blocks=0;

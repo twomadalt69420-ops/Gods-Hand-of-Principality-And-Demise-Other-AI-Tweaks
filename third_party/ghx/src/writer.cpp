@@ -160,6 +160,25 @@ S compress_manifest(V raw,unsigned prefix=4) {
         }
     }
 }
+// Check a recovered zlib candidate against the exact page bytes. The
+// empty sentinel is permitted only as trusted local encoder state; the
+// final Reader independently checks the selected page and every record.
+S cached_page(V raw,unsigned kind,U ordinal,const PageCompressionCache& cache){
+    if(!cache)return compress_manifest(raw,0);
+    check(raw.size()>0&&raw.size()<=max_block,"page cache input exceeds bounds");
+    auto result=cache(kind,ordinal,raw,[&](){return compress_manifest(raw,0);});
+    if(result.empty())return result;
+    check(result.size()<raw.size(),"invalid cached compression extent");
+    S restored(raw.size()+1,'\0');
+    z_stream z{};
+    check(inflateInit(&z)==Z_OK,"page cache inflate init failed");
+    struct Cleanup {z_stream* z;~Cleanup(){inflateEnd(z);}} guard{&z};
+    z.next_in=reinterpret_cast<Bytef*>(result.data());z.avail_in=static_cast<uInt>(result.size());
+    z.next_out=reinterpret_cast<Bytef*>(restored.data());z.avail_out=static_cast<uInt>(restored.size());
+    check(inflate(&z,Z_FINISH)==Z_STREAM_END&&z.avail_in==0&&z.total_out==raw.size()&&
+          V(restored).substr(0,raw.size())==raw,"cached page differs from exact input");
+    return result;
+}
 // Temporary disk files are owned by RAII, not retained in the output directory.
 class Spool {
     std::unique_ptr<std::FILE,decltype(&std::fclose)> f_{std::tmpfile(),std::fclose};
@@ -180,7 +199,8 @@ struct PageSpool {
     U bytes=0,blocks=0,entry_count=0;
     std::size_t charge=0,width;
     bool indexed;
-    explicit PageSpool(std::size_t w,bool i):width(w),indexed(i){}
+    PageCompressionCache cache;
+    explicit PageSpool(std::size_t w,bool i,PageCompressionCache c={}):width(w),indexed(i),cache(std::move(c)){}
     void append(U offset,const std::array<S,3>& bounds){
         // Bound both candidate encodings before accumulating another row.
         std::size_t cost=96;
@@ -204,7 +224,7 @@ struct PageSpool {
         S best;std::size_t raw_size=0;
         for(const auto* raw:{&json,&binary}){
             check(raw->size()<=max_block,"page exceeds block limit");
-            auto compressed=compress_manifest(*raw,0);
+            auto compressed=cached_page(*raw,raw==&json?0u:1u,entry_count,cache);
             auto& candidate=compressed.empty()?*raw:compressed;
             if(best.empty() || candidate.size()<best.size() ||
                (candidate.size()==best.size() && raw->size()<raw_size)){
@@ -251,7 +271,7 @@ struct PageSpool {
                     var(raw,first-previous);var(raw,stored);var(raw,size-stored);raw.append(row,24,32);
                     previous=first;next+=stored;
                 }
-                auto packed=compress_manifest(raw,0);const auto& data=packed.empty()?raw:packed;
+                auto packed=cached_page(raw,3,i/group_width,cache);const auto& data=packed.empty()?raw:packed;
                 S entry;le(entry,offset,8);le(entry,data.size());le(entry,raw.size());entry+=hash(data);
                 emit(entry);body.write(data);check(data.size()<=std::numeric_limits<U>::max()-offset,"group extent overflow");offset+=data.size();i+=count;
             }
@@ -271,7 +291,8 @@ struct SectionSpool {
     S pending="[";
     U count=0,bytes=0,entry_count=0;
     std::size_t rows=0,width;
-    explicit SectionSpool(std::size_t w):width(w){}
+    PageCompressionCache cache;
+    explicit SectionSpool(std::size_t w,PageCompressionCache c={}):width(w),cache(std::move(c)){}
     void append(U ordinal,V skeleton){
         check(ordinal==count && ordinal<(U(1)<<32),"section ordinal mismatch");
         check(!skeleton.empty() && pending.size()<max_block &&
@@ -293,7 +314,7 @@ struct SectionSpool {
     void flush(){
         if(!rows)return;
         pending.push_back(']');
-        auto packed=compress_manifest(pending,0);
+        auto packed=cached_page(pending,2,entry_count,cache);
         const auto& stored=packed.empty()?pending:packed;
         check(stored.size()<=std::numeric_limits<U>::max()-bytes,"section spool overflow");
         S entry;le(entry,bytes,8);le(entry,stored.size());le(entry,pending.size());entry+=hash(stored);
@@ -360,9 +381,9 @@ struct Writer::Impl {
         check(bool(opts.checkpoint_recover)==bool(opts.checkpoint_commit)&&(!opts.checkpoint_recover||(!opts.checkpoint_encoder&&!opts.reuse_identical_blocks)),"invalid window checkpoint hooks");
         check(opts.page_rows<=4096&&(!opts.compact_blocks||opts.page_rows)&&(!opts.models||opts.compact_blocks),"invalid page rows or compact/model layout");
         if(opts.models)for(const auto& model:*opts.models){unsigned sum=0;for(auto n:model){check(n&&n<=4096-sum,"invalid model frequency");sum+=n;}check(sum==4096,"invalid model sum");}
-        if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed);
+        if(opts.page_rows)spool=std::make_unique<PageSpool>(opts.page_rows,opts.indexed,opts.page_compression_cache);
         check(opts.section_rows<=4096&&(!opts.section_rows||(opts.compact_blocks&&opts.page_rows)),"section pages require compact paged blocks");
-        if(opts.section_rows)section_spool=std::make_unique<SectionSpool>(opts.section_rows);
+        if(opts.section_rows)section_spool=std::make_unique<SectionSpool>(opts.section_rows,opts.page_compression_cache);
         if(opts.models)options.models=std::make_shared<const ModelBank>(*opts.models);
         check(!opts.directory_groups||(opts.compact_blocks&&opts.page_rows&&(opts.directory_groups==16||opts.directory_groups==64||opts.directory_groups==256)),"invalid grouped writer layout");
         S header="GHX1";le(header,opts.directory_groups?8:section_spool?(opts.models?7:6):spool?(opts.models?5:opts.compact_blocks?4:3):opts.indexed?2:1);write(header);

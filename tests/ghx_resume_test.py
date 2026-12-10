@@ -246,6 +246,25 @@ def main():
             dst.unlink()
             result=json.loads(call(*args,"--workers",4));assert result["new_chunks"]==0 and result["reused_chunks"]==len(rows)
             assert dst.read_bytes()==reference.read_bytes();dst.unlink()
+            # Page compression candidates can be added to an existing GXPF
+            # workspace; the output must be identical to uncached finalization.
+            page_first=json.loads(call(*args,"--persist-pages"))
+            assert page_first["new_chunks"]==0 and page_first["new_page_candidates"]>0 and page_first["reused_page_candidates"]==0
+            assert dst.read_bytes()==reference.read_bytes();dst.unlink()
+            saved_pages={p.name:p.read_bytes() for p in (work/"pages").glob("*.bin")}
+            assert len(saved_pages)==page_first["new_page_candidates"]
+            assert {int(name.split("-")[0]) for name in saved_pages}=={0,1,2,3}
+            page_again=json.loads(call(*args,"--persist-pages","--workers",4))
+            assert page_again["new_page_candidates"]==0 and page_again["reused_page_candidates"]==len(saved_pages)
+            assert dst.read_bytes()==reference.read_bytes();dst.unlink()
+            victim=next(iter(saved_pages));page=work/"pages"/victim;original_page=saved_pages[victim]
+            page.write_bytes(original_page[:-1]+bytes([original_page[-1]^1]))
+            call(*args,"--persist-pages",ok=False);assert not dst.exists()
+            page.unlink()
+            repaired=json.loads(call(*args,"--persist-pages"))
+            assert repaired["new_page_candidates"]==1 and repaired["reused_page_candidates"]==len(saved_pages)-1
+            assert page.read_bytes()==original_page and dst.read_bytes()==reference.read_bytes();dst.unlink()
+            assert all((work/"pages"/name).read_bytes()==data for name,data in saved_pages.items())
             chunk=work/"chunk-0.bin";original_chunk=chunk.read_bytes()
             chunk.write_bytes(original_chunk[:-1]+bytes([original_chunk[-1]^1]))
             call(*args,ok=False);assert not dst.exists();chunk.write_bytes(original_chunk)
