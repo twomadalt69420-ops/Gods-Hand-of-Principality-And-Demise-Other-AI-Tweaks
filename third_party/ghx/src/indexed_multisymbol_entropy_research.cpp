@@ -23,8 +23,10 @@ S digest(V raw){
 }
 }
 std::vector<S> indexed_multisymbol_candidates(V raw,unsigned stride){
+    return indexed_multisymbol_from_models(raw,stride,multisymbol_entropy_stored_candidates(raw));
+}
+std::vector<S> indexed_multisymbol_from_models(V raw,unsigned stride,const std::vector<S>& models){
     need(stride==256||stride==1024||stride==4096,"tag45 stride");
-    auto models=multisymbol_entropy_stored_candidates(raw);
     std::vector<S> result;
     if(models.empty())return result;
     const auto expected=digest(raw);

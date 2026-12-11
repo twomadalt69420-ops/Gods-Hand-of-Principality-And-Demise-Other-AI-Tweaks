@@ -25,11 +25,12 @@ def main():
         if r.returncode!=(0 if ok else 1):raise RuntimeError(f"native result {r.returncode}: {r.stderr[-1000:]}")
         lines=r.stdout.strip().splitlines()
         if with_stats:
-            tag,prefixes,indices,reused,avoided,selections,repage,frames=r.stderr.strip().split()
+            tag,prefixes,indices,reused,avoided,selections,repage,frames,model_passes,model_blocks,model_reuses=r.stderr.strip().split()
             if tag!="OPT":raise RuntimeError("missing optimization counters")
             return lines,dict(prefix_builds=int(prefixes),global_index_builds=int(indices),
                               reused_prefixes=int(reused),avoided_prefix_bytes=int(avoided),
-                              entropy_selection_passes=int(selections),repage_passes=int(repage),reused_frames=int(frames))
+                              entropy_selection_passes=int(selections),repage_passes=int(repage),reused_frames=int(frames),
+                              model_generation_passes=int(model_passes),model_block_generations=int(model_blocks),model_block_reuses=int(model_reuses))
         return lines
     def parse(line):
         kind,source,page,g,l,n,b,prefix,index,total,sha,indexed=line.split()
@@ -63,8 +64,10 @@ def main():
                 if candidates!=sorted(candidates,key=order):raise RuntimeError("candidate order changed")
                 expected_avoided=sum(c["prefix"] for c in candidates if c["global_stride"]!=256)
                 expected_frames=sum(c["blocks"] for c in candidates if c["page"]==64 and c["global_stride"]==256)
+                expected_models=sum(c['blocks'] for c in candidates if c['page']==16 and c['global_stride']==256 and c['local_stride']==256)
                 if stats!=dict(prefix_builds=8,global_index_builds=16,reused_prefixes=8,avoided_prefix_bytes=expected_avoided,
-                               entropy_selection_passes=4,repage_passes=4,reused_frames=expected_frames):
+                               entropy_selection_passes=4,repage_passes=4,reused_frames=expected_frames,
+                               model_generation_passes=2,model_block_generations=expected_models,model_block_reuses=expected_models):
                     raise RuntimeError("prefix reuse counters")
                 best=min(candidates,key=lambda c:c["total"])
                 if dict(winner,kind="candidate")!=best:raise RuntimeError("minimum or tie rule")

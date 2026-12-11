@@ -53,6 +53,9 @@ public:
                             bool force_indexed=false,std::size_t page_rows=0);
     struct Candidate {std::size_t source_index,page_rows;unsigned global_stride,local_stride;V2Report report;};
 private:
+    static std::vector<V2Report> embed_v2_batch(const std::filesystem::path& source,
+        const std::vector<std::filesystem::path>& destinations,unsigned global_stride,
+        const std::vector<unsigned>& local_strides,U budget,bool force,std::size_t page_rows);
     static V2Report repage_v2(const std::filesystem::path&,const std::filesystem::path&,
                               unsigned global_stride,std::size_t page_rows,U budget);
 public:
@@ -60,6 +63,7 @@ public:
         Candidate winner;std::vector<Candidate> candidates;
         U prefix_builds=0,global_index_builds=0,reused_prefixes=0,avoided_prefix_bytes=0;
         U entropy_selection_passes=0,repage_passes=0,reused_frames=0;
+        U model_generation_passes=0,model_block_generations=0,model_block_reuses=0;
     };
     // Finite exhaustive search of complete physical files. All sources must
     // represent identical ordered records and chart metadata.
