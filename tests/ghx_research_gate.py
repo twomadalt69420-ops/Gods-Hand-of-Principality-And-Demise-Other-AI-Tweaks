@@ -49,8 +49,8 @@ def fixture(path, n, kind):
         out.write(b']},{"mustHitSection":false,"sectionNotes":[]}]}}')
     return h.hexdigest()
 
-def run(*args):
-    p = subprocess.run([str(x) for x in args],capture_output=True,timeout=300)
+def run(*args,timeout=300):
+    p = subprocess.run([str(x) for x in args],capture_output=True,timeout=timeout)
     if p.returncode:
         raise RuntimeError(f"{args}: {p.stderr.decode(errors='replace')[-4000:]}")
     return p.stdout
@@ -65,6 +65,7 @@ def main():
     p.add_argument("--profiles",nargs="+",choices=("fast","balanced","max","absolute"),default=["fast","absolute"])
     p.add_argument("--block-targets",nargs="+",type=int,default=[65536])
     p.add_argument("--context-shared",action="store_true")
+    p.add_argument("--native-sweep",action="store_true",help="compare with a finite native GHX layout/model search")
     a = p.parse_args()
     if not 1<=a.notes<=100000 or any(not 1<=x<=8388608 for x in a.block_targets):
         p.error("invalid research budget")
@@ -80,7 +81,7 @@ def main():
     root=a.out.resolve();root.mkdir(parents=True)
     editor=a.engine.resolve()/"ghx-edit"
     n=a.notes
-    report={"notes":n,"status":"incomplete","research_only":True,"rows":[]}
+    report={"notes":n,"status":"incomplete","research_only":True,"rows":[],"native_sweeps":[]}
     def verified(path,expected):
         result=validate_paged.validate(path,n)
         if result["actual_notes"]!=n or result["record_sha256"]!=expected:
@@ -150,10 +151,58 @@ def main():
                     estimates+=list(row["research"]["shared"]["selected_bytes"].values())
                     row["best_hypothetical_bytes"]=min([actual]+estimates)
                     row["best_research_envelope_bytes"]=min(x["bytes"] for x in row["envelopes"])
+                    row["actual_ghx_bits_per_note"]=8*actual/n
+                    row["best_hypothetical_bits_per_note"]=8*row["best_hypothetical_bytes"]/n
+                    row["best_research_envelope_bits_per_note"]=8*row["best_research_envelope_bytes"]/n
                     row["production_candidate"]=False
                     report["rows"].append(row)
                     print(json.dumps(row),flush=True)
                     (root/"report.json").write_text(json.dumps(report,indent=2)+"\n")
+            if a.native_sweep:
+                # The grid includes every fixed baseline above (page rows 16,
+                # flat sections, width 64, untrained, fixed segmentation).
+                # Additional native layouts and trained banks may reduce the
+                # total archive size without inventing a codec or wire tag.
+                native=folder/"native-best.ghx"
+                grid=["--block-sizes",",".join(map(str,sorted(set(a.block_targets)))),
+                      "--page-targets","1,16,64","--section-targets","0,1",
+                      "--group-targets","0,16,64,256","--profiles",",".join(sorted(set(a.profiles))),
+                      "--train-models","--workers",2]
+                start=time.perf_counter()
+                stats=json.loads(run(editor,"--max-notes",n,src,"optimize-json",native,*grid,timeout=1800))
+                elapsed=time.perf_counter()-start
+                actual=native.stat().st_size
+                case_rows=[row for row in report["rows"] if row["case"]==case]
+                fixed=min(row["actual_ghx_bytes"] for row in case_rows)
+                expected_candidates=len(set(a.block_targets))*len(set(a.profiles))*3*2*4*2
+                if (not stats["valid"] or stats["notes"]!=n or stats["bytes"]!=actual or
+                    stats["candidates"]!=expected_candidates or actual>fixed):
+                    raise RuntimeError("native sweep count, extent or baseline dominance mismatch")
+                verified(native,expected)
+                export=folder/"native-export.json"
+                run(editor,"--max-notes",n,native,"export-json",export)
+                if digest(export)!=digest(src):
+                    raise RuntimeError("native optimized archive differs from source")
+                export.unlink()
+                native_hash=digest(native)
+                # Compare the real research envelopes with the native winner.
+                # A smaller envelope is still research-only, not a supported
+                # GHX replacement. Hypothetical costs are reported separately.
+                envelope=min(row["best_research_envelope_bytes"] for row in case_rows)
+                hypothetical=min(row["best_hypothetical_bytes"] for row in case_rows)
+                summary={"case":case,"notes":n,"grid":grid,"optimizer":stats,
+                         "seconds":elapsed,"native_bytes":actual,
+                         "native_bits_per_note":8*actual/n,"native_sha256":native_hash,
+                         "record_sha256":expected,"best_fixed_bytes":fixed,
+                         "native_saving_vs_fixed_bytes":fixed-actual,
+                         "best_research_envelope_bytes":envelope,
+                         "best_hypothetical_bytes":hypothetical,
+                         "envelope_saving_vs_native_bytes":actual-envelope,
+                         "hypothetical_saving_vs_native_bytes":actual-hypothetical,
+                         "production_candidate":False}
+                report["native_sweeps"].append(summary)
+                print(json.dumps({"native_sweep":summary}),flush=True)
+                (root/"report.json").write_text(json.dumps(report,indent=2)+"\n")
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc)

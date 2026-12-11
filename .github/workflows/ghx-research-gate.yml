@@ -11,7 +11,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -28,9 +28,9 @@ jobs:
       - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/engine --target ghx-edit --parallel 2
       - name: Small actual Absolute and Fast grouped baselines
-        run: python tests/ghx_research_gate.py --engine build/engine --upstream upstream-ghx --out build/research-small --notes 1500 --profiles fast absolute --context-shared
+        run: python tests/ghx_research_gate.py --engine build/engine --upstream upstream-ghx --out build/research-small --notes 1500 --profiles fast absolute --context-shared --native-sweep
       - name: Larger explicit-note fixtures
-        run: python tests/ghx_research_gate.py --engine build/engine --upstream upstream-ghx --out build/research-large --notes 20000 --profiles fast balanced --block-targets 65536 8388608
+        run: python tests/ghx_research_gate.py --engine build/engine --upstream upstream-ghx --out build/research-large --notes 20000 --profiles fast balanced --block-targets 65536 8388608 --native-sweep
       - uses: actions/upload-artifact@v4
         if: always()
         with:
