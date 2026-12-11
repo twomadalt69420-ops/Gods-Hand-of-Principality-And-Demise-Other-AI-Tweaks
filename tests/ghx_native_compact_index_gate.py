@@ -19,6 +19,7 @@ def main():
     import binary_symbol_entropy_research as binary
     import indexed_binary_entropy_research as indexed
     import compact_entropy_index_research as compact
+    import adaptive_entropy_index_research as adaptive
     from ghx_research_gate import digest
     report={"status":"incomplete","research_only":True,"rows":[]}
     a.out.parent.mkdir(parents=True,exist_ok=True)
@@ -57,7 +58,18 @@ def main():
                             wire_path.write_bytes(bad);call("--check",raw_path,wire_path,queries="0",ok=False)
                         bad=bytearray(expected);bad[8+len(body)]^=1
                         wire_path.write_bytes(bad);call("--check",raw_path,wire_path,queries="0",ok=False)
-                        row=dict(case=case,notes=n,stride=stride,precision=p0,context=ctx,
+                        wire_path.write_bytes(expected)
+                        adapted,meta=adaptive.adapt(expected,len(raw))
+                        call("--adapt",raw_path,wire_path,out)
+                        if out.read_bytes()!=adapted:raise RuntimeError("native adaptive bytes differ")
+                        wire_path.write_bytes(adapted)
+                        adaptive_result=json.loads(call("--check-adaptive",raw_path,wire_path,queries=queries))
+                        if adaptive_result["queries"]!=len(ordinals):raise RuntimeError("adaptive query count")
+                        for bad in (adapted[:-1],adapted+b"\0",adapted[:8+len(body)]+bytes([255])+adapted[9+len(body):]):
+                            wire_path.write_bytes(bad);call("--check-adaptive",raw_path,wire_path,queries="0",ok=False)
+                        row=dict(adaptive_bytes=len(adapted),selected_index_bytes=min(len(expected),len(adapted)),
+                                 adaptive_modes=meta["modes"],adaptive_lookup=adaptive_result,
+                                 case=case,notes=n,stride=stride,precision=p0,context=ctx,
                                  compact_bytes=len(expected),record_sha256=digest(raw_path),**result)
                         report["rows"].append(row);print(json.dumps(row),flush=True)
             # Build structurally valid index tables for malformed entropy bodies.
@@ -100,6 +112,10 @@ def main():
                         raise RuntimeError("tiny wrapped conversion mismatch")
                     wire_path.write_bytes(wire)
                     call("--check",raw_path,wire_path,queries="0 1")
+                    call("--adapt",raw_path,wire_path,out)
+                    adapted=out.read_bytes()
+                    if adapted!=adaptive.adapt(wire,len(tiny))[0]:raise RuntimeError("tiny adaptive mismatch")
+                    wire_path.write_bytes(adapted);call("--check-adaptive",raw_path,wire_path,queries="0 1")
             # A valid body with the wrong expected decoded extent is rejected.
             raw_path.write_bytes(tiny[:-1])
             call("--check",raw_path,wire_path,queries="0",ok=False)

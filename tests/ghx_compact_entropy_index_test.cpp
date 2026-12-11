@@ -23,9 +23,14 @@ int main(int argc,char** argv){
             auto result=ghx::research::compact_entropy_index(wire,raw.size(),static_cast<unsigned>(std::stoul(argv[5])));
             std::ofstream out(argv[4],std::ios::binary);out.write(result.data(),static_cast<std::streamsize>(result.size()));
             out.close();if(!out)throw std::runtime_error("fixture write");
-        }else if(mode=="--check"&&argc==4){
+        }else if(mode=="--adapt"&&argc==5){
+            auto result=ghx::research::adaptive_entropy_index(wire,raw.size());
+            if(result.empty())throw std::runtime_error("adaptive budget");
+            std::ofstream out(argv[4],std::ios::binary);out.write(result.data(),static_cast<std::streamsize>(result.size()));
+            out.close();if(!out)throw std::runtime_error("fixture write");
+        }else if((mode=="--check"||mode=="--check-adaptive")&&argc==4){
             using Clock=std::chrono::steady_clock;
-            auto begin=Clock::now();ghx::research::CompactEntropyView view(wire,raw.size());
+            auto begin=Clock::now();ghx::research::CompactEntropyView view(wire,raw.size(),mode=="--check-adaptive");
             auto verified=Clock::now();
             std::vector<std::pair<std::uint32_t,std::string_view>> rows;
             std::size_t p=0;

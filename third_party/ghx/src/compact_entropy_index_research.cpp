@@ -4,6 +4,8 @@
 #include <array>
 #include <bit>
 #include <stdexcept>
+#include <vector>
+#include <limits>
 
 namespace ghx::research {
 namespace {
@@ -97,32 +99,132 @@ Point extract(const Body& b,V index,std::size_t j){
     need(q.state>=L&&q.state<L*256&&q.pos<=b.stream.size()&&q.prev<=1,"invalid checkpoint fields");
     return q;
 }
+using I=std::int64_t;
+struct Column {
+    unsigned mode=0,width=0,k=0; I intercept=0,slope=0;
+    std::array<U,256> table{}; U count=0,limit=0; V data;
+    Column()=default;
+    Column(Cursor& c,U count_,U limit_):count(count_),limit(limit_){
+        need(count>0,"empty adaptive column");
+        mode=unsigned(c.le(1));width=unsigned(c.le(1));
+        need(mode<=3&&width<=32,"invalid adaptive column mode");
+        if(mode==1){intercept=I(c.le(4));need(U(intercept)<=limit,"adaptive minimum extent");}
+        else if(mode==2){
+            intercept=std::bit_cast<I>(c.le(8));
+            slope=std::bit_cast<std::int32_t>(std::uint32_t(c.le(4)));
+        }else if(mode==3){
+            k=unsigned(c.le(2));need(k>0&&k<=256&&k<=count,"adaptive dictionary extent");
+            for(unsigned i=0;i<k;++i){
+                table[i]=c.le(4);need(table[i]<=limit&&(!i||table[i]>table[i-1]),"adaptive dictionary order");
+            }
+            need(width==std::bit_width(k-1),"adaptive dictionary width");
+        }
+        const U bits=count*width;data=c.take(std::size_t((bits+7)/8));
+        if(bits%8)need((static_cast<unsigned char>(data.back())>>(bits%8))==0,"adaptive padding");
+    }
+    U at(U i) const {
+        need(i<count,"adaptive column ordinal");U v=0;
+        if(width){
+            const U bit=i*width,byte=bit/8,shift=bit%8,n=(shift+width+7)/8;
+            need(byte<=data.size()&&n<=data.size()-byte,"adaptive column extent");
+            Cursor c{data.substr(std::size_t(byte),std::size_t(n))};
+            v=(c.le(unsigned(n))>>shift)&((U(1)<<width)-1);
+        }
+        if(mode==3){need(v<k,"adaptive dictionary ID");v=table[std::size_t(v)];}
+        else{
+            // Checkpoint count <= max_block/9/256; slope is int32.
+            const I delta=I(i)*slope+I(v);
+            need((delta>=0&&intercept<=std::numeric_limits<I>::max()-delta)||
+                 (delta<0&&intercept>=std::numeric_limits<I>::min()-delta),"adaptive arithmetic overflow");
+            const I value=intercept+delta;
+            need(value>=0,"adaptive negative value");v=U(value);
+        }
+        need(v<=limit,"adaptive column value extent");return v;
+    }
+};
+S pack_column(unsigned mode,V meta,const std::vector<U>& values){
+    unsigned width=std::bit_width(*std::max_element(values.begin(),values.end()));
+    need(width<=32,"adaptive width");
+    S out;put(out,mode,1);put(out,width,1);out.append(meta);
+    U acc=0;unsigned used=0;
+    for(U v:values){acc|=v<<used;used+=width;
+        while(used>=8){out.push_back(char(acc&255));acc>>=8;used-=8;}}
+    if(used)out.push_back(char(acc));return out;
+}
+S encode_column(const std::vector<U>& values,U limit){
+    need(!values.empty(),"empty checkpoint column");
+    for(U v:values)need(v<=limit,"checkpoint column extent");
+    S best=pack_column(0,{},values);
+    auto offer=[&](S next){
+        if(next.size()<best.size()||(next.size()==best.size()&&
+           std::lexicographical_compare(next.begin(),next.end(),best.begin(),best.end(),
+             [](char a,char b){return static_cast<unsigned char>(a)<static_cast<unsigned char>(b);})))best=std::move(next);
+    };
+    const U lo=*std::min_element(values.begin(),values.end());
+    std::vector<U> residual;residual.reserve(values.size());
+    for(U v:values)residual.push_back(v-lo);
+    S meta;put(meta,lo,4);offer(pack_column(1,meta,residual));
+    if(values.size()>1){
+        const I difference=I(values.back())-I(values.front()),denom=I(values.size()-1);
+        const I slope=difference/denom-(difference<0&&difference%denom!=0);
+        std::vector<I> predicted;predicted.reserve(values.size());
+        for(std::size_t i=0;i<values.size();++i)predicted.push_back(I(values[i])-I(i)*slope);
+        const I intercept=*std::min_element(predicted.begin(),predicted.end()),hi=*std::max_element(predicted.begin(),predicted.end());
+        if(U(hi-intercept)<(U(1)<<32)){
+            residual.clear();for(I v:predicted)residual.push_back(U(v-intercept));
+            meta.clear();put(meta,U(intercept),8);put(meta,U(slope),4);offer(pack_column(2,meta,residual));
+        }
+    }
+    auto table=values;std::sort(table.begin(),table.end());table.erase(std::unique(table.begin(),table.end()),table.end());
+    if(table.size()<=256){
+        meta.clear();put(meta,table.size(),2);for(U v:table)put(meta,v,4);
+        residual.clear();for(U v:values)residual.push_back(U(std::lower_bound(table.begin(),table.end(),v)-table.begin()));
+        offer(pack_column(3,meta,residual));
+    }
+    return best;
+}
 }
 struct CompactEntropyView::Impl {
-    S wire;Body body;V index;unsigned stride;
-    Impl(V input,std::size_t expected):wire(checked_wire(input,expected)){
+    S wire;Body body;V index;unsigned stride;bool adaptive;
+    std::array<Column,3> columns;
+    Point point(std::size_t i) const {
+        if(!adaptive)return extract(body,index,i);
+        Point q{columns[0].at(i),std::size_t(4+columns[1].at(i)),body.ctx?unsigned(columns[2].at(i)):0};
+        need(q.state>=L&&q.state<L*256,"adaptive checkpoint state");return q;
+    }
+    Impl(V input,std::size_t expected,bool adaptive_):wire(checked_wire(input,expected)),adaptive(adaptive_){
         Cursor c{wire};stride=unsigned(c.le(4));auto n=c.le(4);
         need(valid_stride(stride)&&n>0&&n<=wire.size()-8,"compact header");
         auto data=c.take(std::size_t(n));body=parse(data,expected);index=V(wire).substr(c.pos);
         const U count=(body.rows-1)/stride,bits=count*body.width();
-        need(index.size()==(bits+7)/8,"compact table extent");
-        if(bits%8)need((static_cast<unsigned char>(index.back())>>(bits%8))==0,"compact padding");
+        if(adaptive){
+            Cursor in{index};
+            if(count){
+                columns[0]=Column(in,count,L*256-1);
+                columns[1]=Column(in,count,body.stream.size()-4);
+                if(body.ctx)columns[2]=Column(in,count,1);
+            }
+            need(in.pos==index.size(),"trailing adaptive metadata");
+        }else{
+            need(index.size()==(bits+7)/8,"compact table extent");
+            if(bits%8)need((static_cast<unsigned char>(index.back())>>(bits%8))==0,"compact padding");
+        }
         verify_body(body,expected,[&](U i,const Point& q){
             if(i&&i%stride==0){
-                const auto saved=extract(body,index,std::size_t(i/stride-1));
+                const auto saved=point(std::size_t(i/stride-1));
                 need(saved.state==q.state&&saved.pos==q.pos&&saved.prev==(body.ctx?q.prev:0),"compact checkpoint mismatch");
             }
         });
     }
 };
-CompactEntropyView::CompactEntropyView(V wire,std::size_t expected):p(std::make_unique<Impl>(wire,expected)){}
+CompactEntropyView::CompactEntropyView(V wire,std::size_t expected,bool adaptive):p(std::make_unique<Impl>(wire,expected,adaptive)){}
 CompactEntropyView::~CompactEntropyView()=default;
 std::size_t CompactEntropyView::notes() const{return std::size_t(p->body.rows);}
 unsigned CompactEntropyView::stride() const{return p->stride;}
 std::pair<std::uint32_t,S> CompactEntropyView::record_at(std::size_t i) const{
     if(i>=notes())throw std::out_of_range("note ordinal");
     const auto page=i/p->stride,local=i%p->stride;
-    auto q=page?extract(p->body,p->index,page-1):p->body.initial();
+    auto q=page?p->point(page-1):p->body.initial();
     for(std::size_t j=0;j<=local;++j)p->body.step(q);
     Cursor key{p->body.keys[q.prev]};auto section=std::uint32_t(key.le(4));
     return {section,S(key.data.substr(key.pos))};
@@ -144,5 +246,26 @@ S compact_entropy_index(V binary_payload,std::size_t expected,unsigned stride){
     if(used)wire.push_back(char(acc));
     need(wire.size()<=max_block,"compact payload budget");
     CompactEntropyView checked(wire,expected);return wire;
+}
+S adaptive_entropy_index(V compact,std::size_t expected){
+    CompactEntropyView checked(compact,expected);
+    Cursor c{compact};const auto stride=unsigned(c.le(4));const auto n=c.le(4);
+    auto data=c.take(std::size_t(n));auto b=parse(data,expected);
+    auto index=compact.substr(c.pos);const auto count=(b.rows-1)/stride;
+    S out(compact.substr(0,c.pos));
+    if(count){
+        std::array<std::vector<U>,3> cols;
+        for(auto& col:cols)col.reserve(std::size_t(count));
+        for(U j=0;j<count;++j){
+            auto q=extract(b,index,std::size_t(j));
+            cols[0].push_back(q.state);cols[1].push_back(q.pos-4);
+            if(b.ctx)cols[2].push_back(q.prev);
+        }
+        out+=encode_column(cols[0],L*256-1);
+        out+=encode_column(cols[1],b.stream.size()-4);
+        if(b.ctx)out+=encode_column(cols[2],1);
+    }
+    if(out.size()>max_block)return {};
+    CompactEntropyView verified(out,expected,true);return out;
 }
 }

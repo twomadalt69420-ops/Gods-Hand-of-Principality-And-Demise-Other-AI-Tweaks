@@ -14,7 +14,8 @@ class CompactEntropyView {
     struct Impl;
     std::unique_ptr<Impl> p;
 public:
-    CompactEntropyView(std::string_view wire,std::size_t expected);
+    // adaptive=true selects experimental tag 44 explicitly.
+    CompactEntropyView(std::string_view wire,std::size_t expected,bool adaptive=false);
     ~CompactEntropyView();
     CompactEntropyView(const CompactEntropyView&)=delete;
     CompactEntropyView& operator=(const CompactEntropyView&)=delete;
@@ -24,4 +25,6 @@ public:
 };
 // Convert a valid tag 40 payload to its unwrapped, indexed tag 43 body.
 std::string compact_entropy_index(std::string_view binary_payload,std::size_t expected,unsigned stride);
+// Converts a verified tag 43 body to tag 44. May be larger; compare sizes.
+std::string adaptive_entropy_index(std::string_view compact,std::size_t expected);
 }
