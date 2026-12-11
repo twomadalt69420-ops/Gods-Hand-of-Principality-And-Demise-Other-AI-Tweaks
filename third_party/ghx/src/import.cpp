@@ -1444,6 +1444,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U journals_pruned=0,journal_bytes_removed=0;
     U objects_saved=0,objects_reused=0,object_bytes_saved=0,object_bytes_reused=0,object_candidates_restored=0;
     U object_verify_only_passes=0,object_verify_only_bytes=0;
+    U object_inline_hash_passes=0,object_inline_hash_bytes=0;
     // Private content-addressed workspace. References are exact byte ranges,
     // never logical note counts. Split at the end of the note-block region
     // so different metadata/layouts can reuse an identical compressed prefix.
@@ -1483,17 +1484,22 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
             auto n=std::min<U>(extent,object_target);visit(n);extent-=n;
         }
     };
-    auto store_objects=[&](const fs::path& input,const fs::path& recipe){
+    auto store_objects=[&](const fs::path& input,const fs::path& recipe,U expected_size){
         ensure_objects(true);
         Reader reader(input);
         U size=fs::file_size(input),split=reader.note_region_end();
+        check(size==expected_size&&size>=8&&split>=8&&split<=size,"optimizer object source extent mismatch");
         std::ifstream in(input,std::ios::binary);check(bool(in),"cannot read optimizer object source");
         std::ofstream out(recipe,std::ios::binary);check(bool(out),"cannot create optimizer object recipe");
-        RecordDigest digest;
+        RecordDigest digest,archive_hash;
         auto write=[&](V data){out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"optimizer recipe write failed");digest.bytes(data);};
-        S head("GXOD\x01\0\0\0",8);journal_le(head,size,8);journal_le(head,split,8);head+=stream_exact(in,8);write(head);
+        // Hash the original ordered archive bytes as they are read for storage.
+        // The private admitted candidate is immutable under the workspace lock.
+        auto prefix=stream_exact(in,8);archive_hash.bytes(prefix);
+        S head("GXOD\x01\0\0\0",8);journal_le(head,size,8);journal_le(head,split,8);head+=prefix;write(head);
         ranges(size,split,[&](U n){
-            auto data=stream_exact(in,static_cast<std::size_t>(n));auto hash=binary_digest(data);auto path=object_path(hash);
+            auto data=stream_exact(in,static_cast<std::size_t>(n));archive_hash.bytes(data);
+            auto hash=binary_digest(data);auto path=object_path(hash);
             if(fs::symlink_status(path).type()==fs::file_type::not_found){
                 Temp t(path);auto file=t.dir/"object";{NativeJournal snapshot_file(file,data);}
                 fs::create_hard_link(file,path);
@@ -1508,6 +1514,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         check(in.peek()==EOF&&in.eof()&&!in.bad(),"optimizer object source extent changed");
         auto footer=digest_text(digest.finish());out.write(footer.data(),static_cast<std::streamsize>(footer.size()));
         out.close();check(bool(out),"optimizer recipe close failed");sync_prefix_file(recipe);
+        charge(object_inline_hash_passes,object_inline_hash_bytes,size);
+        return digest_text(archive_hash.finish());
     };
     auto restore_objects=[&](const fs::path& recipe,const fs::path& output,U expected_size,V expected_hash){
         ensure_objects(false);different(source,recipe);different(destination,recipe);
@@ -1728,12 +1736,13 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         // build already performed independent admission; seal the exact bytes
         // and commit both files together under the cooperating lock.
         Temp t(dir);auto a=t.dir/"chart.ghx",s=t.dir/"seal";
-        const U size=fs::file_size(output);auto digest=digest_text(source_digest(output));
+        const U size=fs::file_size(output);S digest;
         if(search.share_candidate_objects){
-            store_objects(output,t.dir/"recipe");
+            digest=store_objects(output,t.dir/"recipe",size);
             // Verify a complete reconstruction before sealing or pruning.
             restore_objects(t.dir/"recipe",{},size,digest);
         }else{
+            digest=digest_text(source_digest(output));
             check(fs::copy_file(output,a),"cannot save optimizer candidate");sync_prefix_file(a);
             check(fs::file_size(a)==size&&digest_text(source_digest(a))==digest,"optimizer copy differs from output");
         }
@@ -1931,6 +1940,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         best.checkpoint_object_bytes_saved=object_bytes_saved;best.checkpoint_object_bytes_reused=object_bytes_reused;
         best.checkpoint_object_candidates_restored=object_candidates_restored;
         best.checkpoint_object_verify_only_passes=object_verify_only_passes;best.checkpoint_object_verify_only_bytes=object_verify_only_bytes;
+        best.checkpoint_object_inline_hash_passes=object_inline_hash_passes;best.checkpoint_object_inline_hash_bytes=object_inline_hash_bytes;
         best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
         best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
         best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;return best;
@@ -1961,6 +1971,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     best.checkpoint_object_bytes_saved=object_bytes_saved;best.checkpoint_object_bytes_reused=object_bytes_reused;
     best.checkpoint_object_candidates_restored=object_candidates_restored;
         best.checkpoint_object_verify_only_passes=object_verify_only_passes;best.checkpoint_object_verify_only_bytes=object_verify_only_bytes;
+        best.checkpoint_object_inline_hash_passes=object_inline_hash_passes;best.checkpoint_object_inline_hash_bytes=object_inline_hash_bytes;
     best.checkpoint_objects_pruned=orphan_objects;best.checkpoint_object_bytes_removed=orphan_bytes;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
