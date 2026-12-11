@@ -579,6 +579,34 @@ def main():
             assert tuple(report[k] for k in fields)==cache_oracle(policy)
             if policy=="prefix":assert report["checkpoint_restore_cache_hits"]>0 and report["checkpoint_restore_cache_bypasses"]>0
             opt.unlink()
+        # Derive the exact shared leading objects independently from ordered
+        # recipes. No RAM cache is required by disk-prefix recovery.
+        def note_prefix(recipe):
+            data=recipe.read_bytes()
+            _,split=struct.unpack_from("<QQ",data,8)
+            extent=split-8;pos=32;objects=[]
+            while extent:
+                n=min(extent,1048576)
+                objects.append((data[pos:pos+32],n));pos+=32;extent-=n
+            return objects
+        expected_hits=expected_bytes=0;previous=[]
+        for recipe in ordered:
+            current=note_prefix(recipe)
+            for a,b in zip(previous,current):
+                if a!=b:break
+                expected_hits+=1;expected_bytes+=a[1]
+            previous=current
+        assert expected_hits>0 and expected_bytes>0
+        for cache_budget in (0,8<<20):
+            report=json.loads(call(*args,"--restore-previous-prefix","--restore-object-cache-bytes",cache_budget))
+            assert report["valid"] and opt.read_bytes()==ref.read_bytes()
+            assert report["checkpoint_restore_prefix_hits"]==expected_hits
+            assert report["checkpoint_restore_prefix_bytes"]==expected_bytes
+            opt.unlink()
+        call(*args,"--restore-previous-prefix","--prune-orphan-objects",ok=False)
+        call(*args,"--restore-previous-prefix","--prune-completed-journals",ok=False)
+        call(src,"optimize-json",opt,"--restore-previous-prefix",ok=False)
+        assert not opt.exists()
         call(*args,"--restore-object-cache-policy","invalid",ok=False)
         call(src,"optimize-json",opt,"--restore-object-cache-bytes",1048576,ok=False)
         assert not opt.exists()
@@ -587,7 +615,8 @@ def main():
         victim=work/"objects"/(saved[32:64].hex()+".bin");original=victim.read_bytes()
         victim.write_bytes(original[:-1]+bytes([original[-1]^1]));call(*args,ok=False);assert not opt.exists()
         call(*args,"--restore-object-cache-bytes",8<<20,ok=False);assert not opt.exists();victim.write_bytes(original)
-        victim.unlink();call(*args,ok=False);assert not opt.exists();victim.write_bytes(original)
+        victim.unlink();call(*args,ok=False);assert not opt.exists()
+        call(*args,"--restore-previous-prefix",ok=False);assert not opt.exists();victim.write_bytes(original)
         call(*args);assert opt.read_bytes()==ref.read_bytes();opt.unlink()
         # Safe mark/sweep: protect every referenced object and unknown file,
         # refuse corrupt or unknown candidate namespaces before deletion.

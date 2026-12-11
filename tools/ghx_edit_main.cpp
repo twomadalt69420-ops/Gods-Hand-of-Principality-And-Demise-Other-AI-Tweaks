@@ -59,7 +59,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N] [--checkpoint-workspace DIR] [--stop-after-candidates N] [--checkpoint-windows] [--stop-after-windows N] [--stop-after-histogram-blocks N] [--prune-completed-journals] [--share-candidate-objects] [--restore-object-cache-bytes N] [--restore-object-cache-policy prefix|lru] [--prune-orphan-objects]\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N] [--checkpoint-workspace DIR] [--stop-after-candidates N] [--checkpoint-windows] [--stop-after-windows N] [--stop-after-histogram-blocks N] [--prune-completed-journals] [--share-candidate-objects] [--restore-object-cache-bytes N] [--restore-object-cache-policy prefix|lru] [--restore-previous-prefix] [--prune-orphan-objects]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
@@ -181,6 +181,7 @@ int main(int argc,char** argv){
                 if(opt=="--checkpoint-windows"){s.checkpoint_windows=true;continue;}
                 if(opt=="--prune-completed-journals"){s.prune_completed_journals=true;continue;}
                 if(opt=="--share-candidate-objects"){s.share_candidate_objects=true;continue;}
+                if(opt=="--restore-previous-prefix"){s.restore_previous_prefix=true;continue;}
                 if(opt=="--prune-orphan-objects"){s.prune_orphan_objects=true;continue;}
                 if(opt=="--no-block-cache"){o.reuse_identical_blocks=false;continue;}
                 if(opt=="--no-reuse"){s.reuse_compressed_blocks=false;continue;}
@@ -226,6 +227,8 @@ int main(int argc,char** argv){
                      <<",\"checkpoint_restore_cache_peak_bytes\":"<<r.checkpoint_restore_cache_peak_bytes
                      <<",\"checkpoint_restore_cache_bypasses\":"<<r.checkpoint_restore_cache_bypasses
                      <<",\"checkpoint_restore_cache_bypass_bytes\":"<<r.checkpoint_restore_cache_bypass_bytes
+                     <<",\"checkpoint_restore_prefix_hits\":"<<r.checkpoint_restore_prefix_hits
+                     <<",\"checkpoint_restore_prefix_bytes\":"<<r.checkpoint_restore_prefix_bytes
                      <<",\"checkpoint_objects_pruned\":"<<r.checkpoint_objects_pruned<<",\"checkpoint_object_bytes_removed\":"<<r.checkpoint_object_bytes_removed
                      <<",\"paused_inside_histogram\":"<<(r.paused_inside_histogram?"true":"false")
                      <<",\"paused_inside_candidate\":"<<(r.paused_inside_candidate?"true":"false")

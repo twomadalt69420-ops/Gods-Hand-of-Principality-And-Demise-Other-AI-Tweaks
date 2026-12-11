@@ -1393,8 +1393,9 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U source_hash_passes=0,source_parse_passes=0;
     auto hash_source=[&](){++source_hash_passes;return source_digest(source);};
     const auto fingerprint=hash_source();
-    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.stop_after_histogram_blocks&&!search.prune_completed_journals&&!search.share_candidate_objects&&!search.prune_orphan_objects&&!search.restore_object_cache_bytes)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
+    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.stop_after_histogram_blocks&&!search.prune_completed_journals&&!search.share_candidate_objects&&!search.prune_orphan_objects&&!search.restore_object_cache_bytes&&!search.restore_previous_prefix)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
     check(!search.stop_after_windows||search.checkpoint_windows,"window pause requires optimizer window checkpoints");
+    check(!search.restore_previous_prefix||(!search.prune_completed_journals&&!search.prune_orphan_objects),"previous prefix reuse is incompatible with cleanup");
     check(!search.stop_after_histogram_blocks||(search.checkpoint_windows&&search.train),"histogram pause requires optimizer window checkpoints and model training");
     const bool persistent=!search.checkpoint_workspace.empty();
     std::unique_ptr<ResumeLock> checkpoint_lock;
@@ -1449,6 +1450,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U object_inline_hash_passes=0,object_inline_hash_bytes=0;
     U restore_cache_hits=0,restore_cache_hit_bytes=0,restore_cache_bytes=0,restore_cache_peak=0;
     U restore_cache_bypasses=0,restore_cache_bypass_bytes=0;
+    U restore_prefix_hits=0,restore_prefix_bytes=0,previous_split=0;
+    const auto previous_archive=temp.dir/"previous-restored.ghx";
     // Private content-addressed workspace. References are exact byte ranges,
     // never logical note counts. Split at the end of the note-block region
     // so different metadata/layouts can reuse an identical compressed prefix.
@@ -1574,6 +1577,13 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         const bool materialize=!output.empty();
         std::ofstream out;
         if(materialize){out.open(output,std::ios::binary);check(bool(out),"cannot restore optimizer candidate");}
+        std::ifstream previous_input;
+        bool try_previous=materialize&&search.restore_previous_prefix&&previous_split>8;
+        if(try_previous){
+            previous_input.open(previous_archive,std::ios::binary);
+            check(bool(previous_input),"cannot open previous private reconstruction");
+            previous_input.seekg(8);check(bool(previous_input),"cannot seek previous private reconstruction");
+        }
         U streamed=0;
         auto write=[&](V data){
             check(data.size()<=size-streamed,"optimizer restore extent overflow");
@@ -1590,7 +1600,27 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
             const U budget=search.restore_object_cache_bytes;
             const bool admit=!search.restore_cache_protect_prefix||size-8<=budget||
                 (streamed<=split&&n<=split-streamed&&streamed-8<=budget&&n<=budget-(streamed-8));
-            write(materialize?get_restored_object(hash,n,admit):get_object(hash,n));
+            bool reused_prefix=false;
+            if(try_previous){
+                // Require the same complete object boundary in both note
+                // regions, not merely an equal archive offset. Rehash the
+                // private bytes against the current recipe's exact object ID.
+                const bool aligned=streamed<split&&streamed<previous_split&&
+                    n==std::min<U>(object_target,split-streamed)&&
+                    n==std::min<U>(object_target,previous_split-streamed);
+                if(aligned){
+                    auto prior=stream_exact(previous_input,static_cast<std::size_t>(n));
+                    if(binary_digest(prior)==hash){
+                        auto path=object_path(hash);
+                        check(fs::is_regular_file(fs::symlink_status(path))&&fs::file_size(path)==n,
+                              "missing or invalid optimizer prefix object");
+                        write(prior);charge(restore_prefix_hits,restore_prefix_bytes,n);reused_prefix=true;
+                    }
+                }
+                // Stop speculative reads immediately on the first mismatch.
+                if(!reused_prefix)try_previous=false;
+            }
+            if(!reused_prefix)write(materialize?get_restored_object(hash,n,admit):get_object(hash,n));
             if(search.prune_orphan_objects){
                 // One empty private marker per distinct live object. No
                 // unbounded in-memory set of recipe hashes.
@@ -1604,6 +1634,11 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         check(stream_exact(in,32)==digest_text(recipe_hash.finish())&&in.peek()==EOF&&!in.bad(),"optimizer recipe checksum mismatch");
         if(materialize){out.close();check(bool(out)&&fs::file_size(output)==size,"restored optimizer candidate extent mismatch");}
         check(streamed==size&&digest_text(archive_hash.finish())==expected_hash,"restored optimizer candidate checksum mismatch");
+        if(previous_input.is_open())previous_input.close();
+        if(materialize&&search.restore_previous_prefix){
+            if(previous_split)check(fs::remove(previous_archive),"cannot retire previous private reconstruction");
+            fs::create_hard_link(output,previous_archive);previous_split=split;
+        }
         if(!materialize)charge(object_verify_only_passes,object_verify_only_bytes,size);
     };
     // All candidate recipes are marked during reconstruction. Sweep only
@@ -1991,6 +2026,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         best.checkpoint_object_inline_hash_passes=object_inline_hash_passes;best.checkpoint_object_inline_hash_bytes=object_inline_hash_bytes;
         best.checkpoint_restore_cache_hits=restore_cache_hits;best.checkpoint_restore_cache_hit_bytes=restore_cache_hit_bytes;best.checkpoint_restore_cache_peak_bytes=restore_cache_peak;
         best.checkpoint_restore_cache_bypasses=restore_cache_bypasses;best.checkpoint_restore_cache_bypass_bytes=restore_cache_bypass_bytes;
+        best.checkpoint_restore_prefix_hits=restore_prefix_hits;best.checkpoint_restore_prefix_bytes=restore_prefix_bytes;
         best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
         best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
         best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;return best;
@@ -2024,6 +2060,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         best.checkpoint_object_inline_hash_passes=object_inline_hash_passes;best.checkpoint_object_inline_hash_bytes=object_inline_hash_bytes;
         best.checkpoint_restore_cache_hits=restore_cache_hits;best.checkpoint_restore_cache_hit_bytes=restore_cache_hit_bytes;best.checkpoint_restore_cache_peak_bytes=restore_cache_peak;
         best.checkpoint_restore_cache_bypasses=restore_cache_bypasses;best.checkpoint_restore_cache_bypass_bytes=restore_cache_bypass_bytes;
+        best.checkpoint_restore_prefix_hits=restore_prefix_hits;best.checkpoint_restore_prefix_bytes=restore_prefix_bytes;
     best.checkpoint_objects_pruned=orphan_objects;best.checkpoint_object_bytes_removed=orphan_bytes;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,

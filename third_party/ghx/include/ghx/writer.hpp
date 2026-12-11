@@ -137,6 +137,7 @@ struct OptimizationResult {
     std::uint64_t checkpoint_object_inline_hash_passes=0,checkpoint_object_inline_hash_bytes=0;
     std::uint64_t checkpoint_restore_cache_hits=0,checkpoint_restore_cache_hit_bytes=0,checkpoint_restore_cache_peak_bytes=0;
     std::uint64_t checkpoint_restore_cache_bypasses=0,checkpoint_restore_cache_bypass_bytes=0;
+    std::uint64_t checkpoint_restore_prefix_hits=0,checkpoint_restore_prefix_bytes=0;
     std::uint64_t checkpoint_objects_pruned=0,checkpoint_object_bytes_removed=0;
 };
 struct OptimizationSearch {
@@ -154,6 +155,7 @@ struct OptimizationSearch {
     std::uint64_t stop_after_windows=0,stop_after_histogram_blocks=0;
     std::uint64_t restore_object_cache_bytes=0; // opt-in, invocation-local verified payload cache
     bool restore_cache_protect_prefix=true; // avoid scan pollution from oversized archives
+    bool restore_previous_prefix=false; // opt-in reuse of the previous private reconstructed archive
     std::size_t verify_index_bytes=64u<<20,verify_cache_bytes=32u<<20;
 };
 // Finite exhaustive search of compatible configurations; empty vectors use
