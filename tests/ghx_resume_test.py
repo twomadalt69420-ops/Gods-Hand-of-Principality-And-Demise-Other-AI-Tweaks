@@ -118,6 +118,7 @@ def main():
             assert p["paused"] and p["histogram_paused"] and p["histogram_repaired_tail"]
             assert p["histogram_blocks_reused"]==2 and p["histogram_blocks_scanned"]==2
             assert partial.read_bytes().startswith(original)
+            saved_partial=partial.read_bytes()
             first=json.loads(call(*args,"--force-models","--stop-after-blocks",3))
             assert not first["histogram_reused"] and first["histogram_blocks_reused"]==4
             assert first["histogram_blocks_reused"]+first["histogram_blocks_scanned"]>4 and not partial.exists()
@@ -125,9 +126,35 @@ def main():
             assert histogram[:8]==b"GXHT\x01\0\0\0" and len(histogram)==10360
             assert first["paused"] and not first["valid"] and first["training_started"] and first["new_blocks"]==0 and first["trained_new_blocks"]==3 and not out.exists()
             saved=trained_path.read_bytes();assert saved[:8]==b"GXNJ\x03\0\0\0"
+            # Simulate the crash window after GXHT publication but before
+            # retirement of the complete GXHP journal. Construct the final
+            # snapshot independently from the completed histogram payload.
+            total_notes,total_blocks=struct.unpack_from("<QQ",histogram,72)
+            assert total_notes==limit and 4<total_blocks<=4+128
+            assert saved_partial[:8]==b"GXHP\x01\0\0\0"
+            assert saved_partial[8:88]==histogram[8:88]
+            final_body=struct.pack("<QQ",total_blocks,total_notes)+histogram[88:-32]
+            final_snapshot=final_body+hashlib.sha256(final_body).digest()
+            complete_partial=saved_partial+final_snapshot
+            # Valid checksum alone is insufficient: a contradictory final
+            # histogram or impossible cursor must be rejected, not retired.
+            wrong=bytearray(final_body)
+            struct.pack_into("<Q",wrong,16,struct.unpack_from("<Q",wrong,16)[0]+1)
+            bad_cursor=struct.pack("<QQ",total_blocks+1,total_notes)+final_body[16:]
+            for body in (wrong,bad_cursor):
+                malformed=saved_partial+body+hashlib.sha256(body).digest()
+                partial.write_bytes(malformed)
+                call(*args,"--force-models",ok=False)
+                assert not out.exists() and partial.read_bytes()==malformed
+                assert histogram_path.read_bytes()==histogram and trained_path.read_bytes()==saved
+            # A matching journal survives a torn extra tail. On recovery it
+            # is retired, with no additional physical histogram scans.
+            partial.write_bytes(complete_partial+b"x")
             second=json.loads(call(*args,"--force-models","--stop-after-blocks",2))
             assert second["paused"] and second["trained_reused_blocks"]==3 and second["trained_new_blocks"]==2
             assert second["histogram_reused"] and second["histogram_blocks_scanned"]==0
+            assert second["histogram_repaired_tail"] and not partial.exists()
+            assert histogram_path.read_bytes()==histogram
             result=json.loads(call(*args,"--force-models"))
             assert result["valid"] and result["trained_reused_blocks"]==5 and result["actual_notes"]==limit
             assert result["histogram_reused"] and result["histogram_blocks_scanned"]==0
