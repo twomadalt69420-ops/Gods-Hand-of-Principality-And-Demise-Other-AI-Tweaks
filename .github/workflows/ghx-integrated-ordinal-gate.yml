@@ -1,0 +1,39 @@
+name: GHX fork integrated entropy ordinal research
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/ghx_integrated_ordinal_gate.py'
+      - '.github/workflows/ghx-integrated-ordinal-gate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart
+          ref: 62313955715169d19192f9183473f589234f55d5
+          path: upstream-ghx
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r upstream-ghx/requirements-codecs.txt
+      - run: cd upstream-ghx && python -m unittest discover -s tests -p test_integrated_entropy_ordinal.py -v
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/engine --target ghx-edit --parallel 2
+      - run: python tests/ghx_integrated_ordinal_gate.py --engine build/engine --upstream upstream-ghx --out build/integrated-small --notes 4096 --queries 64
+      - run: python tests/ghx_integrated_ordinal_gate.py --engine build/engine --upstream upstream-ghx --out build/integrated-large --notes 20000 --queries 128 --cases alternating sparse mixed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-integrated-ordinal-gate
+          path: |
+            build/integrated-small/report.json
+            build/integrated-large/report.json
