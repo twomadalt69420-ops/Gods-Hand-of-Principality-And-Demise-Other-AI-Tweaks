@@ -59,7 +59,7 @@ int main(int argc,char** argv){
         argv+=first-1;argc-=first-1;
         if(argc<3){
             std::cerr<<"usage: ghx-edit [--max-notes N] [--index-mib N] [--cache-mib N] SOURCE list BEGIN END\n"
-                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N] [--checkpoint-workspace DIR] [--stop-after-candidates N] [--checkpoint-windows] [--stop-after-windows N] [--stop-after-histogram-blocks N] [--prune-completed-journals] [--share-candidate-objects] [--prune-orphan-objects]\n"
+                     <<"       ghx-edit SOURCE.json optimize-json DESTINATION [--block-sizes LIST] [--page-targets LIST] [--section-targets LIST] [--group-targets LIST] [--profiles LIST] [--compare-adaptive] [--compare-headers] [--compare-manifests] [--train-models] [--no-reuse] [--no-source-cache] [--no-block-cache] [--workers N] [--checkpoint-workspace DIR] [--stop-after-candidates N] [--checkpoint-windows] [--stop-after-windows N] [--stop-after-histogram-blocks N] [--prune-completed-journals] [--share-candidate-objects] [--restore-object-cache-bytes N] [--prune-orphan-objects]\n"
                      <<"       ghx-edit SOURCE reframe-groups DESTINATION [--directory-groups auto|0|16|64|256] [--force]\n"
                      <<"       ghx-edit SOURCE events\n"
                      <<"       ghx-edit SOURCE export-json DESTINATION.json\n"
@@ -199,6 +199,7 @@ int main(int argc,char** argv){
                 else if(opt=="--stop-after-candidates"){if(s.stop_after_candidates)throw std::runtime_error("duplicate candidate pause");s.stop_after_candidates=number(value);if(!s.stop_after_candidates)throw std::runtime_error("invalid candidate pause");}
                 else if(opt=="--stop-after-windows"){if(s.stop_after_windows)throw std::runtime_error("duplicate window pause");s.stop_after_windows=number(value);if(!s.stop_after_windows)throw std::runtime_error("invalid window pause");}
                 else if(opt=="--stop-after-histogram-blocks"){if(s.stop_after_histogram_blocks)throw std::runtime_error("duplicate histogram pause");s.stop_after_histogram_blocks=number(value);if(!s.stop_after_histogram_blocks)throw std::runtime_error("invalid histogram pause");}
+                else if(opt=="--restore-object-cache-bytes")s.restore_object_cache_bytes=number(value);
                 else if(opt=="--workers"){auto n=number(value);if(!n||n>4)throw std::runtime_error("workers must be 1..4");o.workers=unsigned(n);}
                 else throw std::runtime_error("unknown optimization option");
             }
@@ -219,6 +220,9 @@ int main(int argc,char** argv){
                      <<",\"checkpoint_object_verify_only_bytes\":"<<r.checkpoint_object_verify_only_bytes
                      <<",\"checkpoint_object_inline_hash_passes\":"<<r.checkpoint_object_inline_hash_passes
                      <<",\"checkpoint_object_inline_hash_bytes\":"<<r.checkpoint_object_inline_hash_bytes
+                     <<",\"checkpoint_restore_cache_hits\":"<<r.checkpoint_restore_cache_hits
+                     <<",\"checkpoint_restore_cache_hit_bytes\":"<<r.checkpoint_restore_cache_hit_bytes
+                     <<",\"checkpoint_restore_cache_peak_bytes\":"<<r.checkpoint_restore_cache_peak_bytes
                      <<",\"checkpoint_objects_pruned\":"<<r.checkpoint_objects_pruned<<",\"checkpoint_object_bytes_removed\":"<<r.checkpoint_object_bytes_removed
                      <<",\"paused_inside_histogram\":"<<(r.paused_inside_histogram?"true":"false")
                      <<",\"paused_inside_candidate\":"<<(r.paused_inside_candidate?"true":"false")

@@ -12,6 +12,8 @@
 #include <functional>
 #include <future>
 #include <deque>
+#include <list>
+#include <map>
 #include <random>
 #include <limits>
 #include <set>
@@ -1391,7 +1393,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U source_hash_passes=0,source_parse_passes=0;
     auto hash_source=[&](){++source_hash_passes;return source_digest(source);};
     const auto fingerprint=hash_source();
-    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.stop_after_histogram_blocks&&!search.prune_completed_journals&&!search.share_candidate_objects&&!search.prune_orphan_objects)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
+    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.stop_after_histogram_blocks&&!search.prune_completed_journals&&!search.share_candidate_objects&&!search.prune_orphan_objects&&!search.restore_object_cache_bytes)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
     check(!search.stop_after_windows||search.checkpoint_windows,"window pause requires optimizer window checkpoints");
     check(!search.stop_after_histogram_blocks||(search.checkpoint_windows&&search.train),"histogram pause requires optimizer window checkpoints and model training");
     const bool persistent=!search.checkpoint_workspace.empty();
@@ -1445,6 +1447,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U objects_saved=0,objects_reused=0,object_bytes_saved=0,object_bytes_reused=0,object_candidates_restored=0;
     U object_verify_only_passes=0,object_verify_only_bytes=0;
     U object_inline_hash_passes=0,object_inline_hash_bytes=0;
+    U restore_cache_hits=0,restore_cache_hit_bytes=0,restore_cache_bytes=0,restore_cache_peak=0;
     // Private content-addressed workspace. References are exact byte ranges,
     // never logical note counts. Split at the end of the note-block region
     // so different metadata/layouts can reuse an identical compressed prefix.
@@ -1475,8 +1478,42 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         check(fs::is_regular_file(fs::symlink_status(path))&&fs::file_size(path)==length,"missing or invalid optimizer object");
         std::ifstream in(path,std::ios::binary);check(bool(in),"cannot open optimizer object");
         auto data=stream_exact(in,static_cast<std::size_t>(length));
-        check(binary_digest(data)==digest,"optimizer object checksum mismatch");
+        check(in.peek()==EOF&&!in.bad()&&binary_digest(data)==digest,"optimizer object checksum mismatch");
         return data;
+    };
+    // Only sealed-candidate recovery uses this optional invocation-local LRU.
+    // Publication checks and cleanup deliberately bypass it. Under the
+    // cooperating workspace contract objects are immutable while locked.
+    struct CachedObject {S key,data;fs::file_time_type modified;};
+    std::list<CachedObject> restore_lru;
+    std::map<S,std::list<CachedObject>::iterator> restore_lookup;
+    constexpr std::size_t restore_entry_limit=4096;
+    auto get_restored_object=[&](V digest,U length)->S{
+        const U budget=search.restore_object_cache_bytes;
+        if(!budget||length>budget)return get_object(digest,length);
+        check(length>0&&length<=object_target,"invalid optimizer object size");
+        S key(digest);auto path=object_path(digest);
+        check(fs::is_regular_file(fs::symlink_status(path))&&fs::file_size(path)==length,"missing or invalid optimizer object");
+        const auto modified=fs::last_write_time(path);
+        auto hit=restore_lookup.find(key);
+        if(hit!=restore_lookup.end()){
+            auto entry=hit->second;
+            check(entry->data.size()==length&&entry->modified==modified,"cached optimizer object changed");
+            restore_lru.splice(restore_lru.begin(),restore_lru,entry);
+            charge(restore_cache_hits,restore_cache_hit_bytes,length);
+            return entry->data;
+        }
+        auto data=get_object(digest,length);
+        check(fs::last_write_time(path)==modified,"optimizer object changed during cache fill");
+        while(!restore_lru.empty()&&(length>budget-restore_cache_bytes||restore_lru.size()>=restore_entry_limit)){
+            auto& old=restore_lru.back();restore_cache_bytes-=old.data.size();
+            restore_lookup.erase(old.key);restore_lru.pop_back();
+        }
+        check(length<=budget-restore_cache_bytes,"optimizer restore cache budget exceeded");
+        restore_lru.push_front({std::move(key),std::move(data),modified});
+        restore_lookup.emplace(restore_lru.front().key,restore_lru.begin());
+        restore_cache_bytes+=length;restore_cache_peak=std::max(restore_cache_peak,restore_cache_bytes);
+        return restore_lru.front().data;
     };
     auto ranges=[&](U size,U split,const std::function<void(U)>& visit){
         check(size>=8&&split>=8&&split<=size,"invalid optimizer object boundaries");
@@ -1542,7 +1579,8 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         };
         write(V(head).substr(24,8));
         ranges(size,split,[&](U n){
-            auto hash=stream_exact(in,32);recipe_hash.bytes(hash);write(get_object(hash,n));
+            auto hash=stream_exact(in,32);recipe_hash.bytes(hash);
+            write(materialize?get_restored_object(hash,n):get_object(hash,n));
             if(search.prune_orphan_objects){
                 // One empty private marker per distinct live object. No
                 // unbounded in-memory set of recipe hashes.
@@ -1941,6 +1979,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         best.checkpoint_object_candidates_restored=object_candidates_restored;
         best.checkpoint_object_verify_only_passes=object_verify_only_passes;best.checkpoint_object_verify_only_bytes=object_verify_only_bytes;
         best.checkpoint_object_inline_hash_passes=object_inline_hash_passes;best.checkpoint_object_inline_hash_bytes=object_inline_hash_bytes;
+        best.checkpoint_restore_cache_hits=restore_cache_hits;best.checkpoint_restore_cache_hit_bytes=restore_cache_hit_bytes;best.checkpoint_restore_cache_peak_bytes=restore_cache_peak;
         best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
         best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
         best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;return best;
@@ -1972,6 +2011,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     best.checkpoint_object_candidates_restored=object_candidates_restored;
         best.checkpoint_object_verify_only_passes=object_verify_only_passes;best.checkpoint_object_verify_only_bytes=object_verify_only_bytes;
         best.checkpoint_object_inline_hash_passes=object_inline_hash_passes;best.checkpoint_object_inline_hash_bytes=object_inline_hash_bytes;
+        best.checkpoint_restore_cache_hits=restore_cache_hits;best.checkpoint_restore_cache_hit_bytes=restore_cache_hit_bytes;best.checkpoint_restore_cache_peak_bytes=restore_cache_peak;
     best.checkpoint_objects_pruned=orphan_objects;best.checkpoint_object_bytes_removed=orphan_bytes;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,

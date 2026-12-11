@@ -534,10 +534,21 @@ def main():
         assert replay["checkpoint_object_candidates_restored"]==len(recipes) and opt.read_bytes()==ref.read_bytes();opt.unlink()
         assert replay["checkpoint_object_verify_only_passes"]==replay["checkpoint_object_verify_only_bytes"]==0
         assert replay["checkpoint_object_inline_hash_passes"]==replay["checkpoint_object_inline_hash_bytes"]==0
+        assert replay["checkpoint_restore_cache_hits"]==replay["checkpoint_restore_cache_peak_bytes"]==0
+        for budget in (1,8<<20):
+            cached=json.loads(call(*args,"--restore-object-cache-bytes",budget))
+            assert cached["valid"] and cached["checkpoint_object_candidates_restored"]==len(recipes)
+            assert opt.read_bytes()==ref.read_bytes() and cached["checkpoint_restore_cache_peak_bytes"]<=budget
+            if budget==1:assert cached["checkpoint_restore_cache_hits"]==cached["checkpoint_restore_cache_hit_bytes"]==0
+            else:assert cached["checkpoint_restore_cache_hits"]>0 and cached["checkpoint_restore_cache_hit_bytes"]>0
+            opt.unlink()
+        call(src,"optimize-json",opt,"--restore-object-cache-bytes",1048576,ok=False)
+        assert not opt.exists()
         recipe=recipes[0];saved=recipe.read_bytes();recipe.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
         call(*args,ok=False);assert not opt.exists();recipe.write_bytes(saved)
         victim=work/"objects"/(saved[32:64].hex()+".bin");original=victim.read_bytes()
-        victim.write_bytes(original[:-1]+bytes([original[-1]^1]));call(*args,ok=False);assert not opt.exists();victim.write_bytes(original)
+        victim.write_bytes(original[:-1]+bytes([original[-1]^1]));call(*args,ok=False);assert not opt.exists()
+        call(*args,"--restore-object-cache-bytes",8<<20,ok=False);assert not opt.exists();victim.write_bytes(original)
         victim.unlink();call(*args,ok=False);assert not opt.exists();victim.write_bytes(original)
         call(*args);assert opt.read_bytes()==ref.read_bytes();opt.unlink()
         # Safe mark/sweep: protect every referenced object and unknown file,
