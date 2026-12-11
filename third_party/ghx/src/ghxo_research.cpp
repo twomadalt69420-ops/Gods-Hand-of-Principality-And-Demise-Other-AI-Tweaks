@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <random>
 #include <system_error>
+#include <tuple>
 
 namespace ghx::research {
 namespace {
@@ -341,8 +342,9 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
         const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,bool force){
     need(!sources.empty()&&stride_ok(max_global)&&stride_ok(max_local),"GHXO optimization configuration");
     absent(destination);Stage stage(destination);
-    auto trial=stage.dir/"trial",best=stage.dir/"best";
+    auto trial=stage.dir/"trial",best=stage.dir/"best",spool=stage.dir/"directory";
     OptimizationReport result{};bool have=false;S metadata,expected;U notes=0;
+    auto order=[](const Candidate& c){return std::tuple(c.source_index,c.page_rows,c.global_stride,c.local_stride);};
     for(std::size_t source_index=0;source_index<sources.size();++source_index){
         const auto& source=sources[source_index];Reader reader(source,false);
         const auto source_metadata=reader.chart_json();
@@ -350,22 +352,69 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
         else need(source_metadata==metadata&&reader.declared_notes()==notes,"GHXO optimization source metadata differs");
         std::vector<std::size_t> pages{16,64,reader.directory_page_rows()};
         std::sort(pages.begin(),pages.end());pages.erase(std::unique(pages.begin(),pages.end()),pages.end());
-        for(auto page:pages)for(unsigned global:{256u,1024u,4096u})for(unsigned local:{256u,1024u,4096u}){
-            if(global>max_global||local>max_local)continue;
-            auto built=embed_v2(source,trial,global,local,budget,force,page);
-            need(built.archive.notes==notes&&built.archive.total_bytes==std::filesystem::file_size(trial),"GHXO optimization accounting");
-            if(!have)expected=built.archive.record_sha256;
-            else need(built.archive.record_sha256==expected,"GHXO optimization source records differ");
-            Candidate candidate{source_index,page,global,local,std::move(built)};
-            // Deterministic first minimum in source/page/global/local order.
-            if(!have||candidate.report.archive.total_bytes<result.winner.report.archive.total_bytes){
-                if(have)std::filesystem::remove(best);
-                std::filesystem::rename(trial,best);result.winner=candidate;have=true;
-            }else std::filesystem::remove(trial);
-            result.candidates.push_back(std::move(candidate));
+        for(auto page:pages)for(unsigned local:{256u,1024u,4096u}){
+            if(local>max_local)continue;
+            V2Report built{};S prefix_hash,record_digest;bool first_global=true;
+            for(unsigned global:{256u,1024u,4096u}){
+                if(global>max_global)continue;
+                if(first_global){
+                    built=embed_v2(source,trial,global,local,budget,force,page);
+                    ++result.prefix_builds;
+                    // The newly written wrapper has already passed complete
+                    // native verification. Retain its exact prefix identity.
+                    std::ifstream in(trial,std::ios::binary);
+                    need(bool(in)&&built.archive.prefix_bytes<=U(std::numeric_limits<std::streamoff>::max())-32,
+                         "GHXO reusable prefix extent");
+                    in.seekg(static_cast<std::streamoff>(built.archive.prefix_bytes+32));
+                    prefix_hash.resize(32);record_digest.resize(32);
+                    need(bool(in.read(prefix_hash.data(),32))&&bool(in.read(record_digest.data(),32))&&
+                         hex(record_digest)==built.archive.record_sha256,"GHXO reusable prefix identity");
+                    first_global=false;
+                }else{
+                    // Only mutate the private trial, never the independent
+                    // best snapshot. All prefix bytes remain untouched.
+                    const U prefix=built.archive.prefix_bytes;
+                    std::filesystem::resize_file(trial,prefix);
+                    {
+                        Reader prefix_reader(trial,false);
+                        need(prefix_reader.declared_notes()==built.archive.notes&&
+                             prefix_reader.blocks()==built.archive.blocks&&
+                             prefix_reader.chart_json()==metadata,"GHXO reused prefix metadata");
+                        built.archive.index_bytes=append_global_index(prefix_reader,trial,spool,prefix,
+                            prefix_hash,record_digest,global,budget,2);
+                    }
+                    built.archive.total_bytes=add(add(prefix,built.archive.index_bytes),24);
+                    {
+                        GhxoReader checked(trial,budget,0);
+                        need(checked.version()==2&&checked.stride()==global&&checked.notes()==built.archive.notes&&
+                             checked.record_hash()==built.archive.record_sha256&&checked.reader_->chart_json()==metadata&&
+                             std::filesystem::file_size(trial)==built.archive.total_bytes,"GHXO reused prefix verification");
+                    }
+                    ++result.reused_prefixes;
+                    result.avoided_prefix_bytes=add(result.avoided_prefix_bytes,prefix);
+                }
+                ++result.global_index_builds;
+                need(built.archive.notes==notes&&built.archive.total_bytes==std::filesystem::file_size(trial),"GHXO optimization accounting");
+                if(!have)expected=built.archive.record_sha256;
+                else need(built.archive.record_sha256==expected,"GHXO optimization source records differ");
+                Candidate candidate{source_index,page,global,local,built};
+                // Preserve the original source/page/global/local tie rule
+                // even though construction now groups by local stride.
+                const bool wins=!have||candidate.report.archive.total_bytes<result.winner.report.archive.total_bytes||
+                    (candidate.report.archive.total_bytes==result.winner.report.archive.total_bytes&&order(candidate)<order(result.winner));
+                if(wins){
+                    if(have)std::filesystem::remove(best);
+                    need(std::filesystem::copy_file(trial,best),"GHXO optimization winner snapshot");
+                    result.winner=candidate;have=true;
+                }
+                result.candidates.push_back(std::move(candidate));
+            }
+            std::filesystem::remove(trial);
         }
     }
-    need(have,"GHXO optimization no candidates");
+    need(have&&result.global_index_builds==result.candidates.size()&&
+         result.prefix_builds+result.reused_prefixes==result.global_index_builds,"GHXO optimization accounting");
+    std::sort(result.candidates.begin(),result.candidates.end(),[&](const Candidate& a,const Candidate& b){return order(a)<order(b);});
     {
         GhxoReader check(best,budget,0);
         need(check.record_hash()==expected&&check.reader_->chart_json()==metadata&&

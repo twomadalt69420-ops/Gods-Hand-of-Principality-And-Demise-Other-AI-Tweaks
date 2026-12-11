@@ -20,10 +20,16 @@ def main():
     root=a.out.resolve();root.mkdir(parents=True)
     editor=a.engine.resolve()/"ghx-edit";binary=a.engine.resolve()/"ghx-embedded-ordinal-research-test"
     report={"status":"incomplete","rows":[]}
-    def cli(*args,ok=True):
+    def cli(*args,ok=True,with_stats=False):
         r=subprocess.run([str(binary),*map(str,args)],capture_output=True,text=True,timeout=1200)
         if r.returncode!=(0 if ok else 1):raise RuntimeError(f"native result {r.returncode}: {r.stderr[-1000:]}")
-        return r.stdout.strip().splitlines()
+        lines=r.stdout.strip().splitlines()
+        if with_stats:
+            tag,prefixes,indices,reused,avoided=r.stderr.strip().split()
+            if tag!="OPT":raise RuntimeError("missing optimization counters")
+            return lines,dict(prefix_builds=int(prefixes),global_index_builds=int(indices),
+                              reused_prefixes=int(reused),avoided_prefix_bytes=int(avoided))
+        return lines
     def parse(line):
         kind,source,page,g,l,n,b,prefix,index,total,sha,indexed=line.split()
         return dict(kind=kind,source=int(source),page=int(page),global_stride=int(g),local_stride=int(l),
@@ -43,7 +49,8 @@ def main():
             for mode in ("minimum","force"):
                 dest=folder/"winner.ghxo"
                 start=time.perf_counter()
-                rows=[parse(s) for s in cli("--optimize-v2",dest,1024,1024,mode,n,*sources)]
+                lines,stats=cli("--optimize-v2",dest,1024,1024,mode,n,*sources,with_stats=True)
+                rows=[parse(s) for s in lines]
                 elapsed=time.perf_counter()-start
                 candidates,winner=rows[:-1],rows[-1]
                 if len(candidates)!=16 or winner["kind"]!="winner" or any(c["kind"]!="candidate" for c in candidates):
@@ -51,6 +58,11 @@ def main():
                 keys={(c["source"],c["page"],c["global_stride"],c["local_stride"]) for c in candidates}
                 if keys!={(i,p,g,l) for i in range(2) for p in (16,64) for g in (256,1024) for l in (256,1024)}:
                     raise RuntimeError("search grid differs")
+                order=lambda c:(c["source"],c["page"],c["global_stride"],c["local_stride"])
+                if candidates!=sorted(candidates,key=order):raise RuntimeError("candidate order changed")
+                expected_avoided=sum(c["prefix"] for c in candidates if c["global_stride"]!=256)
+                if stats!=dict(prefix_builds=8,global_index_builds=16,reused_prefixes=8,avoided_prefix_bytes=expected_avoided):
+                    raise RuntimeError("prefix reuse counters")
                 best=min(candidates,key=lambda c:c["total"])
                 if dict(winner,kind="candidate")!=best:raise RuntimeError("minimum or tie rule")
                 if dest.stat().st_size!=winner["total"]:raise RuntimeError("winner extent")
@@ -69,7 +81,7 @@ def main():
                         if view.record_at(i)!=records[i]:raise RuntimeError("winner inverse")
                 before=digest(dest);cli("--optimize-v2",dest,256,256,mode,n,*sources,ok=False)
                 if digest(dest)!=before or [digest(s) for s in sources]!=hashes:raise RuntimeError("source or destination mutated")
-                row=dict(case=case,mode=mode,elapsed_seconds=elapsed,winner=winner,candidates=candidates)
+                row=dict(case=case,mode=mode,elapsed_seconds=elapsed,winner=winner,candidates=candidates,reuse=stats)
                 report["rows"].append(row);print(json.dumps(row),flush=True);dest.unlink()
             # Same note count and skeleton, differing explicit records.
             changed=folder/"changed.json";data=src.read_bytes()
