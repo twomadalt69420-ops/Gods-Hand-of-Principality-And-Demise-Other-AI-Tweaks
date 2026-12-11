@@ -146,7 +146,7 @@ GhxoReader::Pair GhxoReader::locator(U bucket){
 }
 GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authentication_budget)
     :GhxoReader(path,budget,authentication_budget,nullptr){}
-GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authentication_budget,const PrefixProof* proof):path_(path){
+GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authentication_budget,const PrefixProof* proof,const FrameProof* frame_proof):path_(path){
     physical_=std::filesystem::file_size(path_);mtime_=std::filesystem::last_write_time(path_);
     need(physical_>=60+136+24&&physical_<=U(std::numeric_limits<std::streamoff>::max()),"GHXO physical extent");
     // Parse the fixed trailer before constructing the bounded ordinary reader.
@@ -170,6 +170,29 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
     const auto actual_prefix_hash=hash_range(0,prefix_);
     need(actual_prefix_hash==header.substr(32,32),"GHXO prefix digest");
     need(hash_range(prefix_+96,index_-128)==bytes(prefix_+index_-32,32),"GHO2 index digest");
+    need(!(proof&&frame_proof),"GHXO ambiguous verification proof");
+    if(version_==2){Hash metadata;metadata.update(reader_->chart_json());metadata_hash_=hex(metadata.finish());}
+    if(frame_proof){
+        // Repage changes the directory/manifest extent, not the ordered
+        // physical frames or chart skeleton. Bind both independently.
+        need(!authentication_budget&&version_==2&&frame_proof->notes==notes()&&
+             frame_proof->blocks==reader_->blocks()&&frame_proof->metadata_sha256==metadata_hash_&&
+             frame_proof->record_sha256==hex(header.substr(64,32)),"GHXO frame proof metadata mismatch");
+        Hash frames;U first=0,bucket=0;
+        for(std::size_t block=0;block<reader_->blocks();++block){
+            auto f=reader_->read_frame(block,budget-first);
+            auto d=frame_digest(f.codec,f.count,f.raw_size,f.checksum,f.packed);
+            frames.update(V(reinterpret_cast<const char*>(d.data()),d.size()));
+            const U end=add(first,f.count);need(end<=notes(),"GHXO frame proof count");
+            while(bucket<entries_&&bucket*U(stride_)<end){
+                need(bucket*U(stride_)>=first&&locator(bucket)==Pair(block,first),"GHO2 frame proof locator mismatch");++bucket;
+            }
+            first=end;
+        }
+        frames_hash_=hex(frames.finish());
+        need(first==notes()&&bucket==entries_&&frames_hash_==frame_proof->frames_sha256,"GHXO frame proof sequence mismatch");
+        record_hash_=frame_proof->record_sha256;stable();page_.clear();page_id_=~U(0);return;
+    }
     if(proof){
         // A private optimizer proof binds the whole immutable prefix,
         // including frame boundaries, compressed payloads and chart metadata.
@@ -194,7 +217,7 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
         verified_.reserve(reader_->blocks());
         if(authentication_bytes()>authentication_budget){std::vector<VerifiedFrame>().swap(verified_);authenticate_=false;}
     }
-    Hash records;U first=0,bucket=0,previous=0;bool have=false;
+    Hash records,frames;U first=0,bucket=0,previous=0;bool have=false;
     reader_->validate_sections();
     for(std::size_t block=0;block<reader_->blocks();++block){
         auto frame=reader_->read_frame(block,budget-first);
@@ -216,13 +239,18 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
         }else reader_->visit_block(block,visit,budget-first);
         need(found==frame.count&&block_hash.finish()==frame.checksum,"GHXO raw block digest");
         U end=add(first,found);need(end<=notes(),"GHXO total");
-        if(authenticate_)verified_.push_back({first,found,frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed)});
+        if(authenticate_||version_==2){
+            auto d=frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed);
+            if(version_==2)frames.update(V(reinterpret_cast<const char*>(d.data()),d.size()));
+            if(authenticate_)verified_.push_back({first,found,d});
+        }
         while(bucket<entries_&&bucket*U(stride_)<end){
             need(bucket*U(stride_)>=first&&locator(bucket)==Pair(block,first),"GHO2 locator mismatch");++bucket;
         }
         first=end;
     }
     auto hash=records.finish();need(first==notes()&&bucket==entries_&&hash==header.substr(64,32),"GHXO record digest");
+    if(version_==2)frames_hash_=hex(frames.finish());
     record_hash_=hex(hash);stable();page_.clear();page_id_=~U(0);
     need(!authenticate_||verified_.size()==reader_->blocks(),"GHXO verified frame count");
 }
@@ -394,8 +422,9 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             GhxoReader checked(candidate,budget,0);
             need(checked.version()==2&&checked.notes()==notes&&checked.record_hash()==hex(expected)&&
                  checked.reader_->chart_json()==skeleton&&std::filesystem::file_size(candidate)==total,"GHXO v2 final verification");
+            reports.push_back({{notes,blocks,size,index_bytes,total,hex(expected)},output.indexed_blocks,
+                               output.indexed_notes,hex(prefix_digest),checked.frames_hash_,checked.metadata_hash_});
         }
-        reports.push_back({{notes,blocks,size,index_bytes,total,hex(expected)},output.indexed_blocks,output.indexed_notes,hex(prefix_digest)});
     }
     need(std::filesystem::file_size(source)==original_size&&std::filesystem::last_write_time(source)==time,"GHXO v2 source changed");
     // All candidates have passed before publication. Multi-output callers
@@ -404,12 +433,14 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
     return reports;
 }
 GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,const std::filesystem::path& destination,
-        unsigned global_stride,std::size_t page_rows,U budget){
+        unsigned global_stride,std::size_t page_rows,U budget,const V2Report& verified){
     need(stride_ok(global_stride)&&page_rows>0&&page_rows<=4096,"GHXO repage options");absent(destination);
     Stage stage(destination);const auto candidate=stage.dir/"candidate",spool=stage.dir/"directory";
     U notes=0,blocks=0,indexed_notes=0,indexed_blocks=0;S skeleton,expected,expected_hex;
     {
-        GhxoReader checked(source,budget,0);need(checked.version()==2,"GHXO repage requires v2");
+        const PrefixProof proof{verified.archive.prefix_bytes,verified.archive.notes,verified.archive.blocks,
+                                verified.prefix_sha256,verified.archive.record_sha256};
+        GhxoReader checked(source,budget,0,&proof);need(checked.version()==2,"GHXO repage requires v2");
         auto& reader=*checked.reader_;notes=checked.notes();blocks=reader.blocks();
         skeleton=reader.chart_json();expected=checked.bytes(checked.prefix_+64,32);expected_hex=checked.record_hash();
         need(hex(expected)==expected_hex,"GHXO repage source digest");
@@ -438,12 +469,14 @@ GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,c
     }
     const U total=add(add(size,index_bytes),24);
     {
-        GhxoReader checked(candidate,budget,0);
+        const FrameProof proof{notes,blocks,verified.frames_sha256,verified.metadata_sha256,verified.archive.record_sha256};
+        GhxoReader checked(candidate,budget,0,nullptr,&proof);
         need(checked.version()==2&&checked.notes()==notes&&checked.record_hash()==expected_hex&&
              checked.reader_->chart_json()==skeleton&&std::filesystem::file_size(candidate)==total,"GHXO repage final identity");
     }
     std::filesystem::create_hard_link(candidate,destination);
-    return {{notes,blocks,size,index_bytes,total,expected_hex},indexed_blocks,indexed_notes,hex(prefix_digest)};
+    return {{notes,blocks,size,index_bytes,total,expected_hex},indexed_blocks,indexed_notes,hex(prefix_digest),
+            verified.frames_sha256,verified.metadata_sha256};
 }
 GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::filesystem::path>& sources,
         const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,bool force){
@@ -469,9 +502,9 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
         result.model_block_generations=add(result.model_block_generations,reader.blocks());
         result.model_block_reuses=add(result.model_block_reuses,mul(reader.blocks(),locals.size()-1));
         for(std::size_t j=0;j<locals.size();++j){
-            const auto local=locals[j];bool first_page=true;
+            const auto local=locals[j];bool first_page=true;V2Report built{};
             for(auto page:pages){
-            V2Report built{};S prefix_hash,record_digest;bool first_global=true;
+            S prefix_hash,record_digest;bool first_global=true;
             for(unsigned global:{256u,1024u,4096u}){
                 if(global>max_global)continue;
                 if(first_global){
@@ -482,9 +515,11 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
                         first_page=false;
                     }else{
                         const auto next=stage.dir/"repage";
-                        built=repage_v2(trial,next,global,page,budget);
+                        built=repage_v2(trial,next,global,page,budget,built);
                         std::filesystem::remove(trial);std::filesystem::rename(next,trial);
                         ++result.repage_passes;
+                        ++result.verified_repage_reuses;
+                        result.avoided_repage_record_visits=add(result.avoided_repage_record_visits,mul(built.archive.notes,2));
                         result.reused_frames=add(result.reused_frames,built.archive.blocks);
                     }
                     ++result.prefix_builds;
@@ -546,7 +581,8 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
             std::filesystem::remove(trial);
         }
     }
-    need(result.entropy_selection_passes+result.repage_passes==result.prefix_builds,"GHXO repage accounting");
+    need(result.entropy_selection_passes+result.repage_passes==result.prefix_builds&&
+         result.verified_repage_reuses==result.repage_passes,"GHXO repage accounting");
     need(have&&result.global_index_builds==result.candidates.size()&&
          result.prefix_builds+result.reused_prefixes==result.global_index_builds&&
          result.verified_prefix_reuses==result.reused_prefixes,"GHXO optimization accounting");
