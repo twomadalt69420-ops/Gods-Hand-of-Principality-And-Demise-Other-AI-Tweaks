@@ -123,7 +123,7 @@ S decode_multisymbol_entropy(V wire,std::size_t expected){
     return out;
 }
 
-S encode_multisymbol_entropy(V raw){
+std::vector<S> multisymbol_entropy_stored_candidates(V raw){
     need(!raw.empty()&&raw.size()<=max_block,"multisymbol input extent");
     Cursor c{raw};std::vector<S> keys;std::map<S,unsigned> lookup;IDs ids;
     while(!c.done()){
@@ -140,13 +140,23 @@ S encode_multisymbol_entropy(V raw){
     if(keys.size()<3)return {};
     const auto k=unsigned(keys.size());S table;
     for(const auto& key:keys){put(table,key.size(),4);table+=key;}
-    S best;
+    std::vector<S> result;
     for(unsigned p:{12u,16u})for(unsigned contexts:{1u,4u}){
         auto models=train(ids,k,p,contexts);S body;
         put(body,p,1);put(body,contexts,1);put(body,ids.size(),4);put(body,k,2);
         for(const auto& model:models)for(auto f:model)put(body,f,2);
         body+=table;body+=encode_ids(ids,p,models);
-        if(body.size()>max_block)continue;
+        if(body.size()>max_block-5)continue;
+        S wire(1,'\0');put(wire,body.size(),4);wire+=body;
+        need(decode_multisymbol_entropy(wire,raw.size())==raw,"stored multisymbol inverse");
+        result.push_back(std::move(wire));
+    }
+    return result;
+}
+S encode_multisymbol_entropy(V raw){
+    S best;
+    for(const auto& model:multisymbol_entropy_stored_candidates(raw)){
+        V body=V(model).substr(5);
         for(unsigned codec:{0u,1u,2u,21u}){
             auto stored=encode_outer(codec,body);if(codec&&stored.size()>=body.size())continue;
             S wire;put(wire,codec,1);put(wire,body.size(),4);wire+=stored;

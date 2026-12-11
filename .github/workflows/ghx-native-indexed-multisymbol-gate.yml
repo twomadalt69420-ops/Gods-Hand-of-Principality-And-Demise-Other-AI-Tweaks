@@ -1,0 +1,40 @@
+name: GHX native indexed multialphabet conformance
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'third_party/ghx/src/*entropy*research.cpp'
+      - 'third_party/ghx/include/ghx/*entropy*research.hpp'
+      - 'third_party/ghx/src/mapped_payload_research.cpp'
+      - 'third_party/ghx/include/ghx/mapped_payload_research.hpp'
+      - 'tests/ghx_indexed_multisymbol_research_test.cpp'
+      - 'tests/ghx_native_indexed_multisymbol_gate.py'
+      - '.github/workflows/ghx-native-indexed-multisymbol-gate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart
+          ref: 8b2c792c6b88617aa98d51e5e622686f78a073c0
+          path: upstream-ghx
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r upstream-ghx/requirements-codecs.txt
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DGH_GHX_BINARY_ENTROPY_RESEARCH=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/engine --target ghx-indexed-multisymbol-research-test --parallel 2
+      - run: python tests/ghx_native_indexed_multisymbol_gate.py --bin build/engine/ghx-indexed-multisymbol-research-test --upstream upstream-ghx --out build/tag45/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-native-indexed-multisymbol
+          path: build/tag45/report.json

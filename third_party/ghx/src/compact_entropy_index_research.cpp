@@ -1,4 +1,5 @@
 #include "ghx/compact_entropy_index_research.hpp"
+#include "ghx/indexed_multisymbol_entropy_research.hpp"
 #include "ghx/codec.hpp"
 #include <algorithm>
 #include <array>
@@ -183,6 +184,10 @@ S encode_column(const std::vector<U>& values,U limit){
     }
     return best;
 }
+}
+// Share the tag-44 column encoder with the tag-45 constructor.
+std::string encode_adaptive_checkpoint_column(const std::vector<std::uint64_t>& values,std::uint64_t limit){
+    return encode_column(values,limit);
 }
 struct CompactEntropyView::Impl {
     S wire;Body body;V index;unsigned stride;bool adaptive;

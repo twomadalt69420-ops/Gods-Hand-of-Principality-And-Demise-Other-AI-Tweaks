@@ -255,6 +255,14 @@ if(GH_ENABLE_GHX)
       third_party/ghx/src/compact_entropy_index_research.cpp
       third_party/ghx/src/binary_entropy_research.cpp)
     target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ghx_reader OpenSSL::Crypto ZLIB::ZLIB)
+    add_executable(ghx-indexed-multisymbol-research-test
+      tests/ghx_indexed_multisymbol_research_test.cpp
+      third_party/ghx/src/indexed_multisymbol_entropy_research.cpp
+      third_party/ghx/src/indexed_entropy_research.cpp
+      third_party/ghx/src/mapped_payload_research.cpp
+      third_party/ghx/src/multisymbol_entropy_research.cpp
+      third_party/ghx/src/compact_entropy_index_research.cpp)
+    target_link_libraries(ghx-indexed-multisymbol-research-test PRIVATE ghx_reader OpenSSL::Crypto)
   endif()
   target_link_libraries(gh_core PUBLIC ghx_reader)
   target_compile_definitions(gh_core PUBLIC GH_ENABLE_GHX=1)
