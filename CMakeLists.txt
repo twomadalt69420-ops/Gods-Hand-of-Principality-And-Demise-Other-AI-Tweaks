@@ -241,7 +241,8 @@ if(GH_ENABLE_GHX)
     add_executable(ghx-binary-entropy-research-test
       tests/ghx_binary_entropy_research_test.cpp
       third_party/ghx/src/binary_entropy_research.cpp
-      third_party/ghx/src/multisymbol_entropy_research.cpp)
+      third_party/ghx/src/multisymbol_entropy_research.cpp
+      third_party/ghx/src/entropy_selection_research.cpp)
     target_link_libraries(ghx-binary-entropy-research-test PRIVATE ghx_reader)
   endif()
   target_link_libraries(gh_core PUBLIC ghx_reader)
