@@ -1391,8 +1391,9 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     U source_hash_passes=0,source_parse_passes=0;
     auto hash_source=[&](){++source_hash_passes;return source_digest(source);};
     const auto fingerprint=hash_source();
-    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.prune_completed_journals&&!search.share_candidate_objects&&!search.prune_orphan_objects)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
+    check((!search.stop_after_candidates&&!search.checkpoint_windows&&!search.stop_after_windows&&!search.stop_after_histogram_blocks&&!search.prune_completed_journals&&!search.share_candidate_objects&&!search.prune_orphan_objects)||!search.checkpoint_workspace.empty(),"optimization checkpoint requires workspace");
     check(!search.stop_after_windows||search.checkpoint_windows,"window pause requires optimizer window checkpoints");
+    check(!search.stop_after_histogram_blocks||(search.checkpoint_windows&&search.train),"histogram pause requires optimizer window checkpoints and model training");
     const bool persistent=!search.checkpoint_workspace.empty();
     std::unique_ptr<ResumeLock> checkpoint_lock;
     S checkpoint_hash;
@@ -1435,7 +1436,11 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     }
     const auto* expected=snapshot?snapshot.get():independent.get();
     U saved_count=0,recovered_count=0,sequence=0;
-    U windows_saved=0,windows_reused=0,histograms_reused=0,histogram_blocks_reused=0,histogram_blocks_scanned=0;bool paused_inside=false;
+    U windows_saved=0,windows_reused=0,histograms_reused=0,histogram_blocks_reused=0,histogram_blocks_scanned=0;bool paused_inside=false,paused_histogram=false;
+    auto histogram_limit=[&](){
+        check(!search.stop_after_histogram_blocks||histogram_blocks_scanned<search.stop_after_histogram_blocks,"invalid optimizer histogram pause threshold");
+        return search.stop_after_histogram_blocks?search.stop_after_histogram_blocks-histogram_blocks_scanned:0;
+    };
     U journals_pruned=0,journal_bytes_removed=0;
     U objects_saved=0,objects_reused=0,object_bytes_saved=0,object_bytes_reused=0,object_candidates_restored=0;
     // Private content-addressed workspace. References are exact byte ranges,
@@ -1802,13 +1807,13 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                             // Force GXNJ v2 even with a single worker, so
                             // resuming at another worker count is unambiguous.
                             auto r=resume_pack_json(source,candidate,journal,o,limit,search.verify_index_bytes,search.verify_cache_bytes,
-                                                   do_train,do_train,{},true);
+                                                   do_train,do_train,{},true,do_train?histogram_limit():0);
                             auto add=[](U& counter,U value){check(value<=UINT64_MAX-counter,"optimizer window counter overflow");counter+=value;};
                             add(windows_saved,r.new_blocks);add(windows_saved,r.trained_new_blocks);
                             add(windows_reused,r.reused_blocks);add(windows_reused,r.trained_reused_blocks);
                             if(r.histogram_reused)add(histograms_reused,1);
                             add(histogram_blocks_reused,r.histogram_blocks_reused);add(histogram_blocks_scanned,r.histogram_blocks_scanned);
-                            if(r.paused){paused_inside=true;throw PauseResume{};}
+                            if(r.paused){paused_inside=true;paused_histogram=r.histogram_paused;throw PauseResume{};}
                             n=r.notes;
                         }else if(search.checkpoint_windows&&use_baseline&&do_train){
                             // The ordinary compression baseline is already
@@ -1838,7 +1843,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                             ResumeResult r;
                             std::unique_ptr<NativeJournal> trained_journal;
                             auto load=[&](const fs::path& path,Reader& reader,U budget){
-                                return recover_training_histogram(histogram,header,path,reader,budget,r,baseline_hash);
+                                return recover_training_histogram(histogram,header,path,reader,budget,r,baseline_hash,histogram_limit());
                             };
                             check(!search.stop_after_windows||windows_saved<search.stop_after_windows,"invalid reused training pause threshold");
                             U limit=search.stop_after_windows?search.stop_after_windows-windows_saved:0;
@@ -1869,7 +1874,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
                                         check(bool(trained_journal),"missing reused training journal");
                                         trained_journal->finish();check(hash_source()==fingerprint,"source changed during reused training");
                                     },configure,load);
-                            }catch(const PauseResume&){account();paused_inside=true;throw;}
+                            }catch(const PauseResume&){account();paused_inside=true;paused_histogram=r.histogram_paused;throw;}
                             account();
                         }else n=pack_json_impl(source,candidate,o,search.verify_index_bytes,search.verify_cache_bytes,do_train,do_train,
                                                     reuse_trained?&trained_baseline:use_baseline?&baseline:nullptr,reuse_trained,snapshot.get());
@@ -1909,7 +1914,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         check(persistent&&hash_source()==fingerprint,"source changed during optimization pause");
         best.paused=true;best.candidates=tested;best.checkpoint_saved=saved_count;best.checkpoint_reused=recovered_count;
         best.checkpoint_windows_saved=windows_saved;best.checkpoint_windows_reused=windows_reused;
-        best.checkpoint_histograms_reused=histograms_reused;best.paused_inside_candidate=paused_inside;
+        best.checkpoint_histograms_reused=histograms_reused;best.paused_inside_candidate=paused_inside;best.paused_inside_histogram=paused_histogram;
         best.checkpoint_histogram_blocks_reused=histogram_blocks_reused;best.checkpoint_histogram_blocks_scanned=histogram_blocks_scanned;
         best.checkpoint_journals_pruned=journals_pruned;best.checkpoint_journal_bytes_removed=journal_bytes_removed;
         best.checkpoint_objects_saved=objects_saved;best.checkpoint_objects_reused=objects_reused;

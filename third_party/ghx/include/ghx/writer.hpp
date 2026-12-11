@@ -128,7 +128,7 @@ struct OptimizationResult {
     std::uint64_t source_parse_passes=0,source_hash_passes=0;
     std::uint64_t checkpoint_reused=0,checkpoint_saved=0;bool paused=false;
     std::uint64_t checkpoint_windows_reused=0,checkpoint_windows_saved=0,checkpoint_histograms_reused=0;
-    bool paused_inside_candidate=false;
+    bool paused_inside_candidate=false,paused_inside_histogram=false;
     std::uint64_t checkpoint_histogram_blocks_reused=0,checkpoint_histogram_blocks_scanned=0;
     std::uint64_t checkpoint_journals_pruned=0,checkpoint_journal_bytes_removed=0;
     std::uint64_t checkpoint_objects_saved=0,checkpoint_objects_reused=0,checkpoint_object_bytes_saved=0,checkpoint_object_bytes_reused=0;
@@ -147,7 +147,7 @@ struct OptimizationSearch {
     bool prune_completed_journals=false;
     bool share_candidate_objects=false;
     bool prune_orphan_objects=false;
-    std::uint64_t stop_after_windows=0;
+    std::uint64_t stop_after_windows=0,stop_after_histogram_blocks=0;
     std::size_t verify_index_bytes=64u<<20,verify_cache_bytes=32u<<20;
 };
 // Finite exhaustive search of compatible configurations; empty vectors use

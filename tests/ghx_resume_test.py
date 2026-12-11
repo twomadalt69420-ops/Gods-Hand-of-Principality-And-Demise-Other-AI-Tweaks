@@ -441,6 +441,34 @@ def main():
             again=json.loads(call(*args,"--prune-completed-journals"))
             assert again["checkpoint_journals_pruned"]==again["checkpoint_journal_bytes_removed"]==0
             assert opt.read_bytes()==ref.read_bytes();opt.unlink();ref.unlink()
+        # A histogram pause counts newly scanned physical blocks across the
+        # optimizer invocation, independently of native window checkpoints.
+        for reuse in (True,False):
+            work=root/("opt-histogram-reuse" if reuse else "opt-histogram-independent")
+            flags=["--block-sizes","8192","--page-targets","4","--section-targets","1","--group-targets","0","--profiles","fast","--train-models"]
+            if not reuse:flags+=["--no-reuse"]
+            args=[src,"optimize-json",opt,*flags,"--checkpoint-workspace",work,"--checkpoint-windows"]
+            p=json.loads(call(*args,"--stop-after-histogram-blocks",1))
+            assert p["paused"] and p["paused_inside_candidate"] and p["paused_inside_histogram"]
+            assert not p["valid"] and not opt.exists()
+            assert p["checkpoint_histogram_blocks_scanned"]==1 and p["checkpoint_histogram_blocks_reused"]==0
+            journal=work/"pending-1.native-journal"
+            partial=Path(str(journal)+".histogram.partial")
+            saved=partial.read_bytes()
+            assert saved[:8]==b"GXHP\x01\0\0\0" and not Path(str(journal)+".trained").exists()
+            q=json.loads(call(*args,"--workers",1,"--stop-after-histogram-blocks",1))
+            assert q["paused_inside_histogram"] and q["checkpoint_histogram_blocks_scanned"]==1
+            assert q["checkpoint_histogram_blocks_reused"]==1 and partial.read_bytes().startswith(saved)
+            assert not opt.exists()
+            result=json.loads(call(*args,"--workers",4))
+            assert result["valid"] and not result["paused_inside_histogram"]
+            assert result["checkpoint_histogram_blocks_reused"]==2 and not partial.exists()
+            call(src,"optimize-json",ref,*flags)
+            assert opt.read_bytes()==ref.read_bytes()
+            opt.unlink();ref.unlink()
+        call(src,"optimize-json",opt,"--stop-after-histogram-blocks",1,ok=False)
+        call(src,"optimize-json",opt,"--checkpoint-workspace",root/"invalid-hist-pause","--checkpoint-windows","--stop-after-histogram-blocks",1,ok=False)
+        assert not opt.exists()
         # A partial candidate must retain its live journal despite cleanup.
         work=root/"opt-prune-partial";flags=["--block-sizes","8192","--page-targets","4","--section-targets","1","--group-targets","0","--profiles","fast","--no-reuse","--train-models"]
         args=[src,"optimize-json",opt,*flags,"--checkpoint-workspace",work,"--checkpoint-windows","--prune-completed-journals"]
