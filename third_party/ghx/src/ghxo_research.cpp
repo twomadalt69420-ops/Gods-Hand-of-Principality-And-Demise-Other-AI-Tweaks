@@ -1,4 +1,6 @@
 #include "ghx/ghxo_research.hpp"
+#include "ghx/writer.hpp"
+#include "ghx/binary_entropy_research.hpp"
 #include <openssl/evp.h>
 #include <zlib.h>
 #include <algorithm>
@@ -195,24 +197,12 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
     record_hash_=hex(hash);stable();page_.clear();page_id_=~U(0);
     need(!authenticate_||verified_.size()==reader_->blocks(),"GHXO verified frame count");
 }
-GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
-                                                unsigned stride,U budget){
-    need(stride_ok(stride),"GHXO writer stride");absent(destination);
-    const U size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
-    need(size>=60&&size<=U(std::numeric_limits<std::streamoff>::max()),"GHXO source extent");
-    Stage stage(destination);const auto candidate=stage.dir/"candidate";const auto spool=stage.dir/"directory";
-    const auto source_hash=copy_prefix(source,candidate,size);
-    need(std::filesystem::file_size(source)==size&&std::filesystem::last_write_time(source)==time,"GHXO source changed");
-    U notes=0,blocks=0,index_bytes=0;S record_hash;
-    {
-        Reader reader(candidate,false);
-        notes=reader.declared_notes();blocks=reader.blocks();need(notes<=budget,"GHXO writer budget");
-        Hash records;
-        need(reader.visit_all([&](const NoteRecord& n){records.update(record_header(n.section,n.json.size()));records.update(n.json);},budget)==notes,"GHXO writer count");
-        record_hash=records.finish();
+U GhxoReader::append_global_index(Reader& reader,const std::filesystem::path& candidate,
+        const std::filesystem::path& spool,U size,V prefix_hash,V record_hash,unsigned stride,U budget,unsigned version){
+    const U notes=reader.declared_notes(),blocks=reader.blocks();
         std::ofstream out(candidate,std::ios::binary|std::ios::app),offsets(spool,std::ios::binary|std::ios::trunc);
         need(bool(out)&&bool(offsets),"GHXO append open");
-        S header="GHO2";put(header,stride,4);put(header,notes,8);put(header,blocks,8);put(header,size,8);header+=source_hash;header+=record_hash;
+        S header="GHO2";put(header,stride,4);put(header,notes,8);put(header,blocks,8);put(header,size,8);header.append(prefix_hash);header.append(record_hash);
         write(out,header);U pos=header.size(),first=0,bucket=0,entries=ceildiv(notes,stride);
         Hash index_hash;std::vector<Pair> page;page.reserve(256);
         auto offset=[&](U x){S s;put(s,x,8);write(offsets,s);};
@@ -237,9 +227,27 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
             need(bool(directory.read(chunk.data(),static_cast<std::streamsize>(n))),"GHXO directory extent");
             V data(chunk.data(),n);write(out,data);index_hash.update(data);pos=add(pos,n);left-=n;}
         need(directory.peek()==std::char_traits<char>::eof(),"GHXO trailing directory");
-        write(out,index_hash.finish());index_bytes=add(pos,32);
-        S trailer="GHXO";put(trailer,1,4);put(trailer,size,8);put(trailer,index_bytes,8);write(out,trailer);
+        write(out,index_hash.finish());U index_bytes=add(pos,32);
+        S trailer="GHXO";put(trailer,version,4);put(trailer,size,8);put(trailer,index_bytes,8);write(out,trailer);
         out.close();need(bool(out),"GHXO writer close");
+    return index_bytes;
+}
+GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
+                                                unsigned stride,U budget){
+    need(stride_ok(stride),"GHXO writer stride");absent(destination);
+    const U size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
+    need(size>=60&&size<=U(std::numeric_limits<std::streamoff>::max()),"GHXO source extent");
+    Stage stage(destination);const auto candidate=stage.dir/"candidate";const auto spool=stage.dir/"directory";
+    const auto source_hash=copy_prefix(source,candidate,size);
+    need(std::filesystem::file_size(source)==size&&std::filesystem::last_write_time(source)==time,"GHXO source changed");
+    U notes=0,blocks=0,index_bytes=0;S record_hash;
+    {
+        Reader reader(candidate,false);
+        notes=reader.declared_notes();blocks=reader.blocks();need(notes<=budget,"GHXO writer budget");
+        Hash records;
+        need(reader.visit_all([&](const NoteRecord& n){records.update(record_header(n.section,n.json.size()));records.update(n.json);},budget)==notes,"GHXO writer count");
+        record_hash=records.finish();
+        index_bytes=append_global_index(reader,candidate,spool,size,source_hash,record_hash,stride,budget,1);
     }
     U total=add(add(size,index_bytes),24);
     {
@@ -251,6 +259,72 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
     // Atomic no-replace publication on a filesystem that supports hard links.
     std::filesystem::create_hard_link(candidate,destination);
     return {notes,blocks,size,index_bytes,total,hex(record_hash)};
+}
+GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,const std::filesystem::path& destination,
+                                                 unsigned global_stride,unsigned local_stride,U budget,bool force){
+    need(stride_ok(global_stride)&&stride_ok(local_stride),"GHXO v2 stride");absent(destination);
+    const U original_size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
+    Stage stage(destination);const auto candidate=stage.dir/"candidate";const auto spool=stage.dir/"directory";
+    U notes=0,blocks=0,indexed_notes=0,indexed_blocks=0;S expected,skeleton;
+    {
+        Reader reader(source,false);
+        need((reader.base_revision()==3||reader.base_revision()==4)&&!reader.indexed(),"GHXO v2 source requires untrained non-temporal paged archive");
+        notes=reader.declared_notes();blocks=reader.blocks();need(notes<=budget,"GHXO v2 writer budget");
+        skeleton=reader.chart_json();
+        std::ofstream out(candidate,std::ios::binary|std::ios::trunc);need(bool(out),"GHXO v2 prefix open");
+        WriterOptions options;options.page_rows=reader.directory_page_rows();options.compact_blocks=true;options.max_notes=budget;
+        Writer writer(out,options);Hash records;U seen=0;
+        for(std::size_t i=0;i<reader.blocks();++i){
+            auto block=reader.read_verified_block(i,budget-seen);
+            auto raw=block.raw_records();records.update(raw);
+            auto frame=reader.read_frame(i,budget-seen);
+            S best;unsigned tag=0;
+            auto offer=[&](unsigned t,S payload){
+                if(payload.empty())return;
+                if(best.empty()||payload.size()<best.size()||(payload.size()==best.size()&&t<tag)){
+                    best=std::move(payload);tag=t;
+                }
+            };
+            for(const auto& model:binary_entropy_stored_candidates(raw)){
+                // Pre-budget the exact tag-43 extent before conversion.
+                // If index expansion cannot fit the block limit, skip this model.
+                if(model.size()>max_block-8)continue;
+                S compact;
+                try{compact=compact_entropy_index(model,raw.size(),local_stride);}
+                catch(const std::runtime_error& e){if(V(e.what())=="compact payload budget")continue;throw;}
+                auto adaptive=adaptive_entropy_index(compact,raw.size());
+                offer(43,std::move(compact));offer(44,std::move(adaptive));
+            }
+            if(!best.empty()&&(force||best.size()<frame.packed.size())){
+                CompactEntropyView view(best,raw.size(),tag==44);
+                Hash h;view.visit_records([&](std::uint32_t s,V j){h.update(record_header(s,j.size()));h.update(j);});
+                need(view.notes()==block.notes()&&h.finish()==frame.checksum,"GHXO v2 chosen inverse");
+                writer.append_indexed_research_block(block,tag,best);++indexed_blocks;indexed_notes+=block.notes();
+            }else writer.append_verified_block(block);
+            seen+=block.notes();
+        }
+        need(seen==notes&&writer.finish(skeleton)==notes,"GHXO v2 writer count");
+        expected=records.finish();out.close();need(bool(out),"GHXO v2 prefix close");
+    }
+    const U size=std::filesystem::file_size(candidate);U index_bytes=0;
+    {
+        Reader reader(candidate,false);
+        need(reader.declared_notes()==notes&&reader.blocks()==blocks&&reader.chart_json()==skeleton,"GHXO v2 prefix metadata");
+        Hash hash;std::ifstream in(candidate,std::ios::binary);need(bool(in),"GHXO v2 prefix hash open");
+        S chunk(1u<<20,'\0');U left=size;
+        while(left){auto n=std::size_t(std::min<U>(left,chunk.size()));
+            need(bool(in.read(chunk.data(),static_cast<std::streamsize>(n))),"GHXO v2 prefix hash extent");hash.update(V(chunk.data(),n));left-=n;}
+        index_bytes=append_global_index(reader,candidate,spool,size,hash.finish(),expected,global_stride,budget,2);
+    }
+    const U total=add(add(size,index_bytes),24);
+    {
+        GhxoReader checked(candidate,budget,0);
+        need(checked.version()==2&&checked.notes()==notes&&checked.record_hash()==hex(expected)&&
+             checked.reader_->chart_json()==skeleton&&std::filesystem::file_size(candidate)==total,"GHXO v2 final verification");
+    }
+    need(std::filesystem::file_size(source)==original_size&&std::filesystem::last_write_time(source)==time,"GHXO v2 source changed");
+    std::filesystem::create_hard_link(candidate,destination);
+    return {{notes,blocks,size,index_bytes,total,hex(expected)},indexed_blocks,indexed_notes};
 }
 void GhxoReader::extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,U budget){
     absent(destination);Stage stage(destination);auto candidate=stage.dir/"prefix";

@@ -72,6 +72,23 @@ def main():
                         notes=n,bytes=total,python_bytes=python_report["embedded_bytes"],
                         exact_wrapper_parity=native.read_bytes()==reference.read_bytes(),exact_extraction=True))
                     native.unlink();reference.unlink();extracted.unlink()
+                for force in (False,True):
+                    native=folder/"native-v2.ghxo"
+                    result=writer("--embed-v2",archive,native,256,256,n,"force" if force else "minimum").split()
+                    count,blocks,prefix,index,total=map(int,result[:5]);indexed_blocks,indexed_notes=map(int,result[6:])
+                    if count!=n or result[5]!=expected or total!=native.stat().st_size or total!=prefix+index+24:
+                        raise RuntimeError("native v2 accounting")
+                    if force and case=="alternating" and indexed_notes!=n:raise RuntimeError("native v2 forced coverage")
+                    if case=="unique" and indexed_notes:raise RuntimeError("native v2 unique coverage")
+                    with v2.View(native,n) as view:
+                        if view.blocks!=blocks or view.record_hash.hex()!=expected:raise RuntimeError("native v2 identity")
+                        for i in [0,n-1,*range(0,n,256)]:
+                            if view.record_at(i)!=records[i]:raise RuntimeError("native v2 Python inverse")
+                    writer("--embed-v2",archive,native,256,256,n,"force",ok=False)
+                    writer("--extract-v1",native,folder/"rejected.ghx",n,ok=False)
+                    if (folder/"rejected.ghx").exists():raise RuntimeError("v2 extraction published")
+                    row=dict(case=case,layout=layout,version=2,writer=True,force=force,notes=n,bytes=total,indexed_notes=indexed_notes,indexed_blocks=indexed_blocks)
+                    report["rows"].append(row);print(json.dumps(row),flush=True);native.unlink()
                 for version in (1,2):
                     dest=folder/"test.ghxo"
                     if version==1:v1.embed(archive,dest,256,n)

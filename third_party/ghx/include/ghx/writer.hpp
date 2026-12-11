@@ -54,6 +54,10 @@ public:
     // Counts raw encoding windows, not physical blocks or individual notes.
     WindowCacheStats window_cache_stats() const noexcept;
 private:
+    friend class research::GhxoReader;
+    // Research-only reframe of an already verified source block. The caller
+    // verifies the replacement inverse and the finished research archive.
+    void append_indexed_research_block(const VerifiedBlock&,unsigned,std::string_view);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

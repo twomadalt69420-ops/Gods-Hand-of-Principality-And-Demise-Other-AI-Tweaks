@@ -544,6 +544,22 @@ void Writer::append_checkpoint_frame(V frame){
         p.publish(result);p.total+=count;p.previous=previous;
     }catch(...){p.failed=true;throw;}
 }
+void Writer::append_indexed_research_block(const VerifiedBlock& block,unsigned tag,V payload){
+    auto& p=*impl_;
+    check(!p.finished&&!p.failed,"writer is closed");
+    try{
+        check(p.options.compact_blocks&&p.options.page_rows&&!p.options.indexed&&!p.options.models&&
+              !p.options.section_rows&&!p.options.directory_groups&&!p.options.checkpoint_encoder&&
+              !p.options.checkpoint_recover&&!p.options.checkpoint_commit,"invalid research writer configuration");
+        check((tag==43||tag==44)&&!payload.empty()&&payload.size()<=max_block&&block.count_>0&&
+              block.encoded_.size()>=53&&block.count_<=p.options.max_notes-p.total&&
+              (!p.total||block.first_>=p.previous),"invalid research block");
+        p.flush();while(!p.pending.empty())p.drain();
+        Result result;result.bytes=block.encoded_.substr(0,52);result.bytes[4]=char(tag);
+        S size;le(size,payload.size(),4);result.bytes.replace(16,4,size);result.bytes.append(payload);
+        p.publish(result);p.total+=block.count_;p.previous=block.last_;
+    }catch(...){p.failed=true;throw;}
+}
 void Writer::append_verified_block(const VerifiedBlock& block,bool preserve_model_payload) {
     auto& p=*impl_;
     check(!p.finished&&!p.failed,"writer is closed");

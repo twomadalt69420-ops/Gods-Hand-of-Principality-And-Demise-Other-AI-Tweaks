@@ -83,7 +83,7 @@ S decode_binary_entropy(V wire,std::size_t expected){
     return out;
 }
 
-S encode_binary_entropy(V raw){
+std::vector<S> binary_entropy_stored_candidates(V raw){
     need(!raw.empty()&&raw.size()<=max_block,"entropy input extent");
     Cursor c{raw};std::array<S,2> keys;unsigned distinct=0;IDs ids;
     while(!c.done()){
@@ -97,11 +97,21 @@ S encode_binary_entropy(V raw){
     }
     if(distinct!=2)return {};
     S table;for(const auto& key:keys){put(table,key.size(),4);table+=key;}
-    S best;
+    std::vector<S> candidates;
     for(unsigned p:{12u,16u})for(unsigned ctx:{0u,1u}){
         auto f=train(ids,p,ctx);S body;put(body,p,1);put(body,ctx,1);put(body,ids.size(),4);
         put(body,f[0],2);put(body,f[1],2);body+=table;body+=encode_ids(ids,p,ctx,f);
-        if(body.size()>max_block)continue;
+        if(body.size()>max_block-5)continue;
+        S wire(1,'\0');put(wire,body.size(),4);wire+=body;
+        need(decode_binary_entropy(wire,raw.size())==raw,"native stored entropy inverse mismatch");
+        candidates.push_back(std::move(wire));
+    }
+    return candidates;
+}
+S encode_binary_entropy(V raw){
+    S best;
+    for(const auto& stored_wire:binary_entropy_stored_candidates(raw)){
+        V body=V(stored_wire).substr(5);
         for(unsigned codec:{0u,1u,2u,21u}){
             auto stored=encode_outer(codec,body);if(codec&&stored.size()>=body.size())continue;
             S wire;put(wire,codec,1);put(wire,body.size(),4);wire+=stored;

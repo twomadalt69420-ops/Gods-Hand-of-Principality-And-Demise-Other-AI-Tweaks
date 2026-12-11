@@ -4,6 +4,11 @@
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
+        if(argc==8&&std::string_view(argv[1])=="--embed-v2"){
+            auto r=ghx::research::GhxoReader::embed_v2(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),std::string_view(argv[7])=="force");
+            auto& a=r.archive;
+            std::cout<<a.notes<<' '<<a.blocks<<' '<<a.prefix_bytes<<' '<<a.index_bytes<<' '<<a.total_bytes<<' '<<a.record_sha256<<' '<<r.indexed_blocks<<' '<<r.indexed_notes<<'\n';return 0;
+        }
         if(argc==6&&std::string_view(argv[1])=="--embed-v1"){
             auto r=ghx::research::GhxoReader::embed_v1(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),std::stoull(argv[5]));
             std::cout<<r.notes<<' '<<r.blocks<<' '<<r.prefix_bytes<<' '<<r.index_bytes<<' '<<r.total_bytes<<' '<<r.record_sha256<<'\n';

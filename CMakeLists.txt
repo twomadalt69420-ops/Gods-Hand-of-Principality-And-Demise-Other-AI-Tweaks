@@ -252,7 +252,8 @@ if(GH_ENABLE_GHX)
     add_executable(ghx-embedded-ordinal-research-test
       tests/ghx_embedded_ordinal_research_test.cpp
       third_party/ghx/src/ghxo_research.cpp
-      third_party/ghx/src/compact_entropy_index_research.cpp)
+      third_party/ghx/src/compact_entropy_index_research.cpp
+      third_party/ghx/src/binary_entropy_research.cpp)
     target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ghx_reader OpenSSL::Crypto ZLIB::ZLIB)
   endif()
   target_link_libraries(gh_core PUBLIC ghx_reader)

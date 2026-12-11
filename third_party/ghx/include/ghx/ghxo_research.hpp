@@ -28,6 +28,9 @@ class GhxoReader {
     U page_offset(U);
     void load_page(U);
     Pair locator(U);
+    static U append_global_index(Reader&,const std::filesystem::path& candidate,
+                                 const std::filesystem::path& spool,U prefix_bytes,std::string_view prefix_hash,std::string_view record_hash,unsigned stride,U budget,unsigned version);
+
 public:
     struct Location { U block,first,count,headers; };
     // Optional bounded metadata acceleration, never a chart-size restriction.
@@ -42,6 +45,10 @@ public:
     // Research-only exact v1 wrapper. No overwriting an existing destination.
     static WriteReport embed_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
                                 unsigned stride=1024,U budget=default_note_budget);
+    struct V2Report { WriteReport archive;U indexed_blocks,indexed_notes; };
+    static V2Report embed_v2(const std::filesystem::path&,const std::filesystem::path&,
+                            unsigned global_stride,unsigned local_stride,U budget=default_note_budget,
+                            bool force_indexed=false);
     static void extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
                            U budget=default_note_budget);
     U notes() const;
