@@ -244,6 +244,11 @@ if(GH_ENABLE_GHX)
       third_party/ghx/src/multisymbol_entropy_research.cpp
       third_party/ghx/src/entropy_selection_research.cpp)
     target_link_libraries(ghx-binary-entropy-research-test PRIVATE ghx_reader)
+    add_executable(ghx-compact-entropy-index-test
+      tests/ghx_compact_entropy_index_test.cpp
+      third_party/ghx/src/compact_entropy_index_research.cpp
+      third_party/ghx/src/binary_entropy_research.cpp)
+    target_link_libraries(ghx-compact-entropy-index-test PRIVATE ghx_reader)
   endif()
   target_link_libraries(gh_core PUBLIC ghx_reader)
   target_compile_definitions(gh_core PUBLIC GH_ENABLE_GHX=1)

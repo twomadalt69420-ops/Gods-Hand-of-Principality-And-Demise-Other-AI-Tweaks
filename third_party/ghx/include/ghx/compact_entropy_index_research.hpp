@@ -1,0 +1,25 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <memory>
+#include <utility>
+namespace ghx::research {
+// Tag 43, research only. Owns the payload; construction verifies every
+// record and every checkpoint before any lookup can be performed.
+class CompactEntropyView {
+    struct Impl;
+    std::unique_ptr<Impl> p;
+public:
+    CompactEntropyView(std::string_view wire,std::size_t expected);
+    ~CompactEntropyView();
+    CompactEntropyView(const CompactEntropyView&)=delete;
+    CompactEntropyView& operator=(const CompactEntropyView&)=delete;
+    std::size_t notes() const;
+    unsigned stride() const;
+    std::pair<std::uint32_t,std::string> record_at(std::size_t ordinal) const;
+};
+// Convert a valid tag 40 payload to its unwrapped, indexed tag 43 body.
+std::string compact_entropy_index(std::string_view binary_payload,std::size_t expected,unsigned stride);
+}
