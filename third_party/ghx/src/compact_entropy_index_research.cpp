@@ -192,7 +192,7 @@ struct CompactEntropyView::Impl {
         Point q{columns[0].at(i),std::size_t(4+columns[1].at(i)),body.ctx?unsigned(columns[2].at(i)):0};
         need(q.state>=L&&q.state<L*256,"adaptive checkpoint state");return q;
     }
-    Impl(V input,std::size_t expected,bool adaptive_):wire(checked_wire(input,expected)),adaptive(adaptive_){
+    Impl(V input,std::size_t expected,bool adaptive_,bool authenticated):wire(checked_wire(input,expected)),adaptive(adaptive_){
         Cursor c{wire};stride=unsigned(c.le(4));auto n=c.le(4);
         need(valid_stride(stride)&&n>0&&n<=wire.size()-8,"compact header");
         auto data=c.take(std::size_t(n));body=parse(data,expected);index=V(wire).substr(c.pos);
@@ -209,7 +209,7 @@ struct CompactEntropyView::Impl {
             need(index.size()==(bits+7)/8,"compact table extent");
             if(bits%8)need((static_cast<unsigned char>(index.back())>>(bits%8))==0,"compact padding");
         }
-        verify_body(body,expected,[&](U i,const Point& q){
+        if(!authenticated)verify_body(body,expected,[&](U i,const Point& q){
             if(i&&i%stride==0){
                 const auto saved=point(std::size_t(i/stride-1));
                 need(saved.state==q.state&&saved.pos==q.pos&&saved.prev==(body.ctx?q.prev:0),"compact checkpoint mismatch");
@@ -217,7 +217,8 @@ struct CompactEntropyView::Impl {
         });
     }
 };
-CompactEntropyView::CompactEntropyView(V wire,std::size_t expected,bool adaptive):p(std::make_unique<Impl>(wire,expected,adaptive)){}
+CompactEntropyView::CompactEntropyView(V wire,std::size_t expected,bool adaptive):CompactEntropyView(wire,expected,adaptive,false){}
+CompactEntropyView::CompactEntropyView(V wire,std::size_t expected,bool adaptive,bool authenticated):p(std::make_unique<Impl>(wire,expected,adaptive,authenticated)){}
 CompactEntropyView::~CompactEntropyView()=default;
 std::size_t CompactEntropyView::notes() const{return std::size_t(p->body.rows);}
 unsigned CompactEntropyView::stride() const{return p->stride;}

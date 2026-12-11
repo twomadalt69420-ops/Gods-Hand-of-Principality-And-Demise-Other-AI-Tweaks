@@ -23,6 +23,13 @@ struct Hash {
     void update(V v){need(EVP_DigestUpdate(p.get(),v.data(),v.size())==1,"hash update");}
     S finish(){S s(32,'\0');unsigned n=0;need(EVP_DigestFinal_ex(p.get(),reinterpret_cast<unsigned char*>(s.data()),&n)==1&&n==32,"hash final");return s;}
 };
+std::array<unsigned char,32> frame_digest(unsigned codec,U count,U raw,V checksum,V packed){
+    Hash h;S fields;
+    for(U v:{U(codec),count,raw,U(packed.size())})for(unsigned j=0;j<8;++j)fields.push_back(char((v>>(8*j))&255));
+    h.update(fields);h.update(checksum);h.update(packed);
+    auto digest=h.finish();std::array<unsigned char,32> out{};
+    std::copy(digest.begin(),digest.end(),out.begin());return out;
+}
 S hex(V v){S s;for(unsigned char c:v){s+="0123456789abcdef"[c>>4];s+="0123456789abcdef"[c&15];}return s;}
 S record_header(std::uint32_t sec,std::size_t n){S s;for(U v:{U(sec),U(n)})for(unsigned i=0;i<4;++i)s.push_back(char((v>>(8*i))&255));return s;}
 S inflate_bounded(V data,std::size_t cap){
@@ -77,7 +84,7 @@ void GhxoReader::load_page(U i){
 GhxoReader::Pair GhxoReader::locator(U bucket){
     need(bucket<entries_,"GHO2 locator ordinal");load_page(bucket/256);return page_.at(std::size_t(bucket%256));
 }
-GhxoReader::GhxoReader(const std::filesystem::path& path,U budget):path_(path){
+GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authentication_budget):path_(path){
     physical_=std::filesystem::file_size(path_);mtime_=std::filesystem::last_write_time(path_);
     need(physical_>=60+136+24&&physical_<=U(std::numeric_limits<std::streamoff>::max()),"GHXO physical extent");
     // Parse the fixed trailer before constructing the bounded ordinary reader.
@@ -100,6 +107,11 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget):path_(path){
     };
     need(hash_range(0,prefix_)==header.substr(32,32),"GHXO prefix digest");
     need(hash_range(prefix_+96,index_-128)==bytes(prefix_+index_-32,32),"GHO2 index digest");
+    authenticate_=reader_->blocks()<=authentication_budget/sizeof(VerifiedFrame)&&authentication_budget!=0;
+    if(authenticate_){
+        verified_.reserve(reader_->blocks());
+        if(authentication_bytes()>authentication_budget){std::vector<VerifiedFrame>().swap(verified_);authenticate_=false;}
+    }
     Hash records;U first=0,bucket=0,previous=0;bool have=false;
     reader_->validate_sections();
     for(std::size_t block=0;block<reader_->blocks();++block){
@@ -118,6 +130,7 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget):path_(path){
         }else reader_->visit_block(block,visit,budget-first);
         need(found==frame.count&&block_hash.finish()==frame.checksum,"GHXO raw block digest");
         U end=add(first,found);need(end<=notes(),"GHXO total");
+        if(authenticate_)verified_.push_back({first,found,frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed)});
         while(bucket<entries_&&bucket*U(stride_)<end){
             need(bucket*U(stride_)>=first&&locator(bucket)==Pair(block,first),"GHO2 locator mismatch");++bucket;
         }
@@ -125,15 +138,25 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget):path_(path){
     }
     auto hash=records.finish();need(first==notes()&&bucket==entries_&&hash==header.substr(64,32),"GHXO record digest");
     record_hash_=hex(hash);stable();page_.clear();page_id_=~U(0);
+    need(!authenticate_||verified_.size()==reader_->blocks(),"GHXO verified frame count");
 }
 U GhxoReader::notes() const{return reader_->declared_notes();}
 GhxoReader::Location GhxoReader::locate(U i){
     stable();if(i>=notes())throw std::out_of_range("GHXO note ordinal");
     auto [block,first]=locator(i/stride_);
+    const U bucket_start=(i/stride_)*U(stride_);
+    need(block<reader_->blocks()&&first<=bucket_start,"GHXO locator extent");
     for(U steps=1;steps<=stride_;++steps){
-        need(block<reader_->blocks(),"GHXO block ordinal");auto f=reader_->read_frame(std::size_t(block),notes()-first,false);
-        if(i-first<f.count){stable();return {block,first,f.count,steps};}
-        first+=f.count;++block;
+        need(block<reader_->blocks()&&first<=i,"GHXO block ordinal");
+        U count;
+        if(authenticate_){
+            const auto& proof=verified_.at(std::size_t(block));
+            need(proof.first==first,"GHXO locator differs from verified frame");
+            count=proof.count;
+        }else count=reader_->read_frame(std::size_t(block),notes()-first,false).count;
+        if(steps==1)need(bucket_start-first<count,"GHXO locator bucket mismatch");
+        if(i-first<count){stable();return {block,first,count,steps};}
+        first+=count;++block;
     }
     throw std::runtime_error("GHXO header bound");
 }
@@ -142,12 +165,30 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
     if(!cache_count_||i<cache_first_||i-cache_first_>=cache_count_){
         auto loc=locate(i);auto frame=reader_->read_frame(std::size_t(loc.block),loc.count);
         cache_count_=0;entropy_.reset();raw_.clear();offsets_.clear();
+        need(frame.count==loc.count,"GHXO cold frame count");
+        if(authenticate_){
+            const auto& proof=verified_.at(std::size_t(loc.block));
+            need(proof.first==loc.first&&proof.count==loc.count&&
+                 proof.digest==frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed),
+                 "GHXO cold frame differs from verified bytes");
+        }
         if(version_==2&&(frame.codec==43||frame.codec==44)){
-            auto view=std::make_unique<CompactEntropyView>(frame.packed,frame.raw_size,frame.codec==44);
-            Hash h;view->visit_records([&](std::uint32_t s,V j){h.update(record_header(s,j.size()));h.update(j);});
-            need(view->notes()==loc.count&&h.finish()==frame.checksum,"GHXO cold entropy digest");entropy_=std::move(view);
+            std::unique_ptr<CompactEntropyView> view;
+            if(authenticate_){
+                view.reset(new CompactEntropyView(frame.packed,frame.raw_size,frame.codec==44,true));
+                ++authenticated_loads_;
+            }else{
+                view=std::make_unique<CompactEntropyView>(frame.packed,frame.raw_size,frame.codec==44);
+                Hash h;view->visit_records([&](std::uint32_t s,V j){h.update(record_header(s,j.size()));h.update(j);});
+                need(h.finish()==frame.checksum,"GHXO cold entropy digest");++replayed_loads_;
+            }
+            need(view->notes()==loc.count,"GHXO cold entropy count");entropy_=std::move(view);
         }else{
-            raw_=reader_->read_verified_raw_block(std::size_t(loc.block),loc.count);
+            if(authenticate_){
+                raw_=frame.codec==27?decode_trained(frame.packed,frame.raw_size,reader_->model_bank()):
+                    decode_block(frame.codec,frame.packed,frame.raw_size);
+                Hash h;h.update(raw_);need(raw_.size()==frame.raw_size&&h.finish()==frame.checksum,"GHXO ordinary raw digest");
+            }else raw_=reader_->read_verified_raw_block(std::size_t(loc.block),loc.count);
             std::size_t p=0;while(p<raw_.size()){offsets_.push_back(p);p+=8+std::size_t(le(raw_,p+4,4));}
             need(p==raw_.size()&&offsets_.size()==loc.count,"GHXO raw offsets");
         }

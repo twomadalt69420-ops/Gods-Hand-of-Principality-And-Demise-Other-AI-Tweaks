@@ -13,6 +13,10 @@ class GhxoReader {
     U physical_=0,prefix_=0,index_=0,entries_=0,pages_=0,directory_=0;
     std::filesystem::file_time_type mtime_;
     std::string record_hash_;
+    struct VerifiedFrame {U first,count;std::array<unsigned char,32> digest;};
+    std::vector<VerifiedFrame> verified_;
+    bool authenticate_=false;
+    U authenticated_loads_=0,replayed_loads_=0;
     using Pair=std::pair<U,U>;
     std::vector<Pair> page_;
     U page_id_=~U(0),cache_first_=0,cache_count_=0;
@@ -26,7 +30,14 @@ class GhxoReader {
     Pair locator(U);
 public:
     struct Location { U block,first,count,headers; };
-    explicit GhxoReader(const std::filesystem::path&,U budget=default_note_budget);
+    // Optional bounded metadata acceleration, never a chart-size restriction.
+    // Zero disables the table and keeps sequential verification on cold loads.
+    explicit GhxoReader(const std::filesystem::path&,U budget=default_note_budget,
+                        U authentication_bytes=64ull*1024*1024);
+    bool authenticated() const noexcept{return authenticate_;}
+    U authentication_bytes() const noexcept{return U(verified_.capacity())*sizeof(VerifiedFrame);}
+    U authenticated_loads() const noexcept{return authenticated_loads_;}
+    U replayed_loads() const noexcept{return replayed_loads_;}
     U notes() const;
     unsigned version() const noexcept{return version_;}
     unsigned stride() const noexcept{return stride_;}
