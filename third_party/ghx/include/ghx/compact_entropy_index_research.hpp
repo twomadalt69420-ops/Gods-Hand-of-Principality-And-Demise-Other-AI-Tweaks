@@ -8,6 +8,8 @@
 namespace ghx::research {
 // Tag 43, research only. Owns the payload; construction verifies every
 // record and every checkpoint before any lookup can be performed.
+// Verification retains only constant-size state in addition to the owned
+// compressed payload; it does not allocate the decoded record or ID stream.
 class CompactEntropyView {
     struct Impl;
     std::unique_ptr<Impl> p;

@@ -60,6 +60,49 @@ def main():
                         row=dict(case=case,notes=n,stride=stride,precision=p0,context=ctx,
                                  compact_bytes=len(expected),record_sha256=digest(raw_path),**result)
                         report["rows"].append(row);print(json.dumps(row),flush=True)
+            # Build structurally valid index tables for malformed entropy bodies.
+            # The replay can terminate correctly and every checkpoint can match,
+            # while the original model/first-use/extent invariant is still false.
+            # This specifically tests the new streaming canonical verifier.
+            def make_body(ids,keys,p0,ctx,f):
+                table=b"".join(struct.pack("<I",len(key))+key for key in keys)
+                stream=binary.encode_ids(ids,p0,f,ctx)
+                return binary.HEAD.pack(p0,ctx,len(ids),*f)+table+stream,stream
+            keys=(struct.pack("<I",0)+b"[0,1,0]",struct.pack("<I",2)+b"[0,2,0]")
+            ids=bytes([0,1])*512
+            raw=b"".join(key[:4]+struct.pack("<I",len(key)-4)+key[4:] for key in (keys[i] for i in ids))
+            raw_path.write_bytes(raw)
+            for name,bad_ids,f in (
+                ("noncanonical_frequencies",ids,(2047,2047)),
+                ("first_key_one",bytes([1,0])*512,binary.train(bytes([1,0])*512,12,0)),
+                ("unused_key",bytes(1024),binary.train(bytes(1024),12,0)),
+            ):
+                body,stream=make_body(bad_ids,keys,12,0,f)
+                for stride in indexed.STRIDES:
+                    points=indexed.checkpoints(stream,len(bad_ids),12,f,0,stride)
+                    packed=compact.pack_points(points,stream,0)
+                    wire=indexed.HEADER.pack(stride,len(body))+body+packed
+                    wire_path.write_bytes(wire)
+                    call("--check",raw_path,wire_path,queries="0",ok=False)
+                    binary_path.write_bytes(binary.OUTER.pack(0,len(body))+body)
+                    call("--compact",raw_path,binary_path,out,stride,ok=False)
+                print(json.dumps({"malformed_model_rejected":name}),flush=True)
+            # Valid tiny blocks have no checkpoint entries at any supported stride.
+            tiny_ids=bytes([0,1])
+            tiny=b"".join(key[:4]+struct.pack("<I",len(key)-4)+key[4:] for key in keys)
+            raw_path.write_bytes(tiny)
+            for original,info in binary.candidates(tiny):
+                for stride in indexed.STRIDES:
+                    binary_path.write_bytes(original)
+                    call("--compact",raw_path,binary_path,out,stride)
+                    wire=out.read_bytes()
+                    if compact.View(wire,len(tiny)).verify()!=tiny:
+                        raise RuntimeError("tiny wrapped conversion mismatch")
+                    wire_path.write_bytes(wire)
+                    call("--check",raw_path,wire_path,queries="0 1")
+            # A valid body with the wrong expected decoded extent is rejected.
+            raw_path.write_bytes(tiny[:-1])
+            call("--check",raw_path,wire_path,queries="0",ok=False)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

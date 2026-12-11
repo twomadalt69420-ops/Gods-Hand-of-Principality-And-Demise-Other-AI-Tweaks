@@ -1,10 +1,9 @@
 #include "ghx/compact_entropy_index_research.hpp"
-#include "ghx/binary_entropy_research.hpp"
 #include "ghx/codec.hpp"
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <stdexcept>
-#include <vector>
 
 namespace ghx::research {
 namespace {
@@ -53,7 +52,36 @@ S unwrapped(V payload){
     if(codec==21){S framed(1,'\0');framed.append(data);return decode_block(21,framed,n);}
     return decode_block(codec,data,n);
 }
-S wrap(V body){S wire(1,'\0');put(wire,body.size(),4);wire.append(body);return wire;}
+// One complete sequential verification, without retaining decoded records or
+// an ID array. The callback sees the exact decoder state before each symbol.
+template<class Before>
+void verify_body(const Body& b,std::size_t expected,Before before){
+    need(expected>0&&expected<=max_block,"compact expected extent");
+    std::array<std::array<U,2>,2> counts{};
+    auto q=b.initial();std::size_t produced=0;bool used_one=false;
+    for(U i=0;i<b.rows;++i){
+        before(i,q);
+        const auto model=b.ctx?q.prev:0;
+        b.step(q);
+        need(i!=0||q.prev==0,"invalid first compact key");
+        ++counts[model][q.prev];used_one|=q.prev!=0;
+        const auto extent=4+b.keys[q.prev].size(); // section + length + note
+        need(extent<=expected-produced,"compact output budget");
+        produced+=extent;
+    }
+    const U scale=U(1)<<b.p;
+    auto frequency=[&](const std::array<U,2>& row){
+        const U n=row[0]+row[1];
+        return n?std::max<U>(1,std::min<U>(scale-1,(row[0]*scale+n/2)/n)):scale/2;
+    };
+    const U f0=frequency(counts[0]),f1=b.ctx?frequency(counts[1]):f0;
+    need(q.state==L&&q.pos==b.stream.size()&&produced==expected&&used_one&&
+         b.f[0]==f0&&b.f[1]==f1,"compact termination or model mismatch");
+}
+S checked_wire(V input,std::size_t expected){
+    need(expected>0&&expected<=max_block&&input.size()>8&&input.size()<=max_block,"compact frame extent");
+    return S(input);
+}
 U packed_point(const Body& b,const Point& q){
     need(q.state>=L&&q.state<L*256&&q.pos>=4&&q.pos<=b.stream.size(),"invalid checkpoint state");
     return q.state|(U(q.pos-4)<<31)|(U(b.ctx?q.prev:0)<<(31+b.offset_bits()));
@@ -72,25 +100,19 @@ Point extract(const Body& b,V index,std::size_t j){
 }
 struct CompactEntropyView::Impl {
     S wire;Body body;V index;unsigned stride;
-    Impl(V input,std::size_t expected):wire(input){
-        need(expected>0&&expected<=max_block&&wire.size()>8&&wire.size()<=max_block,"compact frame extent");
+    Impl(V input,std::size_t expected):wire(checked_wire(input,expected)){
         Cursor c{wire};stride=unsigned(c.le(4));auto n=c.le(4);
         need(valid_stride(stride)&&n>0&&n<=wire.size()-8,"compact header");
         auto data=c.take(std::size_t(n));body=parse(data,expected);index=V(wire).substr(c.pos);
         const U count=(body.rows-1)/stride,bits=count*body.width();
         need(index.size()==(bits+7)/8,"compact table extent");
         if(bits%8)need((static_cast<unsigned char>(index.back())>>(bits%8))==0,"compact padding");
-        // Validate exact record extent, first-use order and canonical frequencies.
-        (void)decode_binary_entropy(wrap(data),expected);
-        auto q=body.initial();
-        for(U i=0;i<body.rows;++i){
+        verify_body(body,expected,[&](U i,const Point& q){
             if(i&&i%stride==0){
                 const auto saved=extract(body,index,std::size_t(i/stride-1));
                 need(saved.state==q.state&&saved.pos==q.pos&&saved.prev==(body.ctx?q.prev:0),"compact checkpoint mismatch");
             }
-            body.step(q);
-        }
-        need(q.state==L&&q.pos==body.stream.size(),"compact termination");
+        });
     }
 };
 CompactEntropyView::CompactEntropyView(V wire,std::size_t expected):p(std::make_unique<Impl>(wire,expected)){}
@@ -106,18 +128,19 @@ std::pair<std::uint32_t,S> CompactEntropyView::record_at(std::size_t i) const{
     return {section,S(key.data.substr(key.pos))};
 }
 S compact_entropy_index(V binary_payload,std::size_t expected,unsigned stride){
-    need(valid_stride(stride),"invalid stride");
-    (void)decode_binary_entropy(binary_payload,expected);
+    need(valid_stride(stride)&&expected>0&&expected<=max_block,"invalid stride or expected extent");
     S data=unwrapped(binary_payload);auto b=parse(data,expected);
-    S wire;put(wire,stride,4);put(wire,data.size(),4);wire+=data;
-    auto q=b.initial();U acc=0;unsigned used=0;
-    for(U i=0;i<b.rows;++i){
+    const U bits=((b.rows-1)/stride)*b.width();
+    need(data.size()+8+(bits+7)/8<=max_block,"compact payload budget");
+    S wire;wire.reserve(data.size()+8+std::size_t((bits+7)/8));
+    put(wire,stride,4);put(wire,data.size(),4);wire+=data;
+    U acc=0;unsigned used=0;
+    verify_body(b,expected,[&](U i,const Point& q){
         if(i&&i%stride==0){
             acc|=packed_point(b,q)<<used;used+=b.width();
             while(used>=8){wire.push_back(char(acc&255));acc>>=8;used-=8;}
         }
-        b.step(q);
-    }
+    });
     if(used)wire.push_back(char(acc));
     need(wire.size()<=max_block,"compact payload budget");
     CompactEntropyView checked(wire,expected);return wire;
