@@ -266,8 +266,8 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
     return {notes,blocks,size,index_bytes,total,hex(record_hash)};
 }
 GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,const std::filesystem::path& destination,
-                                                 unsigned global_stride,unsigned local_stride,U budget,bool force){
-    need(stride_ok(global_stride)&&stride_ok(local_stride),"GHXO v2 stride");absent(destination);
+                                                 unsigned global_stride,unsigned local_stride,U budget,bool force,std::size_t page_rows){
+    need(stride_ok(global_stride)&&stride_ok(local_stride)&&page_rows<=4096,"GHXO v2 stride or page rows");absent(destination);
     const U original_size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
     Stage stage(destination);const auto candidate=stage.dir/"candidate";const auto spool=stage.dir/"directory";
     U notes=0,blocks=0,indexed_notes=0,indexed_blocks=0;S expected,skeleton;
@@ -277,7 +277,7 @@ GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,co
         notes=reader.declared_notes();blocks=reader.blocks();need(notes<=budget,"GHXO v2 writer budget");
         skeleton=reader.chart_json();
         std::ofstream out(candidate,std::ios::binary|std::ios::trunc);need(bool(out),"GHXO v2 prefix open");
-        WriterOptions options;options.page_rows=reader.directory_page_rows();options.compact_blocks=true;options.max_notes=budget;
+        WriterOptions options;options.page_rows=page_rows?page_rows:reader.directory_page_rows();options.compact_blocks=true;options.max_notes=budget;
         Writer writer(out,options);Hash records;U seen=0;
         for(std::size_t i=0;i<reader.blocks();++i){
             auto block=reader.read_verified_block(i,budget-seen);
@@ -336,6 +336,43 @@ GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,co
     need(std::filesystem::file_size(source)==original_size&&std::filesystem::last_write_time(source)==time,"GHXO v2 source changed");
     std::filesystem::create_hard_link(candidate,destination);
     return {{notes,blocks,size,index_bytes,total,hex(expected)},indexed_blocks,indexed_notes};
+}
+GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::filesystem::path>& sources,
+        const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,bool force){
+    need(!sources.empty()&&stride_ok(max_global)&&stride_ok(max_local),"GHXO optimization configuration");
+    absent(destination);Stage stage(destination);
+    auto trial=stage.dir/"trial",best=stage.dir/"best";
+    OptimizationReport result{};bool have=false;S metadata,expected;U notes=0;
+    for(std::size_t source_index=0;source_index<sources.size();++source_index){
+        const auto& source=sources[source_index];Reader reader(source,false);
+        const auto source_metadata=reader.chart_json();
+        if(source_index==0){metadata=source_metadata;notes=reader.declared_notes();}
+        else need(source_metadata==metadata&&reader.declared_notes()==notes,"GHXO optimization source metadata differs");
+        std::vector<std::size_t> pages{16,64,reader.directory_page_rows()};
+        std::sort(pages.begin(),pages.end());pages.erase(std::unique(pages.begin(),pages.end()),pages.end());
+        for(auto page:pages)for(unsigned global:{256u,1024u,4096u})for(unsigned local:{256u,1024u,4096u}){
+            if(global>max_global||local>max_local)continue;
+            auto built=embed_v2(source,trial,global,local,budget,force,page);
+            need(built.archive.notes==notes&&built.archive.total_bytes==std::filesystem::file_size(trial),"GHXO optimization accounting");
+            if(!have)expected=built.archive.record_sha256;
+            else need(built.archive.record_sha256==expected,"GHXO optimization source records differ");
+            Candidate candidate{source_index,page,global,local,std::move(built)};
+            // Deterministic first minimum in source/page/global/local order.
+            if(!have||candidate.report.archive.total_bytes<result.winner.report.archive.total_bytes){
+                if(have)std::filesystem::remove(best);
+                std::filesystem::rename(trial,best);result.winner=candidate;have=true;
+            }else std::filesystem::remove(trial);
+            result.candidates.push_back(std::move(candidate));
+        }
+    }
+    need(have,"GHXO optimization no candidates");
+    {
+        GhxoReader check(best,budget,0);
+        need(check.record_hash()==expected&&check.reader_->chart_json()==metadata&&
+             check.notes()==notes&&std::filesystem::file_size(best)==result.winner.report.archive.total_bytes,
+             "GHXO optimization final identity");
+    }
+    std::filesystem::create_hard_link(best,destination);return result;
 }
 void GhxoReader::extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,U budget){
     absent(destination);Stage stage(destination);auto candidate=stage.dir/"prefix";

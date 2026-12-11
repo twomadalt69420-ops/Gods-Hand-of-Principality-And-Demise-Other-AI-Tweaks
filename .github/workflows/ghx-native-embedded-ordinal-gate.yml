@@ -13,6 +13,7 @@ on:
       - 'third_party/ghx/src/writer.cpp'
       - 'CMakeLists.txt'
       - 'tests/ghx_native_embedded_ordinal_gate.py'
+      - 'tests/ghx_native_ghxo_optimizer_gate.py'
       - 'tests/ghx_embedded_ordinal_research_test.cpp'
       - '.github/workflows/ghx-native-embedded-ordinal-gate.yml'
   workflow_dispatch:
@@ -38,8 +39,11 @@ jobs:
       - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DGH_GHX_BINARY_ENTROPY_RESEARCH=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/engine --target ghx-edit ghx-embedded-ordinal-research-test --parallel 2
       - run: python tests/ghx_native_embedded_ordinal_gate.py --engine build/engine --upstream upstream-ghx --out build/native-ghxo
+      - run: python tests/ghx_native_ghxo_optimizer_gate.py --engine build/engine --upstream upstream-ghx --out build/native-ghxo-optimizer
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: ghx-native-embedded-ordinal
-          path: build/native-ghxo/report.json
+          path: |
+            build/native-ghxo/report.json
+            build/native-ghxo-optimizer/report.json

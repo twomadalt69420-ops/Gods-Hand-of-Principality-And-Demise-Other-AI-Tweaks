@@ -20,6 +20,8 @@ def main():
     sys.path.insert(0,str(a.upstream.resolve()))
     import embedded_ordinal_index_research as v1
     import integrated_entropy_ordinal_research as v2
+    import ghx_paged as paged
+    import struct
     root=a.out.resolve();root.mkdir(parents=True)
     editor=a.engine.resolve()/"ghx-edit";binary=a.engine.resolve()/"ghx-embedded-ordinal-research-test"
     report={"status":"incomplete","rows":[]}
@@ -47,6 +49,18 @@ def main():
                 if layout=="grouped":args+=["--directory-groups",64]
                 run(editor,"--max-notes",n,src,"import-json",archive,*args)
                 before=digest(archive)
+                # Eligibility is per physical block, not per entire chart.
+                with paged.PagedReader(archive) as source_view:
+                    eligible=[]
+                    for j in range(source_view.block_count):
+                        tag,count,size,checksum,payload=source_view.block_payload(j)
+                        raw=source_view.decode_payload(tag,payload,size)
+                        pos=0;keys=set()
+                        for _ in range(count):
+                            section,length=struct.unpack_from("<II",raw,pos)
+                            keys.add((section,raw[pos+8:pos+8+length]));pos+=8+length
+                        if pos!=len(raw):raise RuntimeError("source framing")
+                        eligible.append((count,len(keys)))
                 for stride in (256,1024,4096):
                     native=folder/"native.ghxo";reference=folder/"reference.ghxo";extracted=folder/"extracted.ghx"
                     python_report=v1.embed(archive,reference,stride,n)
@@ -79,11 +93,15 @@ def main():
                     if count!=n or result[5]!=expected or total!=native.stat().st_size or total!=prefix+index+24:
                         raise RuntimeError("native v2 accounting")
                     if force and case in ("alternating","ternary") and indexed_notes!=n:raise RuntimeError("native v2 forced coverage")
-                    if case=="unique" and indexed_notes:raise RuntimeError("native v2 unique coverage")
+                    if indexed_notes>sum(count for count,k in eligible if 2<=k<=256):raise RuntimeError("ineligible indexed coverage")
                     with v2.View(native,n) as view:
                         if view.blocks!=blocks or view.record_hash.hex()!=expected:raise RuntimeError("native v2 identity")
                         tags=[view.reader.block_payload(i)[0] for i in range(view.blocks)]
                         if force and case=="ternary" and any(t!=45 for t in tags):raise RuntimeError("tag45 forced coverage")
+                        if len(tags)!=len(eligible):raise RuntimeError("partition changed")
+                        for tag,(count,k) in zip(tags,eligible):
+                            if (tag in (43,44) and k!=2) or (tag==45 and not 3<=k<=256):raise RuntimeError("indexed alphabet mismatch")
+                            if force and 2<=k<=256 and tag not in (43,44,45):raise RuntimeError("eligible forced block missing")
                         for i in [0,n-1,*range(0,n,256)]:
                             if view.record_at(i)!=records[i]:raise RuntimeError("native v2 Python inverse")
                     nq=[0,n-1,*range(0,n,256)]

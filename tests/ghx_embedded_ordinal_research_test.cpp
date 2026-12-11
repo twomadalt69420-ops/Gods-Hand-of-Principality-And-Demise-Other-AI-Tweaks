@@ -4,8 +4,18 @@
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
-        if(argc==8&&std::string_view(argv[1])=="--embed-v2"){
-            auto r=ghx::research::GhxoReader::embed_v2(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),std::string_view(argv[7])=="force");
+        if(argc>=8&&std::string_view(argv[1])=="--optimize-v2"){
+            std::string_view mode=argv[5];if(mode!="minimum"&&mode!="force")throw std::runtime_error("invalid mode");
+            std::vector<std::filesystem::path> sources;for(int j=7;j<argc;++j)sources.emplace_back(argv[j]);
+            auto r=ghx::research::GhxoReader::optimize_v2(sources,argv[2],static_cast<unsigned>(std::stoul(argv[3])),static_cast<unsigned>(std::stoul(argv[4])),std::stoull(argv[6]),mode=="force");
+            auto emit=[](const char* kind,const ghx::research::GhxoReader::Candidate& c){
+                auto& a=c.report.archive;
+                std::cout<<kind<<' '<<c.source_index<<' '<<c.page_rows<<' '<<c.global_stride<<' '<<c.local_stride<<' '<<a.notes<<' '<<a.blocks<<' '<<a.prefix_bytes<<' '<<a.index_bytes<<' '<<a.total_bytes<<' '<<a.record_sha256<<' '<<c.report.indexed_notes<<'\n';
+            };
+            for(const auto& c:r.candidates)emit("candidate",c);emit("winner",r.winner);return 0;
+        }
+        if((argc==8||argc==9)&&std::string_view(argv[1])=="--embed-v2"){
+            auto r=ghx::research::GhxoReader::embed_v2(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),std::string_view(argv[7])=="force",argc==9?std::stoull(argv[8]):0);
             auto& a=r.archive;
             std::cout<<a.notes<<' '<<a.blocks<<' '<<a.prefix_bytes<<' '<<a.index_bytes<<' '<<a.total_bytes<<' '<<a.record_sha256<<' '<<r.indexed_blocks<<' '<<r.indexed_notes<<'\n';return 0;
         }
