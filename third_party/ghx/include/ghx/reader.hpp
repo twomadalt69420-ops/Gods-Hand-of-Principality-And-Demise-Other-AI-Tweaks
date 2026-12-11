@@ -12,6 +12,7 @@
 #include <vector>
 
 namespace ghx {
+namespace research { class GhxoReader; }
 struct NoteRecord {
     std::uint32_t section;
     // Exact decoded JSON array, valid only during the callback.
@@ -100,13 +101,15 @@ public:
     std::uint64_t visit_all_addressed_parallel(const AddressedVisitor&,std::uint64_t budget,
         unsigned workers,std::size_t byte_budget,const SectionPageVisitor& sections={});
 private:
+    friend class research::GhxoReader;
+    Reader(const std::filesystem::path&,bool,std::uint64_t logical_size);
     struct Frame {
         unsigned codec;
         std::uint64_t count;
         std::size_t raw_size;
         std::string checksum,packed,header;
     };
-    Frame read_frame(std::size_t,std::uint64_t);
+    Frame read_frame(std::size_t,std::uint64_t,bool load_payload=true);
     std::uint64_t read_block(std::size_t,const NoteVisitor&,std::uint64_t,VerifiedBlock*,std::string* raw_result=nullptr);
     std::ifstream file_;
     unsigned revision_ = 1,wire_revision_=1;

@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 #include <memory>
+#include <functional>
 #include <utility>
 namespace ghx::research {
 // Tag 43, research only. Owns the payload; construction verifies every
@@ -21,6 +22,7 @@ public:
     CompactEntropyView& operator=(const CompactEntropyView&)=delete;
     std::size_t notes() const;
     unsigned stride() const;
+    void visit_records(const std::function<void(std::uint32_t,std::string_view)>&) const;
     std::pair<std::uint32_t,std::string> record_at(std::size_t ordinal) const;
 };
 // Convert a valid tag 40 payload to its unwrapped, indexed tag 43 body.

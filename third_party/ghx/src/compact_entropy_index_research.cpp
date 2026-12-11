@@ -221,6 +221,11 @@ CompactEntropyView::CompactEntropyView(V wire,std::size_t expected,bool adaptive
 CompactEntropyView::~CompactEntropyView()=default;
 std::size_t CompactEntropyView::notes() const{return std::size_t(p->body.rows);}
 unsigned CompactEntropyView::stride() const{return p->stride;}
+void CompactEntropyView::visit_records(const std::function<void(std::uint32_t,V)>& visitor) const{
+    auto q=p->body.initial();
+    for(U i=0;i<p->body.rows;++i){p->body.step(q);Cursor key{p->body.keys[q.prev]};
+        auto section=std::uint32_t(key.le(4));visitor(section,key.data.substr(key.pos));}
+}
 std::pair<std::uint32_t,S> CompactEntropyView::record_at(std::size_t i) const{
     if(i>=notes())throw std::out_of_range("note ordinal");
     const auto page=i/p->stride,local=i%p->stride;

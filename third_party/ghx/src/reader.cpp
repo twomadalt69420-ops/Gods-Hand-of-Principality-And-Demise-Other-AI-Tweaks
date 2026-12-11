@@ -252,11 +252,13 @@ void validate_events_json(V data) {
     auto root=parse(data);check(root.type==Node::Array,"expected events array");
     for(const auto& n:root.array)event_shape(n);
 }
-Reader::Reader(const std::filesystem::path& path,bool reuse_decoded_blocks):file_(path,std::ios::binary),reuse_decoded_blocks_(reuse_decoded_blocks) {
+Reader::Reader(const std::filesystem::path& path,bool reuse_decoded_blocks):Reader(path,reuse_decoded_blocks,0){}
+Reader::Reader(const std::filesystem::path& path,bool reuse_decoded_blocks,U logical_size):file_(path,std::ios::binary),reuse_decoded_blocks_(reuse_decoded_blocks) {
     check(bool(file_),"cannot open GHX");
     file_.seekg(0,std::ios::end);
     auto end=file_.tellg(); check(end>=std::streampos(60),"truncated GHX");
     U size=static_cast<U>(static_cast<std::streamoff>(end));
+    if(logical_size){check(logical_size>=60&&logical_size<=size,"invalid logical GHX extent");size=logical_size;}
     seek(file_,0); auto header=read(file_,8);
     auto revision=le(header,4,4);
     check(V(header).substr(0,4)=="GHX1" && (revision>=1 && revision<=8),"unsupported GHX header");
@@ -632,7 +634,7 @@ void VerifiedBlock::visit(const NoteVisitor& visitor) const {
         pos+=static_cast<std::size_t>(n);
     }
 }
-Reader::Frame Reader::read_frame(std::size_t index,U budget) {
+Reader::Frame Reader::read_frame(std::size_t index,U budget,bool load_payload) {
     check(index<blocks(),"block index out of range");
     U start=block_offset(index), end=index+1<blocks()?block_offset(index+1):manifest_offset_;
     check(end>=start&&end-start>=(revision_>=4?36u:53u),"truncated block");
@@ -655,7 +657,7 @@ Reader::Frame Reader::read_frame(std::size_t index,U budget) {
     }
     check(raw>0&&raw<=max_block&&stored>0&&stored<=max_block&&
           count>0&&count<=raw/8&&count<=budget,"invalid block sizes or budget");
-    auto packed=read(file_,static_cast<std::size_t>(stored));
+    auto packed=load_payload?read(file_,static_cast<std::size_t>(stored)):std::string{};
     check(codec!=27||revision_==5||revision_==7,"trained codec requires revision 5 or 7");
     return Frame{codec,count,static_cast<std::size_t>(raw),std::move(checksum),std::move(packed),std::move(header)};
 }

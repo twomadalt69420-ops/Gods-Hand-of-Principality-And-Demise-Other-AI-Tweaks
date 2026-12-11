@@ -1,0 +1,161 @@
+#include "ghx/ghxo_research.hpp"
+#include <openssl/evp.h>
+#include <zlib.h>
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+namespace ghx::research {
+namespace {
+using U=std::uint64_t;using S=std::string;using V=std::string_view;
+void need(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
+U le(V s,std::size_t p,unsigned n){
+    need(p<=s.size()&&n<=s.size()-p,"short GHXO integer");U v=0;
+    for(unsigned i=0;i<n;++i)v|=U(static_cast<unsigned char>(s[p+i]))<<(8*i);return v;
+}
+U add(U a,U b){need(b<=std::numeric_limits<U>::max()-a,"GHXO integer overflow");return a+b;}
+U mul(U a,U b){need(!a||b<=std::numeric_limits<U>::max()/a,"GHXO integer overflow");return a*b;}
+U ceildiv(U a,U b){return a/b+(a%b!=0);}
+bool stride_ok(U s){return s==256||s==1024||s==4096;}
+struct Hash {
+    std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> p{EVP_MD_CTX_new(),EVP_MD_CTX_free};
+    Hash(){need(p&&EVP_DigestInit_ex(p.get(),EVP_sha256(),nullptr)==1,"hash init");}
+    void update(V v){need(EVP_DigestUpdate(p.get(),v.data(),v.size())==1,"hash update");}
+    S finish(){S s(32,'\0');unsigned n=0;need(EVP_DigestFinal_ex(p.get(),reinterpret_cast<unsigned char*>(s.data()),&n)==1&&n==32,"hash final");return s;}
+};
+S hex(V v){S s;for(unsigned char c:v){s+="0123456789abcdef"[c>>4];s+="0123456789abcdef"[c&15];}return s;}
+S record_header(std::uint32_t sec,std::size_t n){S s;for(U v:{U(sec),U(n)})for(unsigned i=0;i<4;++i)s.push_back(char((v>>(8*i))&255));return s;}
+S inflate_bounded(V data,std::size_t cap){
+    S result(cap+1,'\0');z_stream z{};
+    need(inflateInit(&z)==Z_OK,"GHO2 inflate init");
+    z.next_in=reinterpret_cast<Bytef*>(const_cast<char*>(data.data()));z.avail_in=static_cast<uInt>(data.size());
+    z.next_out=reinterpret_cast<Bytef*>(result.data());z.avail_out=static_cast<uInt>(result.size());
+    auto r=inflate(&z,Z_FINISH);auto n=z.total_out;bool ok=r==Z_STREAM_END&&!z.avail_in&&n<=cap;
+    inflateEnd(&z);need(ok,"GHO2 compressed extent");result.resize(n);return result;
+}
+}
+void GhxoReader::stable() const{
+    need(std::filesystem::file_size(path_)==physical_&&std::filesystem::last_write_time(path_)==mtime_,"GHXO file changed");
+}
+S GhxoReader::bytes(U offset,std::size_t n){
+    need(offset<=physical_&&n<=physical_-offset&&offset<=U(std::numeric_limits<std::streamoff>::max()),"GHXO file extent");
+    auto& f=reader_->file_;f.clear();f.seekg(static_cast<std::streamoff>(offset));
+    S s(n,'\0');need(bool(f.read(s.data(),static_cast<std::streamsize>(n))),"GHXO short read");return s;
+}
+U GhxoReader::page_offset(U i){
+    need(i<=pages_,"GHO2 page ordinal");return le(bytes(add(directory_,mul(i,8)),8),0,8);
+}
+void GhxoReader::load_page(U i){
+    if(i==page_id_)return;
+    need(i<pages_,"GHO2 page ordinal");auto a=page_offset(i),b=page_offset(i+1);
+    U count=std::min<U>(256,entries_-i*256);
+    need(a>=96&&a<b&&b<=directory_-prefix_&&b-a<=1+count*16,"GHO2 page extent");
+    S wire=bytes(prefix_+a,std::size_t(b-a));unsigned mode=static_cast<unsigned char>(wire[0]);
+    V data(wire);data.remove_prefix(1);S expanded;
+    if(mode==1||mode==3){expanded=inflate_bounded(data,std::size_t(count*(mode==1?16:20)));data=expanded;}
+    std::vector<Pair> rows;rows.reserve(std::size_t(count));
+    if(mode<=1){
+        need(data.size()==count*16,"GHO2 raw page size");
+        for(U j=0;j<count;++j)rows.emplace_back(le(data,j*16,8),le(data,j*16+8,8));
+    }else if(mode==2||mode==3){
+        std::size_t p=0;auto var=[&](){
+            U v=0;for(unsigned j=0;j<10;++j){need(p<data.size(),"GHO2 short delta");auto c=static_cast<unsigned char>(data[p++]);
+                need(j!=9||c<=1,"GHO2 delta overflow");v|=U(c&127)<<(7*j);
+                if(c<128){need(!j||c,"GHO2 noncanonical delta");return v;}}
+            throw std::runtime_error("GHO2 unterminated delta");
+        };
+        U x=0,y=0;for(U j=0;j<count;++j){x=add(x,var());y=add(y,var());rows.emplace_back(x,y);}
+        need(p==data.size(),"GHO2 trailing delta");
+    }else if(mode==4){
+        need(data.size()==32,"GHO2 affine extent");auto x=le(data,0,8),y=le(data,8,8),dx=le(data,16,8),dy=le(data,24,8);
+        need(count!=1||(!dx&&!dy),"GHO2 singleton affine");
+        for(U j=0;j<count;++j)rows.emplace_back(add(x,mul(j,dx)),add(y,mul(j,dy)));
+    }else throw std::runtime_error("GHO2 page mode");
+    for(std::size_t j=1;j<rows.size();++j)need(rows[j].first>=rows[j-1].first&&rows[j].second>=rows[j-1].second,"GHO2 unordered page");
+    page_=std::move(rows);page_id_=i;
+}
+GhxoReader::Pair GhxoReader::locator(U bucket){
+    need(bucket<entries_,"GHO2 locator ordinal");load_page(bucket/256);return page_.at(std::size_t(bucket%256));
+}
+GhxoReader::GhxoReader(const std::filesystem::path& path,U budget):path_(path){
+    physical_=std::filesystem::file_size(path_);mtime_=std::filesystem::last_write_time(path_);
+    need(physical_>=60+136+24&&physical_<=U(std::numeric_limits<std::streamoff>::max()),"GHXO physical extent");
+    // Parse the fixed trailer before constructing the bounded ordinary reader.
+    std::ifstream trailer(path_,std::ios::binary);trailer.seekg(static_cast<std::streamoff>(physical_-24));
+    S tail(24,'\0');need(bool(trailer.read(tail.data(),24))&&V(tail).substr(0,4)=="GHXO","GHXO trailer");
+    version_=unsigned(le(tail,4,4));prefix_=le(tail,8,8);index_=le(tail,16,8);
+    need((version_==1||version_==2)&&prefix_>=60&&index_>=136&&add(add(prefix_,index_),24)==physical_,"GHXO trailer extent");
+    reader_.reset(new Reader(path_,false,prefix_));
+    need(bytes(physical_-24,24)==tail,"GHXO trailer changed");
+    if(version_==2)need(reader_->revision()==4&&!reader_->indexed(),"GHXO v2 layout");
+    auto header=bytes(prefix_,96);
+    need(V(header).substr(0,4)=="GHO2","GHO2 header");stride_=unsigned(le(header,4,4));
+    need(stride_ok(stride_)&&le(header,8,8)==notes()&&notes()<=budget&&le(header,16,8)==reader_->blocks()&&le(header,24,8)==prefix_,"GHO2 source counters");
+    entries_=ceildiv(notes(),stride_);pages_=ceildiv(entries_,256);
+    U table=mul(add(pages_,1),8);need(index_>=128&&table<=index_-128,"GHO2 directory extent");
+    directory_=prefix_+index_-32-table;
+    need(page_offset(0)==96&&page_offset(pages_)==directory_-prefix_,"GHO2 directory boundaries");
+    auto hash_range=[&](U pos,U count){
+        Hash h;while(count){auto n=std::size_t(std::min<U>(count,1u<<20));h.update(bytes(pos,n));pos+=n;count-=n;}return h.finish();
+    };
+    need(hash_range(0,prefix_)==header.substr(32,32),"GHXO prefix digest");
+    need(hash_range(prefix_+96,index_-128)==bytes(prefix_+index_-32,32),"GHO2 index digest");
+    Hash records;U first=0,bucket=0,previous=0;bool have=false;
+    reader_->validate_sections();
+    for(std::size_t block=0;block<reader_->blocks();++block){
+        auto frame=reader_->read_frame(block,budget-first);
+        U found=0;Hash block_hash;
+        auto visit=[&](const NoteRecord& note){
+            need((!have||note.section>=previous)&&note.section<reader_->sections()&&reader_->section_has_notes(note.section),"GHXO section order");
+            validate_note_json(note.json);auto h=record_header(note.section,note.json.size());
+            records.update(h);records.update(note.json);block_hash.update(h);block_hash.update(note.json);
+            ++found;previous=note.section;have=true;
+        };
+        if(version_==2&&(frame.codec==43||frame.codec==44)){
+            CompactEntropyView v(frame.packed,frame.raw_size,frame.codec==44);
+            need(v.notes()==frame.count,"GHXO entropy count");
+            v.visit_records([&](std::uint32_t s,V j){visit({s,j});});
+        }else reader_->visit_block(block,visit,budget-first);
+        need(found==frame.count&&block_hash.finish()==frame.checksum,"GHXO raw block digest");
+        U end=add(first,found);need(end<=notes(),"GHXO total");
+        while(bucket<entries_&&bucket*U(stride_)<end){
+            need(bucket*U(stride_)>=first&&locator(bucket)==Pair(block,first),"GHO2 locator mismatch");++bucket;
+        }
+        first=end;
+    }
+    auto hash=records.finish();need(first==notes()&&bucket==entries_&&hash==header.substr(64,32),"GHXO record digest");
+    record_hash_=hex(hash);stable();page_.clear();page_id_=~U(0);
+}
+U GhxoReader::notes() const{return reader_->declared_notes();}
+GhxoReader::Location GhxoReader::locate(U i){
+    stable();if(i>=notes())throw std::out_of_range("GHXO note ordinal");
+    auto [block,first]=locator(i/stride_);
+    for(U steps=1;steps<=stride_;++steps){
+        need(block<reader_->blocks(),"GHXO block ordinal");auto f=reader_->read_frame(std::size_t(block),notes()-first,false);
+        if(i-first<f.count){stable();return {block,first,f.count,steps};}
+        first+=f.count;++block;
+    }
+    throw std::runtime_error("GHXO header bound");
+}
+std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
+    stable();if(i>=notes())throw std::out_of_range("GHXO note ordinal");
+    if(!cache_count_||i<cache_first_||i-cache_first_>=cache_count_){
+        auto loc=locate(i);auto frame=reader_->read_frame(std::size_t(loc.block),loc.count);
+        cache_count_=0;entropy_.reset();raw_.clear();offsets_.clear();
+        if(version_==2&&(frame.codec==43||frame.codec==44)){
+            auto view=std::make_unique<CompactEntropyView>(frame.packed,frame.raw_size,frame.codec==44);
+            Hash h;view->visit_records([&](std::uint32_t s,V j){h.update(record_header(s,j.size()));h.update(j);});
+            need(view->notes()==loc.count&&h.finish()==frame.checksum,"GHXO cold entropy digest");entropy_=std::move(view);
+        }else{
+            raw_=reader_->read_verified_raw_block(std::size_t(loc.block),loc.count);
+            std::size_t p=0;while(p<raw_.size()){offsets_.push_back(p);p+=8+std::size_t(le(raw_,p+4,4));}
+            need(p==raw_.size()&&offsets_.size()==loc.count,"GHXO raw offsets");
+        }
+        cache_first_=loc.first;cache_count_=loc.count;
+    }
+    const auto local=std::size_t(i-cache_first_);std::pair<std::uint32_t,S> result;
+    if(entropy_)result=entropy_->record_at(local);
+    else{auto p=offsets_.at(local);result={std::uint32_t(le(raw_,p,4)),raw_.substr(p+8,std::size_t(le(raw_,p+4,4)))};}
+    stable();return result;
+}
+}
