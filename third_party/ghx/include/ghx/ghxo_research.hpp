@@ -14,6 +14,10 @@ class GhxoReader {
     U physical_=0,prefix_=0,index_=0,entries_=0,pages_=0,directory_=0;
     std::filesystem::file_time_type mtime_;
     std::string record_hash_;
+    // Invocation-local proof, created only after complete native validation.
+    // No serialized trust token and no public bypass of archive verification.
+    struct PrefixProof {U bytes,notes,blocks;std::string prefix_sha256,record_sha256;};
+    GhxoReader(const std::filesystem::path&,U budget,U authentication_bytes,const PrefixProof*);
     struct VerifiedFrame {U first,count;std::array<unsigned char,32> digest;};
     std::vector<VerifiedFrame> verified_;
     bool authenticate_=false;
@@ -47,7 +51,7 @@ public:
     // Research-only exact v1 wrapper. No overwriting an existing destination.
     static WriteReport embed_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
                                 unsigned stride=1024,U budget=default_note_budget);
-    struct V2Report { WriteReport archive;U indexed_blocks,indexed_notes; };
+    struct V2Report { WriteReport archive;U indexed_blocks,indexed_notes;std::string prefix_sha256; };
     static V2Report embed_v2(const std::filesystem::path&,const std::filesystem::path&,
                             unsigned global_stride,unsigned local_stride,U budget=default_note_budget,
                             bool force_indexed=false,std::size_t page_rows=0);
@@ -64,6 +68,7 @@ public:
         U prefix_builds=0,global_index_builds=0,reused_prefixes=0,avoided_prefix_bytes=0;
         U entropy_selection_passes=0,repage_passes=0,reused_frames=0;
         U model_generation_passes=0,model_block_generations=0,model_block_reuses=0;
+        U verified_prefix_reuses=0,avoided_record_visits=0;
     };
     // Finite exhaustive search of complete physical files. All sources must
     // represent identical ordered records and chart metadata.

@@ -144,7 +144,9 @@ void GhxoReader::load_page(U i){
 GhxoReader::Pair GhxoReader::locator(U bucket){
     need(bucket<entries_,"GHO2 locator ordinal");load_page(bucket/256);return page_.at(std::size_t(bucket%256));
 }
-GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authentication_budget):path_(path){
+GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authentication_budget)
+    :GhxoReader(path,budget,authentication_budget,nullptr){}
+GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authentication_budget,const PrefixProof* proof):path_(path){
     physical_=std::filesystem::file_size(path_);mtime_=std::filesystem::last_write_time(path_);
     need(physical_>=60+136+24&&physical_<=U(std::numeric_limits<std::streamoff>::max()),"GHXO physical extent");
     // Parse the fixed trailer before constructing the bounded ordinary reader.
@@ -165,8 +167,28 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
     auto hash_range=[&](U pos,U count){
         Hash h;while(count){auto n=std::size_t(std::min<U>(count,1u<<20));h.update(bytes(pos,n));pos+=n;count-=n;}return h.finish();
     };
-    need(hash_range(0,prefix_)==header.substr(32,32),"GHXO prefix digest");
+    const auto actual_prefix_hash=hash_range(0,prefix_);
+    need(actual_prefix_hash==header.substr(32,32),"GHXO prefix digest");
     need(hash_range(prefix_+96,index_-128)==bytes(prefix_+index_-32,32),"GHO2 index digest");
+    if(proof){
+        // A private optimizer proof binds the whole immutable prefix,
+        // including frame boundaries, compressed payloads and chart metadata.
+        // Never trust a digest supplied solely by the new wrapper.
+        need(!authentication_budget&&version_==2&&proof->bytes==prefix_&&proof->notes==notes()&&
+             proof->blocks==reader_->blocks()&&proof->prefix_sha256==hex(actual_prefix_hash)&&
+             proof->record_sha256==hex(header.substr(64,32)),"GHXO verified prefix proof mismatch");
+        U first=0,bucket=0;
+        for(std::size_t block=0;block<reader_->blocks();++block){
+            auto frame=reader_->read_frame(block,budget-first,false);
+            const U end=add(first,frame.count);need(end<=notes(),"GHXO proof note count");
+            while(bucket<entries_&&bucket*U(stride_)<end){
+                need(bucket*U(stride_)>=first&&locator(bucket)==Pair(block,first),"GHO2 proof locator mismatch");++bucket;
+            }
+            first=end;
+        }
+        need(first==notes()&&bucket==entries_,"GHXO proof locator coverage");
+        record_hash_=proof->record_sha256;stable();page_.clear();page_id_=~U(0);return;
+    }
     authenticate_=reader_->blocks()<=authentication_budget/sizeof(VerifiedFrame)&&authentication_budget!=0;
     if(authenticate_){
         verified_.reserve(reader_->blocks());
@@ -356,7 +378,7 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
     std::vector<V2Report> reports;reports.reserve(outputs.size());
     for(const auto& output:outputs){
         const auto& candidate=output.path;const auto spool=stage.dir/"directory";
-        const U size=std::filesystem::file_size(candidate);U index_bytes=0;
+        const U size=std::filesystem::file_size(candidate);U index_bytes=0;S prefix_digest;
         {
             Reader reader(candidate,false);
             need(reader.declared_notes()==notes&&reader.blocks()==blocks&&reader.chart_json()==skeleton,"GHXO v2 prefix metadata");
@@ -364,7 +386,8 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             S chunk(1u<<20,'\0');U left=size;
             while(left){auto n=std::size_t(std::min<U>(left,chunk.size()));
                 need(bool(in.read(chunk.data(),static_cast<std::streamsize>(n))),"GHXO v2 prefix hash extent");hash.update(V(chunk.data(),n));left-=n;}
-            index_bytes=append_global_index(reader,candidate,spool,size,hash.finish(),expected,global_stride,budget,2);
+            prefix_digest=hash.finish();
+            index_bytes=append_global_index(reader,candidate,spool,size,prefix_digest,expected,global_stride,budget,2);
         }
         const U total=add(add(size,index_bytes),24);
         {
@@ -372,7 +395,7 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             need(checked.version()==2&&checked.notes()==notes&&checked.record_hash()==hex(expected)&&
                  checked.reader_->chart_json()==skeleton&&std::filesystem::file_size(candidate)==total,"GHXO v2 final verification");
         }
-        reports.push_back({{notes,blocks,size,index_bytes,total,hex(expected)},output.indexed_blocks,output.indexed_notes});
+        reports.push_back({{notes,blocks,size,index_bytes,total,hex(expected)},output.indexed_blocks,output.indexed_notes,hex(prefix_digest)});
     }
     need(std::filesystem::file_size(source)==original_size&&std::filesystem::last_write_time(source)==time,"GHXO v2 source changed");
     // All candidates have passed before publication. Multi-output callers
@@ -402,7 +425,7 @@ GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,c
         need(seen==notes&&writer.finish(skeleton)==notes,"GHXO repage count");
         out.close();need(bool(out),"GHXO repage close");checked.stable();
     }
-    const U size=std::filesystem::file_size(candidate);U index_bytes=0;
+    const U size=std::filesystem::file_size(candidate);U index_bytes=0;S prefix_digest;
     {
         Reader reader(candidate,false);
         need(reader.declared_notes()==notes&&reader.blocks()==blocks&&reader.chart_json()==skeleton,"GHXO repage metadata");
@@ -410,7 +433,8 @@ GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,c
         S chunk(1u<<20,'\0');U left=size;
         while(left){auto n=std::size_t(std::min<U>(left,chunk.size()));
             need(bool(in.read(chunk.data(),static_cast<std::streamsize>(n))),"GHXO repage hash extent");hash.update(V(chunk.data(),n));left-=n;}
-        index_bytes=append_global_index(reader,candidate,spool,size,hash.finish(),expected,global_stride,budget,2);
+        prefix_digest=hash.finish();
+            index_bytes=append_global_index(reader,candidate,spool,size,prefix_digest,expected,global_stride,budget,2);
     }
     const U total=add(add(size,index_bytes),24);
     {
@@ -419,7 +443,7 @@ GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,c
              checked.reader_->chart_json()==skeleton&&std::filesystem::file_size(candidate)==total,"GHXO repage final identity");
     }
     std::filesystem::create_hard_link(candidate,destination);
-    return {{notes,blocks,size,index_bytes,total,expected_hex},indexed_blocks,indexed_notes};
+    return {{notes,blocks,size,index_bytes,total,expected_hex},indexed_blocks,indexed_notes,hex(prefix_digest)};
 }
 GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::filesystem::path>& sources,
         const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,bool force){
@@ -472,7 +496,8 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
                     in.seekg(static_cast<std::streamoff>(built.archive.prefix_bytes+32));
                     prefix_hash.resize(32);record_digest.resize(32);
                     need(bool(in.read(prefix_hash.data(),32))&&bool(in.read(record_digest.data(),32))&&
-                         hex(record_digest)==built.archive.record_sha256,"GHXO reusable prefix identity");
+                         hex(record_digest)==built.archive.record_sha256&&
+                         hex(prefix_hash)==built.prefix_sha256,"GHXO reusable prefix identity");
                     first_global=false;
                 }else{
                     // Only mutate the private trial, never the independent
@@ -489,12 +514,16 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
                     }
                     built.archive.total_bytes=add(add(prefix,built.archive.index_bytes),24);
                     {
-                        GhxoReader checked(trial,budget,0);
+                        const PrefixProof proof{prefix,built.archive.notes,built.archive.blocks,
+                                                built.prefix_sha256,built.archive.record_sha256};
+                        GhxoReader checked(trial,budget,0,&proof);
                         need(checked.version()==2&&checked.stride()==global&&checked.notes()==built.archive.notes&&
                              checked.record_hash()==built.archive.record_sha256&&checked.reader_->chart_json()==metadata&&
                              std::filesystem::file_size(trial)==built.archive.total_bytes,"GHXO reused prefix verification");
                     }
                     ++result.reused_prefixes;
+                    ++result.verified_prefix_reuses;
+                    result.avoided_record_visits=add(result.avoided_record_visits,built.archive.notes);
                     result.avoided_prefix_bytes=add(result.avoided_prefix_bytes,prefix);
                 }
                 ++result.global_index_builds;
@@ -519,7 +548,8 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
     }
     need(result.entropy_selection_passes+result.repage_passes==result.prefix_builds,"GHXO repage accounting");
     need(have&&result.global_index_builds==result.candidates.size()&&
-         result.prefix_builds+result.reused_prefixes==result.global_index_builds,"GHXO optimization accounting");
+         result.prefix_builds+result.reused_prefixes==result.global_index_builds&&
+         result.verified_prefix_reuses==result.reused_prefixes,"GHXO optimization accounting");
     std::sort(result.candidates.begin(),result.candidates.end(),[&](const Candidate& a,const Candidate& b){return order(a)<order(b);});
     {
         GhxoReader check(best,budget,0);
