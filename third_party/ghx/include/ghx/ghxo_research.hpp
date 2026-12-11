@@ -52,9 +52,14 @@ public:
                             unsigned global_stride,unsigned local_stride,U budget=default_note_budget,
                             bool force_indexed=false,std::size_t page_rows=0);
     struct Candidate {std::size_t source_index,page_rows;unsigned global_stride,local_stride;V2Report report;};
+private:
+    static V2Report repage_v2(const std::filesystem::path&,const std::filesystem::path&,
+                              unsigned global_stride,std::size_t page_rows,U budget);
+public:
     struct OptimizationReport {
         Candidate winner;std::vector<Candidate> candidates;
         U prefix_builds=0,global_index_builds=0,reused_prefixes=0,avoided_prefix_bytes=0;
+        U entropy_selection_passes=0,repage_passes=0,reused_frames=0;
     };
     // Finite exhaustive search of complete physical files. All sources must
     // represent identical ordered records and chart metadata.

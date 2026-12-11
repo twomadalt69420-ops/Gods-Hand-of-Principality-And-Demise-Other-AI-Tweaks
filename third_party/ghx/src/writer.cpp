@@ -544,6 +544,23 @@ void Writer::append_checkpoint_frame(V frame){
         p.publish(result);p.total+=count;p.previous=previous;
     }catch(...){p.failed=true;throw;}
 }
+void Writer::append_research_frame(unsigned tag,U count,std::size_t raw_size,V checksum,V payload){
+    auto& p=*impl_;
+    check(!p.finished&&!p.failed,"writer is closed");
+    try{
+        check(p.options.compact_blocks&&p.options.page_rows&&!p.options.indexed&&!p.options.models&&
+              !p.options.section_rows&&!p.options.directory_groups&&!p.options.checkpoint_encoder&&
+              !p.options.checkpoint_recover&&!p.options.checkpoint_commit,"invalid research replay layout");
+        check(tag<=255&&tag!=27&&count>0&&raw_size>0&&raw_size<=max_block&&count<=raw_size/8&&
+              count<=p.options.max_notes-p.total&&checksum.size()==32&&!payload.empty()&&payload.size()<=max_block,
+              "invalid research replay frame");
+        check(p.raw.empty()&&p.pending.empty(),"mixed research replay");
+        Result result;result.bytes="BLK1";result.bytes.push_back(char(tag));result.bytes.append(3,'\0');
+        le(result.bytes,count);le(result.bytes,raw_size);le(result.bytes,payload.size());
+        result.bytes.append(checksum);result.bytes.append(payload);
+        p.publish(result);p.total+=count;
+    }catch(...){p.failed=true;throw;}
+}
 void Writer::append_indexed_research_block(const VerifiedBlock& block,unsigned tag,V payload){
     auto& p=*impl_;
     check(!p.finished&&!p.failed,"writer is closed");

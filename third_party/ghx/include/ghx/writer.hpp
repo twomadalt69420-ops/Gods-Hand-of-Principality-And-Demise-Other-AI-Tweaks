@@ -58,6 +58,9 @@ private:
     // Research-only reframe of an already verified source block. The caller
     // verifies the replacement inverse and the finished research archive.
     void append_indexed_research_block(const VerifiedBlock&,unsigned,std::string_view);
+    // Private GHXO directory-only replay; caller verifies source and output.
+    // Must not be mixed with ordinary append operations.
+    void append_research_frame(unsigned,std::uint64_t,std::size_t,std::string_view,std::string_view);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

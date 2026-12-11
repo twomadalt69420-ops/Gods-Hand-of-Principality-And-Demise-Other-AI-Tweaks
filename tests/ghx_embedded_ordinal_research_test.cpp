@@ -13,7 +13,7 @@ int main(int argc,char** argv){
                 std::cout<<kind<<' '<<c.source_index<<' '<<c.page_rows<<' '<<c.global_stride<<' '<<c.local_stride<<' '<<a.notes<<' '<<a.blocks<<' '<<a.prefix_bytes<<' '<<a.index_bytes<<' '<<a.total_bytes<<' '<<a.record_sha256<<' '<<c.report.indexed_notes<<'\n';
             };
             for(const auto& c:r.candidates)emit("candidate",c);emit("winner",r.winner);
-            std::cerr<<"OPT "<<r.prefix_builds<<' '<<r.global_index_builds<<' '<<r.reused_prefixes<<' '<<r.avoided_prefix_bytes<<'\n';
+            std::cerr<<"OPT "<<r.prefix_builds<<' '<<r.global_index_builds<<' '<<r.reused_prefixes<<' '<<r.avoided_prefix_bytes<<' '<<r.entropy_selection_passes<<' '<<r.repage_passes<<' '<<r.reused_frames<<'\n';
             return 0;
         }
         if((argc==8||argc==9)&&std::string_view(argv[1])=="--embed-v2"){

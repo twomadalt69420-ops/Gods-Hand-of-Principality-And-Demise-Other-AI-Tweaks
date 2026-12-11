@@ -338,6 +338,47 @@ GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,co
     std::filesystem::create_hard_link(candidate,destination);
     return {{notes,blocks,size,index_bytes,total,hex(expected)},indexed_blocks,indexed_notes};
 }
+GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,const std::filesystem::path& destination,
+        unsigned global_stride,std::size_t page_rows,U budget){
+    need(stride_ok(global_stride)&&page_rows>0&&page_rows<=4096,"GHXO repage options");absent(destination);
+    Stage stage(destination);const auto candidate=stage.dir/"candidate",spool=stage.dir/"directory";
+    U notes=0,blocks=0,indexed_notes=0,indexed_blocks=0;S skeleton,expected,expected_hex;
+    {
+        GhxoReader checked(source,budget,0);need(checked.version()==2,"GHXO repage requires v2");
+        auto& reader=*checked.reader_;notes=checked.notes();blocks=reader.blocks();
+        skeleton=reader.chart_json();expected=checked.bytes(checked.prefix_+64,32);expected_hex=checked.record_hash();
+        need(hex(expected)==expected_hex,"GHXO repage source digest");
+        std::ofstream out(candidate,std::ios::binary|std::ios::trunc);need(bool(out),"GHXO repage open");
+        WriterOptions options;options.page_rows=page_rows;options.compact_blocks=true;options.max_notes=budget;
+        Writer writer(out,options);U seen=0;
+        for(std::size_t i=0;i<reader.blocks();++i){
+            auto frame=reader.read_frame(i,budget-seen);
+            writer.append_research_frame(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed);
+            if(frame.codec==43||frame.codec==44||frame.codec==45){++indexed_blocks;indexed_notes=add(indexed_notes,frame.count);}
+            seen=add(seen,frame.count);
+        }
+        need(seen==notes&&writer.finish(skeleton)==notes,"GHXO repage count");
+        out.close();need(bool(out),"GHXO repage close");checked.stable();
+    }
+    const U size=std::filesystem::file_size(candidate);U index_bytes=0;
+    {
+        Reader reader(candidate,false);
+        need(reader.declared_notes()==notes&&reader.blocks()==blocks&&reader.chart_json()==skeleton,"GHXO repage metadata");
+        Hash hash;std::ifstream in(candidate,std::ios::binary);need(bool(in),"GHXO repage hash open");
+        S chunk(1u<<20,'\0');U left=size;
+        while(left){auto n=std::size_t(std::min<U>(left,chunk.size()));
+            need(bool(in.read(chunk.data(),static_cast<std::streamsize>(n))),"GHXO repage hash extent");hash.update(V(chunk.data(),n));left-=n;}
+        index_bytes=append_global_index(reader,candidate,spool,size,hash.finish(),expected,global_stride,budget,2);
+    }
+    const U total=add(add(size,index_bytes),24);
+    {
+        GhxoReader checked(candidate,budget,0);
+        need(checked.version()==2&&checked.notes()==notes&&checked.record_hash()==expected_hex&&
+             checked.reader_->chart_json()==skeleton&&std::filesystem::file_size(candidate)==total,"GHXO repage final identity");
+    }
+    std::filesystem::create_hard_link(candidate,destination);
+    return {{notes,blocks,size,index_bytes,total,expected_hex},indexed_blocks,indexed_notes};
+}
 GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::filesystem::path>& sources,
         const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,bool force){
     need(!sources.empty()&&stride_ok(max_global)&&stride_ok(max_local),"GHXO optimization configuration");
@@ -352,13 +393,25 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
         else need(source_metadata==metadata&&reader.declared_notes()==notes,"GHXO optimization source metadata differs");
         std::vector<std::size_t> pages{16,64,reader.directory_page_rows()};
         std::sort(pages.begin(),pages.end());pages.erase(std::unique(pages.begin(),pages.end()),pages.end());
-        for(auto page:pages)for(unsigned local:{256u,1024u,4096u}){
+        for(unsigned local:{256u,1024u,4096u}){
             if(local>max_local)continue;
+            bool first_page=true;
+            for(auto page:pages){
             V2Report built{};S prefix_hash,record_digest;bool first_global=true;
             for(unsigned global:{256u,1024u,4096u}){
                 if(global>max_global)continue;
                 if(first_global){
-                    built=embed_v2(source,trial,global,local,budget,force,page);
+                    if(first_page){
+                        built=embed_v2(source,trial,global,local,budget,force,page);
+                        ++result.entropy_selection_passes;
+                        first_page=false;
+                    }else{
+                        const auto next=stage.dir/"repage";
+                        built=repage_v2(trial,next,global,page,budget);
+                        std::filesystem::remove(trial);std::filesystem::rename(next,trial);
+                        ++result.repage_passes;
+                        result.reused_frames=add(result.reused_frames,built.archive.blocks);
+                    }
                     ++result.prefix_builds;
                     // The newly written wrapper has already passed complete
                     // native verification. Retain its exact prefix identity.
@@ -409,9 +462,11 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
                 }
                 result.candidates.push_back(std::move(candidate));
             }
+            }
             std::filesystem::remove(trial);
         }
     }
+    need(result.entropy_selection_passes+result.repage_passes==result.prefix_builds,"GHXO repage accounting");
     need(have&&result.global_index_builds==result.candidates.size()&&
          result.prefix_builds+result.reused_prefixes==result.global_index_builds,"GHXO optimization accounting");
     std::sort(result.candidates.begin(),result.candidates.end(),[&](const Candidate& a,const Candidate& b){return order(a)<order(b);});

@@ -25,10 +25,11 @@ def main():
         if r.returncode!=(0 if ok else 1):raise RuntimeError(f"native result {r.returncode}: {r.stderr[-1000:]}")
         lines=r.stdout.strip().splitlines()
         if with_stats:
-            tag,prefixes,indices,reused,avoided=r.stderr.strip().split()
+            tag,prefixes,indices,reused,avoided,selections,repage,frames=r.stderr.strip().split()
             if tag!="OPT":raise RuntimeError("missing optimization counters")
             return lines,dict(prefix_builds=int(prefixes),global_index_builds=int(indices),
-                              reused_prefixes=int(reused),avoided_prefix_bytes=int(avoided))
+                              reused_prefixes=int(reused),avoided_prefix_bytes=int(avoided),
+                              entropy_selection_passes=int(selections),repage_passes=int(repage),reused_frames=int(frames))
         return lines
     def parse(line):
         kind,source,page,g,l,n,b,prefix,index,total,sha,indexed=line.split()
@@ -61,7 +62,9 @@ def main():
                 order=lambda c:(c["source"],c["page"],c["global_stride"],c["local_stride"])
                 if candidates!=sorted(candidates,key=order):raise RuntimeError("candidate order changed")
                 expected_avoided=sum(c["prefix"] for c in candidates if c["global_stride"]!=256)
-                if stats!=dict(prefix_builds=8,global_index_builds=16,reused_prefixes=8,avoided_prefix_bytes=expected_avoided):
+                expected_frames=sum(c["blocks"] for c in candidates if c["page"]==64 and c["global_stride"]==256)
+                if stats!=dict(prefix_builds=8,global_index_builds=16,reused_prefixes=8,avoided_prefix_bytes=expected_avoided,
+                               entropy_selection_passes=4,repage_passes=4,reused_frames=expected_frames):
                     raise RuntimeError("prefix reuse counters")
                 best=min(candidates,key=lambda c:c["total"])
                 if dict(winner,kind="candidate")!=best:raise RuntimeError("minimum or tie rule")
