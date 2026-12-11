@@ -542,6 +542,44 @@ def main():
             if budget==1:assert cached["checkpoint_restore_cache_hits"]==cached["checkpoint_restore_cache_hit_bytes"]==0
             else:assert cached["checkpoint_restore_cache_hits"]>0 and cached["checkpoint_restore_cache_hit_bytes"]>0
             opt.unlink()
+        # Independent LRU/admission oracle for the real shared recipes.
+        # The first grouped family has identical note-region bytes but
+        # different directory suffixes. Use a deliberately small budget.
+        ordered=sorted(recipes,key=lambda r:int(r.parent.name.split("-")[-1]))
+        _,split=struct.unpack_from("<QQ",ordered[0].read_bytes(),8)
+        budget=min(split-8,1048576)
+        assert budget>0
+        def cache_oracle(policy):
+            retained={};held=peak=hits=hit_bytes=bypasses=bypass_bytes=0
+            for recipe in ordered:
+                data=recipe.read_bytes()
+                size,split=struct.unpack_from("<QQ",data,8)
+                offset=8;pos=32
+                for extent in (split-8,size-split):
+                    while extent:
+                        n=min(extent,1048576);digest=data[pos:pos+32];pos+=32
+                        admit=(policy=="lru" or size-8<=budget or
+                               (offset+n<=split and offset-8+n<=budget))
+                        if n<=budget and digest in retained:
+                            assert retained.pop(digest)==n
+                            retained[digest]=n;hits+=1;hit_bytes+=n
+                        elif n>budget or not admit:
+                            bypasses+=1;bypass_bytes+=n
+                        else:
+                            while retained and (held+n>budget or len(retained)>=4096):
+                                held-=retained.pop(next(iter(retained)))
+                            retained[digest]=n;held+=n;peak=max(peak,held)
+                        offset+=n;extent-=n
+                assert offset==size and pos==len(data)-32
+            return hits,hit_bytes,peak,bypasses,bypass_bytes
+        fields=("checkpoint_restore_cache_hits","checkpoint_restore_cache_hit_bytes","checkpoint_restore_cache_peak_bytes","checkpoint_restore_cache_bypasses","checkpoint_restore_cache_bypass_bytes")
+        for policy in ("prefix","lru"):
+            report=json.loads(call(*args,"--restore-object-cache-bytes",budget,"--restore-object-cache-policy",policy))
+            assert report["valid"] and opt.read_bytes()==ref.read_bytes()
+            assert tuple(report[k] for k in fields)==cache_oracle(policy)
+            if policy=="prefix":assert report["checkpoint_restore_cache_hits"]>0 and report["checkpoint_restore_cache_bypasses"]>0
+            opt.unlink()
+        call(*args,"--restore-object-cache-policy","invalid",ok=False)
         call(src,"optimize-json",opt,"--restore-object-cache-bytes",1048576,ok=False)
         assert not opt.exists()
         recipe=recipes[0];saved=recipe.read_bytes();recipe.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
