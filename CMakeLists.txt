@@ -9,6 +9,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(GH_ENABLE_GHX "Experimental native GHX chart reader (extra dependencies)" OFF)
+option(GH_GHX_BINARY_ENTROPY_RESEARCH "Build isolated binary entropy research test" OFF)
+if(GH_GHX_BINARY_ENTROPY_RESEARCH AND NOT GH_ENABLE_GHX)
+  message(FATAL_ERROR "GH_GHX_BINARY_ENTROPY_RESEARCH requires GH_ENABLE_GHX")
+endif()
 option(GH_BUILD_GAME "Build the game executable (needs raylib)" ON)
 # The build for older Windows PCs (issue #36): Windows Vista on, 32-bit
 # included, and graphics cards with OpenGL 2.1 only (Intel GMA / HD 2000-3000,
@@ -232,6 +236,13 @@ if(GH_ENABLE_GHX)
   add_library(ghx_reader STATIC third_party/ghx/src/codec.cpp third_party/ghx/src/reader.cpp third_party/ghx/src/temporal.cpp third_party/ghx/src/encoder.cpp third_party/ghx/src/writer.cpp third_party/ghx/src/import.cpp)
   target_include_directories(ghx_reader PUBLIC third_party/ghx/include PRIVATE ${GH_RAPIDJSON_INCLUDE_DIR})
   target_link_libraries(ghx_reader PRIVATE Threads::Threads ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA OpenSSL::Crypto gh_zstd)
+  if(GH_GHX_BINARY_ENTROPY_RESEARCH)
+    # Research code is linked only to this opt-in executable.
+    add_executable(ghx-binary-entropy-research-test
+      tests/ghx_binary_entropy_research_test.cpp
+      third_party/ghx/src/binary_entropy_research.cpp)
+    target_link_libraries(ghx-binary-entropy-research-test PRIVATE ghx_reader)
+  endif()
   target_link_libraries(gh_core PUBLIC ghx_reader)
   target_compile_definitions(gh_core PUBLIC GH_ENABLE_GHX=1)
   target_sources(gh_core PRIVATE src/ghx_paged.cpp src/ghx_paged_session.cpp src/session_paged.cpp src/ghx_view.cpp src/ghx_editor.cpp)
