@@ -38,6 +38,12 @@ public:
     U authentication_bytes() const noexcept{return U(verified_.capacity())*sizeof(VerifiedFrame);}
     U authenticated_loads() const noexcept{return authenticated_loads_;}
     U replayed_loads() const noexcept{return replayed_loads_;}
+    struct WriteReport { U notes,blocks,prefix_bytes,index_bytes,total_bytes;std::string record_sha256; };
+    // Research-only exact v1 wrapper. No overwriting an existing destination.
+    static WriteReport embed_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
+                                unsigned stride=1024,U budget=default_note_budget);
+    static void extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
+                           U budget=default_note_budget);
     U notes() const;
     unsigned version() const noexcept{return version_;}
     unsigned stride() const noexcept{return stride_;}

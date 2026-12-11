@@ -32,6 +32,10 @@ def main():
         tag,enabled,allocated,fast,slow=result.stderr.strip().split()
         if tag!="AUTH":raise RuntimeError("missing auth counters")
         return result.stdout.splitlines(),dict(enabled=int(enabled),bytes=int(allocated),fast=int(fast),slow=int(slow))
+    def writer(*args,ok=True):
+        result=subprocess.run([str(binary),*map(str,args)],text=True,capture_output=True,timeout=300)
+        if result.returncode!=(0 if ok else 1):raise RuntimeError(f"writer result {result.returncode}: {result.stderr[-1000:]}")
+        return result.stdout.strip()
     try:
         n=4096
         for case in ("alternating","mixed","unique"):
@@ -43,6 +47,31 @@ def main():
                 if layout=="grouped":args+=["--directory-groups",64]
                 run(editor,"--max-notes",n,src,"import-json",archive,*args)
                 before=digest(archive)
+                for stride in (256,1024,4096):
+                    native=folder/"native.ghxo";reference=folder/"reference.ghxo";extracted=folder/"extracted.ghx"
+                    python_report=v1.embed(archive,reference,stride,n)
+                    result=writer("--embed-v1",archive,native,stride,n).split()
+                    count,blocks,prefix,index,total=map(int,result[:5])
+                    if count!=n or result[5]!=expected or total!=native.stat().st_size or total!=prefix+index+24 or prefix!=archive.stat().st_size:
+                        raise RuntimeError("native writer accounting")
+                    if native.read_bytes()[:prefix]!=archive.read_bytes():raise RuntimeError("native prefix differs")
+                    with v1.View(native,n) as view,v1.View(reference,n) as oracle:
+                        if view.blocks!=blocks or view.record_hash.hex()!=expected:raise RuntimeError("native writer identity")
+                        for i in [0,n-1,*range(0,n,stride)]:
+                            if view.locate(i)!=oracle.locate(i) or view.record_at(i)!=records[i]:
+                                raise RuntimeError("native writer Python inverse")
+                    writer("--extract-v1",native,extracted,n)
+                    if extracted.read_bytes()!=archive.read_bytes():raise RuntimeError("native extraction differs")
+                    native_hash=digest(native)
+                    writer("--embed-v1",archive,native,stride,n,ok=False)
+                    writer("--extract-v1",native,extracted,n,ok=False)
+                    writer("--embed-v1",archive,folder/"rejected.ghxo",stride,n-1,ok=False)
+                    if (folder/"rejected.ghxo").exists() or digest(native)!=native_hash or digest(extracted)!=before:
+                        raise RuntimeError("native publication changed existing output")
+                    report["rows"].append(dict(case=case,layout=layout,writer=True,stride=stride,
+                        notes=n,bytes=total,python_bytes=python_report["embedded_bytes"],
+                        exact_wrapper_parity=native.read_bytes()==reference.read_bytes(),exact_extraction=True))
+                    native.unlink();reference.unlink();extracted.unlink()
                 for version in (1,2):
                     dest=folder/"test.ghxo"
                     if version==1:v1.embed(archive,dest,256,n)

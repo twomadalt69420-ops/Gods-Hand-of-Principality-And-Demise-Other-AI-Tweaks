@@ -4,6 +4,14 @@
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
+        if(argc==6&&std::string_view(argv[1])=="--embed-v1"){
+            auto r=ghx::research::GhxoReader::embed_v1(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),std::stoull(argv[5]));
+            std::cout<<r.notes<<' '<<r.blocks<<' '<<r.prefix_bytes<<' '<<r.index_bytes<<' '<<r.total_bytes<<' '<<r.record_sha256<<'\n';
+            return 0;
+        }
+        if(argc==5&&std::string_view(argv[1])=="--extract-v1"){
+            ghx::research::GhxoReader::extract_v1(argv[2],argv[3],std::stoull(argv[4]));return 0;
+        }
         if(argc!=3&&argc!=4)throw std::runtime_error("usage: GHXO BUDGET [AUTH_BYTES]");
         ghx::research::GhxoReader reader(argv[1],std::stoull(argv[2]),argc==4?std::stoull(argv[3]):64ull*1024*1024);
         std::cout<<reader.version()<<' '<<reader.notes()<<' '<<reader.record_hash()<<std::endl;
