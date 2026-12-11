@@ -496,8 +496,11 @@ def main():
         p=json.loads(call(*args,"--share-candidate-objects","--stop-after-candidates",3))
         assert p["paused"] and p["checkpoint_reused"]==1 and p["checkpoint_objects_saved"]>0 and p["checkpoint_objects_reused"]>0
         assert not opt.exists()
+        assert p["checkpoint_object_verify_only_passes"]==3 and p["checkpoint_object_verify_only_bytes"]>0
         q=json.loads(call(*args,"--share-candidate-objects","--checkpoint-windows","--prune-completed-journals"))
         assert q["valid"] and q["checkpoint_object_candidates_restored"]==3 and q["checkpoint_object_bytes_reused"]>0
+        assert q["checkpoint_object_verify_only_passes"]>=q["checkpoint_saved"]>0
+        assert q["checkpoint_object_verify_only_bytes"]>0
         call(src,"optimize-json",ref,*flags);assert opt.read_bytes()==ref.read_bytes()
         opt.unlink()
         recipes=sorted(work.glob("candidate-*/recipe"))
@@ -522,6 +525,7 @@ def main():
         replay=json.loads(call(*args))
         assert replay["valid"] and replay["checkpoint_saved"]==replay["compression_passes"]==0
         assert replay["checkpoint_object_candidates_restored"]==len(recipes) and opt.read_bytes()==ref.read_bytes();opt.unlink()
+        assert replay["checkpoint_object_verify_only_passes"]==replay["checkpoint_object_verify_only_bytes"]==0
         recipe=recipes[0];saved=recipe.read_bytes();recipe.write_bytes(saved[:-1]+bytes([saved[-1]^1]))
         call(*args,ok=False);assert not opt.exists();recipe.write_bytes(saved)
         victim=work/"objects"/(saved[32:64].hex()+".bin");original=victim.read_bytes()

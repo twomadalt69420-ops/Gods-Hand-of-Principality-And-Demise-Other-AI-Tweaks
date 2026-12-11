@@ -215,6 +215,8 @@ int main(int argc,char** argv){
                      <<",\"checkpoint_objects_saved\":"<<r.checkpoint_objects_saved<<",\"checkpoint_objects_reused\":"<<r.checkpoint_objects_reused
                      <<",\"checkpoint_object_bytes_saved\":"<<r.checkpoint_object_bytes_saved<<",\"checkpoint_object_bytes_reused\":"<<r.checkpoint_object_bytes_reused
                      <<",\"checkpoint_object_candidates_restored\":"<<r.checkpoint_object_candidates_restored
+                     <<",\"checkpoint_object_verify_only_passes\":"<<r.checkpoint_object_verify_only_passes
+                     <<",\"checkpoint_object_verify_only_bytes\":"<<r.checkpoint_object_verify_only_bytes
                      <<",\"checkpoint_objects_pruned\":"<<r.checkpoint_objects_pruned<<",\"checkpoint_object_bytes_removed\":"<<r.checkpoint_object_bytes_removed
                      <<",\"paused_inside_histogram\":"<<(r.paused_inside_histogram?"true":"false")
                      <<",\"paused_inside_candidate\":"<<(r.paused_inside_candidate?"true":"false")

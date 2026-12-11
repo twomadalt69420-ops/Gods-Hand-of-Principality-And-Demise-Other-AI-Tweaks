@@ -133,6 +133,7 @@ struct OptimizationResult {
     std::uint64_t checkpoint_journals_pruned=0,checkpoint_journal_bytes_removed=0;
     std::uint64_t checkpoint_objects_saved=0,checkpoint_objects_reused=0,checkpoint_object_bytes_saved=0,checkpoint_object_bytes_reused=0;
     std::uint64_t checkpoint_object_candidates_restored=0;
+    std::uint64_t checkpoint_object_verify_only_passes=0,checkpoint_object_verify_only_bytes=0;
     std::uint64_t checkpoint_objects_pruned=0,checkpoint_object_bytes_removed=0;
 };
 struct OptimizationSearch {

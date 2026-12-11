@@ -1443,6 +1443,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     };
     U journals_pruned=0,journal_bytes_removed=0;
     U objects_saved=0,objects_reused=0,object_bytes_saved=0,object_bytes_reused=0,object_candidates_restored=0;
+    U object_verify_only_passes=0,object_verify_only_bytes=0;
     // Private content-addressed workspace. References are exact byte ranges,
     // never logical note counts. Split at the end of the note-block region
     // so different metadata/layouts can reuse an identical compressed prefix.
@@ -1520,8 +1521,17 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         U count=chunks(split-8)+chunks(size-split);
         check(count<=(UINT64_MAX-64)/32&&fs::file_size(recipe)==64+32*count,"invalid optimizer recipe length");
         RecordDigest recipe_hash,archive_hash;recipe_hash.bytes(head);
-        std::ofstream out(output,std::ios::binary);check(bool(out),"cannot restore optimizer candidate");
-        auto write=[&](V data){out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"optimizer restore write failed");archive_hash.bytes(data);};
+        // An empty output requests verification only: authenticate every
+        // object and the complete ordered byte stream without disk materialization.
+        const bool materialize=!output.empty();
+        std::ofstream out;
+        if(materialize){out.open(output,std::ios::binary);check(bool(out),"cannot restore optimizer candidate");}
+        U streamed=0;
+        auto write=[&](V data){
+            check(data.size()<=size-streamed,"optimizer restore extent overflow");
+            if(materialize){out.write(data.data(),static_cast<std::streamsize>(data.size()));check(bool(out),"optimizer restore write failed");}
+            archive_hash.bytes(data);streamed+=data.size();
+        };
         write(V(head).substr(24,8));
         ranges(size,split,[&](U n){
             auto hash=stream_exact(in,32);recipe_hash.bytes(hash);write(get_object(hash,n));
@@ -1536,7 +1546,9 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
             }
         });
         check(stream_exact(in,32)==digest_text(recipe_hash.finish())&&in.peek()==EOF&&!in.bad(),"optimizer recipe checksum mismatch");
-        out.close();check(bool(out)&&fs::file_size(output)==size&&digest_text(archive_hash.finish())==expected_hash,"restored optimizer candidate checksum mismatch");
+        if(materialize){out.close();check(bool(out)&&fs::file_size(output)==size,"restored optimizer candidate extent mismatch");}
+        check(streamed==size&&digest_text(archive_hash.finish())==expected_hash,"restored optimizer candidate checksum mismatch");
+        if(!materialize)charge(object_verify_only_passes,object_verify_only_bytes,size);
     };
     // All candidate recipes are marked during reconstruction. Sweep only
     // after the full deterministic grid and final winner have been verified.
@@ -1720,8 +1732,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         if(search.share_candidate_objects){
             store_objects(output,t.dir/"recipe");
             // Verify a complete reconstruction before sealing or pruning.
-            restore_objects(t.dir/"recipe",t.dir/"check.ghx",size,digest);
-            check(fs::remove(t.dir/"check.ghx"),"cannot remove private reconstruction");
+            restore_objects(t.dir/"recipe",{},size,digest);
         }else{
             check(fs::copy_file(output,a),"cannot save optimizer candidate");sync_prefix_file(a);
             check(fs::file_size(a)==size&&digest_text(source_digest(a))==digest,"optimizer copy differs from output");
@@ -1734,8 +1745,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
             // Confirm the retained archive equals the admitted output
             // before removing redundant recovery state.
             if(search.share_candidate_objects){
-                Temp check_dir(output);auto reconstructed=check_dir.dir/"check.ghx";
-                restore_objects(recipe,reconstructed,size,digest);
+                restore_objects(recipe,{},size,digest);
             }else check(source_digest(archive)==source_digest(output),"committed optimizer candidate differs from output");
             prune_journals(id,o,base,search.share_candidate_objects?recipe:archive,seal);
         }
@@ -1920,6 +1930,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
         best.checkpoint_objects_saved=objects_saved;best.checkpoint_objects_reused=objects_reused;
         best.checkpoint_object_bytes_saved=object_bytes_saved;best.checkpoint_object_bytes_reused=object_bytes_reused;
         best.checkpoint_object_candidates_restored=object_candidates_restored;
+        best.checkpoint_object_verify_only_passes=object_verify_only_passes;best.checkpoint_object_verify_only_bytes=object_verify_only_bytes;
         best.compression_passes=compression_passes;best.reused_layouts=reused_layouts;
         best.training_passes=training_passes;best.reused_trained_layouts=reused_trained_layouts;
         best.source_parse_passes=source_parse_passes;best.source_hash_passes=source_hash_passes;return best;
@@ -1949,6 +1960,7 @@ OptimizationResult optimize_json(const std::filesystem::path& source,const std::
     best.checkpoint_objects_saved=objects_saved;best.checkpoint_objects_reused=objects_reused;
     best.checkpoint_object_bytes_saved=object_bytes_saved;best.checkpoint_object_bytes_reused=object_bytes_reused;
     best.checkpoint_object_candidates_restored=object_candidates_restored;
+        best.checkpoint_object_verify_only_passes=object_verify_only_passes;best.checkpoint_object_verify_only_bytes=object_verify_only_bytes;
     best.checkpoint_objects_pruned=orphan_objects;best.checkpoint_object_bytes_removed=orphan_bytes;return best;
 }
 OptimizationResult optimize_json(const std::filesystem::path& source,const std::filesystem::path& destination,
