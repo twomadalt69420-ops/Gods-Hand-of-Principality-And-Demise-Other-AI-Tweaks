@@ -1,0 +1,36 @@
+name: GHX joint direct entropy research gate
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/ghx_joint_entropy_gate.py'
+      - '.github/workflows/ghx-joint-entropy-gate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart
+          ref: 1a76feb63f64d486acefb38f0319b3cb67b0a51f
+          path: upstream-ghx
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r upstream-ghx/requirements-codecs.txt
+      - run: cd upstream-ghx && python -m unittest discover -s tests -p test_binary_symbol_entropy.py && python -m unittest discover -s tests -p test_multisymbol_entropy.py
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/engine --target ghx-edit --parallel 2
+      - run: python tests/ghx_joint_entropy_gate.py --engine build/engine --upstream upstream-ghx --out build/joint-entropy --notes 30000 --block-targets 16384 65536 --profiles fast absolute
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-joint-entropy-gate
+          path: build/joint-entropy/report.json
