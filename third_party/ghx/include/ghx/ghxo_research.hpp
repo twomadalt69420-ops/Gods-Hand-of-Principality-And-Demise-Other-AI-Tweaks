@@ -1,6 +1,7 @@
 #pragma once
 #include "ghx/reader.hpp"
 #include "ghx/compact_entropy_index_research.hpp"
+#include "ghx/indexed_entropy_research.hpp"
 #include <utility>
 namespace ghx::research {
 // Research-only GHXO v1/v2 reader. Immutable local file required.
@@ -21,6 +22,7 @@ class GhxoReader {
     std::vector<Pair> page_;
     U page_id_=~U(0),cache_first_=0,cache_count_=0;
     std::unique_ptr<CompactEntropyView> entropy_;
+    std::unique_ptr<IndexedEntropyView> multisymbol_;
     std::string raw_;
     std::vector<std::size_t> offsets_;
     void stable() const;

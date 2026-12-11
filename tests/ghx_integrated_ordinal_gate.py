@@ -19,6 +19,7 @@ def fixture(path,n,case):
         for i in range(n):
             if case=="alternating":note=b"[0,1,0]" if i%2==0 else b"[0,2,0]"
             elif case=="sparse":note=b"[0,2,0]" if i%97==1 else b"[0,1,0]"
+            elif case=="ternary":note=(b"[0,0,0]",b"[0,1,0]",b"[0,2,0]")[i%3]
             elif case=="mixed" and i<n//2:note=b"[0,1,0]" if i%2==0 else b"[0,2,0]"
             else:note=f"[{i*3},{rng.randrange(4)},0]".encode()
             if i:out.write(b",")

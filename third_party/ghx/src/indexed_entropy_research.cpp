@@ -232,6 +232,7 @@ IndexedEntropyView::IndexedEntropyView(unsigned tag,const std::filesystem::path&
     :impl_(std::make_unique<Impl>(tag,path,offset,length,expected)){}
 IndexedEntropyView::~IndexedEntropyView()=default;
 void IndexedEntropyView::verify(V digest,const Visitor& visitor){impl_->verify(digest,visitor);}
+void IndexedEntropyView::accept_authenticated_frame(){impl_->verified=true;}
 std::size_t IndexedEntropyView::rows()const{return impl_->rows;}
 std::size_t IndexedEntropyView::stride()const{return impl_->stride;}
 IndexedEntropyView::Record IndexedEntropyView::record_at(std::size_t i)const{

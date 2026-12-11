@@ -38,7 +38,7 @@ def main():
         return result.stdout.strip()
     try:
         n=4096
-        for case in ("alternating","mixed","unique"):
+        for case in ("alternating","ternary","mixed","unique"):
             folder=root/case;folder.mkdir()
             src=folder/"source.json";records,expected=fixture(src,n,case)
             for layout in ("plain","grouped"):
@@ -78,12 +78,19 @@ def main():
                     count,blocks,prefix,index,total=map(int,result[:5]);indexed_blocks,indexed_notes=map(int,result[6:])
                     if count!=n or result[5]!=expected or total!=native.stat().st_size or total!=prefix+index+24:
                         raise RuntimeError("native v2 accounting")
-                    if force and case=="alternating" and indexed_notes!=n:raise RuntimeError("native v2 forced coverage")
+                    if force and case in ("alternating","ternary") and indexed_notes!=n:raise RuntimeError("native v2 forced coverage")
                     if case=="unique" and indexed_notes:raise RuntimeError("native v2 unique coverage")
                     with v2.View(native,n) as view:
                         if view.blocks!=blocks or view.record_hash.hex()!=expected:raise RuntimeError("native v2 identity")
+                        tags=[view.reader.block_payload(i)[0] for i in range(view.blocks)]
+                        if force and case=="ternary" and any(t!=45 for t in tags):raise RuntimeError("tag45 forced coverage")
                         for i in [0,n-1,*range(0,n,256)]:
                             if view.record_at(i)!=records[i]:raise RuntimeError("native v2 Python inverse")
+                    nq=[0,n-1,*range(0,n,256)]
+                    fast_lines,fast_stats=call(native,n,nq)
+                    slow_lines,slow_stats=call(native,n,nq,auth=0)
+                    if fast_lines!=slow_lines:raise RuntimeError("native v2 authenticated inverse")
+                    if force and case=="ternary" and (not fast_stats["fast"] or not slow_stats["slow"]):raise RuntimeError("tag45 authentication path")
                     writer("--embed-v2",archive,native,256,256,n,"force",ok=False)
                     writer("--extract-v1",native,folder/"rejected.ghx",n,ok=False)
                     if (folder/"rejected.ghx").exists():raise RuntimeError("v2 extraction published")
@@ -99,7 +106,7 @@ def main():
                     tiny,tiny_stats=call(dest,n,ordinals,auth=1)
                     if lines!=fallback or lines!=tiny or not stats['enabled'] or slow['enabled'] or tiny_stats['enabled'] or slow['bytes'] or tiny_stats['bytes'] or stats['slow'] or slow['fast']:
                         raise RuntimeError('authentication mode parity')
-                    if version==2 and case=='alternating' and (not stats['fast'] or not slow['slow']):raise RuntimeError('indexed load counters')
+                    if version==2 and case in ('alternating','ternary') and (not stats['fast'] or not slow['slow']):raise RuntimeError('indexed load counters')
                     if lines[0]!=f"{version} {n} {expected}" or len(lines)!=len(ordinals)+1:
                         raise RuntimeError("native identity")
                     with (v1.View if version==1 else v2.View)(dest,n) as view:
@@ -110,7 +117,7 @@ def main():
                     wire=dest.read_bytes();bad=folder/"bad"
                     # Mutate the first physical note block after the verified open,
                     # then restore mtime and size. Authenticated cold loads must fail.
-                    if version==2 and case=='alternating':
+                    if version==2 and case in ('alternating','ternary'):
                         bad.write_bytes(wire)
                         stamp=bad.stat()
                         proc=subprocess.Popen([str(binary),str(bad),str(n)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)

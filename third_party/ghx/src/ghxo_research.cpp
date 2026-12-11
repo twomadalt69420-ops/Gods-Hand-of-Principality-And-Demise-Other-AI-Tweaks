@@ -1,6 +1,7 @@
 #include "ghx/ghxo_research.hpp"
 #include "ghx/writer.hpp"
 #include "ghx/binary_entropy_research.hpp"
+#include "ghx/indexed_multisymbol_entropy_research.hpp"
 #include <openssl/evp.h>
 #include <zlib.h>
 #include <algorithm>
@@ -180,7 +181,11 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
             records.update(h);records.update(note.json);block_hash.update(h);block_hash.update(note.json);
             ++found;previous=note.section;have=true;
         };
-        if(version_==2&&(frame.codec==43||frame.codec==44)){
+        if(version_==2&&frame.codec==45){
+            IndexedEntropyView v(45,frame.packed,frame.raw_size);
+            need(v.rows()==frame.count,"GHXO multisymbol count");
+            v.verify(frame.checksum,[&](const IndexedEntropyView::Record& r){visit({r.section,r.note});});
+        }else if(version_==2&&(frame.codec==43||frame.codec==44)){
             CompactEntropyView v(frame.packed,frame.raw_size,frame.codec==44);
             need(v.notes()==frame.count,"GHXO entropy count");
             v.visit_records([&](std::uint32_t s,V j){visit({s,j});});
@@ -268,7 +273,7 @@ GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,co
     U notes=0,blocks=0,indexed_notes=0,indexed_blocks=0;S expected,skeleton;
     {
         Reader reader(source,false);
-        need((reader.base_revision()==3||reader.base_revision()==4)&&!reader.indexed(),"GHXO v2 source requires untrained non-temporal paged archive");
+        need(reader.base_revision()==3||reader.base_revision()==4,"GHXO v2 source requires untrained paged archive");
         notes=reader.declared_notes();blocks=reader.blocks();need(notes<=budget,"GHXO v2 writer budget");
         skeleton=reader.chart_json();
         std::ofstream out(candidate,std::ios::binary|std::ios::trunc);need(bool(out),"GHXO v2 prefix open");
@@ -295,10 +300,16 @@ GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,co
                 auto adaptive=adaptive_entropy_index(compact,raw.size());
                 offer(43,std::move(compact));offer(44,std::move(adaptive));
             }
+            for(auto& candidate:indexed_multisymbol_candidates(raw,local_stride))offer(45,std::move(candidate));
             if(!best.empty()&&(force||best.size()<frame.packed.size())){
-                CompactEntropyView view(best,raw.size(),tag==44);
-                Hash h;view.visit_records([&](std::uint32_t s,V j){h.update(record_header(s,j.size()));h.update(j);});
-                need(view.notes()==block.notes()&&h.finish()==frame.checksum,"GHXO v2 chosen inverse");
+                if(tag==45){
+                    IndexedEntropyView view(45,best,raw.size());
+                    need(view.rows()==block.notes(),"GHXO v2 multisymbol count");view.verify(frame.checksum);
+                }else{
+                    CompactEntropyView view(best,raw.size(),tag==44);
+                    Hash h;view.visit_records([&](std::uint32_t s,V j){h.update(record_header(s,j.size()));h.update(j);});
+                    need(view.notes()==block.notes()&&h.finish()==frame.checksum,"GHXO v2 chosen inverse");
+                }
                 writer.append_indexed_research_block(block,tag,best);++indexed_blocks;indexed_notes+=block.notes();
             }else writer.append_verified_block(block);
             seen+=block.notes();
@@ -360,7 +371,7 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
     stable();if(i>=notes())throw std::out_of_range("GHXO note ordinal");
     if(!cache_count_||i<cache_first_||i-cache_first_>=cache_count_){
         auto loc=locate(i);auto frame=reader_->read_frame(std::size_t(loc.block),loc.count);
-        cache_count_=0;entropy_.reset();raw_.clear();offsets_.clear();
+        cache_count_=0;entropy_.reset();multisymbol_.reset();raw_.clear();offsets_.clear();
         need(frame.count==loc.count,"GHXO cold frame count");
         if(authenticate_){
             const auto& proof=verified_.at(std::size_t(loc.block));
@@ -368,7 +379,13 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
                  proof.digest==frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed),
                  "GHXO cold frame differs from verified bytes");
         }
-        if(version_==2&&(frame.codec==43||frame.codec==44)){
+        if(version_==2&&frame.codec==45){
+            auto view=std::make_unique<IndexedEntropyView>(45,std::move(frame.packed),frame.raw_size);
+            need(view->rows()==loc.count,"GHXO cold multisymbol count");
+            if(authenticate_){view->accept_authenticated_frame();++authenticated_loads_;}
+            else{view->verify(frame.checksum);++replayed_loads_;}
+            multisymbol_=std::move(view);
+        }else if(version_==2&&(frame.codec==43||frame.codec==44)){
             std::unique_ptr<CompactEntropyView> view;
             if(authenticate_){
                 view.reset(new CompactEntropyView(frame.packed,frame.raw_size,frame.codec==44,true));
@@ -391,7 +408,8 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
         cache_first_=loc.first;cache_count_=loc.count;
     }
     const auto local=std::size_t(i-cache_first_);std::pair<std::uint32_t,S> result;
-    if(entropy_)result=entropy_->record_at(local);
+    if(multisymbol_){auto r=multisymbol_->record_at(local);result={r.section,S(r.note)};}
+    else if(entropy_)result=entropy_->record_at(local);
     else{auto p=offsets_.at(local);result={std::uint32_t(le(raw_,p,4)),raw_.substr(p+8,std::size_t(le(raw_,p+4,4)))};}
     stable();return result;
 }
