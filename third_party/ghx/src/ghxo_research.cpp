@@ -228,8 +228,8 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
             records.update(h);records.update(note.json);block_hash.update(h);block_hash.update(note.json);
             ++found;previous=note.section;have=true;
         };
-        if(version_==2&&frame.codec==45){
-            IndexedEntropyView v(45,frame.packed,frame.raw_size);
+        if(version_==2&&frame.codec>=45&&frame.codec<=50){
+            IndexedEntropyView v(frame.codec,frame.packed,frame.raw_size);
             need(v.rows()==frame.count,"GHXO multisymbol count");
             v.verify(frame.checksum,[&](const IndexedEntropyView::Record& r){visit({r.section,r.note});});
         }else if(version_==2&&(frame.codec==43||frame.codec==44)){
@@ -470,7 +470,7 @@ GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,c
         for(std::size_t i=0;i<reader.blocks();++i){
             auto frame=reader.read_frame(i,budget-seen);
             writer.append_research_frame(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed);
-            if(frame.codec==43||frame.codec==44||frame.codec==45){++indexed_blocks;indexed_notes=add(indexed_notes,frame.count);}
+            if(frame.codec>=43&&frame.codec<=50){++indexed_blocks;indexed_notes=add(indexed_notes,frame.count);}
             seen=add(seen,frame.count);
         }
         need(seen==notes&&writer.finish(skeleton)==notes,"GHXO repage count");
@@ -657,8 +657,8 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
                  proof.digest==frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed),
                  "GHXO cold frame differs from verified bytes");
         }
-        if(version_==2&&frame.codec==45){
-            auto view=std::make_unique<IndexedEntropyView>(45,std::move(frame.packed),frame.raw_size);
+        if(version_==2&&frame.codec>=45&&frame.codec<=50){
+            auto view=std::make_unique<IndexedEntropyView>(frame.codec,std::move(frame.packed),frame.raw_size);
             need(view->rows()==loc.count,"GHXO cold multisymbol count");
             if(authenticate_){view->accept_authenticated_frame();++authenticated_loads_;}
             else{view->verify(frame.checksum);++replayed_loads_;}
