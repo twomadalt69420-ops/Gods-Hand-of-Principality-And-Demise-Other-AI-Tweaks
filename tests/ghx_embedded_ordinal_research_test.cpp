@@ -10,6 +10,24 @@
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
+        if(argc==4&&std::string_view(argv[1])=="--wide-candidates"){
+            std::ifstream in(argv[2],std::ios::binary|std::ios::ate);auto n=in.tellg();
+            if(!in||n<=0||n>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("wide file extent");
+            std::string raw(static_cast<std::size_t>(n),'\0');in.seekg(0);
+            if(!in.read(raw.data(),static_cast<std::streamsize>(raw.size())))throw std::runtime_error("wide file read");
+            auto candidates=ghx::research::wide_entropy_candidates(raw,{256,1024,4096});
+            std::ofstream out(argv[3],std::ios::binary|std::ios::trunc);
+            for(const auto& row:candidates){
+                for(auto candidate:{std::pair{49u,&row.first},std::pair{50u,&row.second}}){
+                    if(candidate.second->empty())continue;
+                    out.put(char(candidate.first));
+                    for(unsigned j=0;j<4;++j)out.put(char((candidate.second->size()>>(8*j))&255));
+                    out.write(candidate.second->data(),static_cast<std::streamsize>(candidate.second->size()));
+                }
+            }
+            if(!out)throw std::runtime_error("wide file output");
+            return 0;
+        }
         if(argc==4&&std::string_view(argv[1])=="--higher-candidates"){
             std::ifstream in(argv[2],std::ios::binary|std::ios::ate);auto n=in.tellg();
             if(!in||n<=0||n>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("higher file extent");

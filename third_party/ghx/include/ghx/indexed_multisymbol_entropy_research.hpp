@@ -20,5 +20,9 @@ std::pair<std::string,std::string> compact_multisymbol_metadata(
 // (12,2), (16,2), (12,3); omitted oversized candidates are empty.
 std::vector<std::vector<std::string>> higher_order_candidates(
     std::string_view raw,const std::vector<unsigned>& strides);
+// Tags 49/50: one explicit 16-bit ID per source record during training;
+// one order-0 rANS transition per ID on disk. Pair per requested stride.
+std::vector<std::pair<std::string,std::string>> wide_entropy_candidates(
+    std::string_view raw,const std::vector<unsigned>& strides);
 std::string encode_adaptive_checkpoint_column(const std::vector<std::uint64_t>& values,std::uint64_t limit);
 }

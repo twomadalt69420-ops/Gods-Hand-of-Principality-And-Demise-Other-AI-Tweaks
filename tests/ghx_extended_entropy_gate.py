@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure new research codecs on complete native-source GHXO files.
 
-Native writer supports tags 43..48. Python constructs exact research frames;
+Native writer supports tags 43..50. Python constructs exact research frames;
 native reader must independently authenticate 46..50. Tag 51 is Python-only.
 """
 import argparse
@@ -76,7 +76,28 @@ def main():
             "wide_context":list(range(1024))+[(i*4+(i//64)%4)%1024 for i in range(n-1024)],
             "wide_skewed":list(range(4096))+[0 if rng.randrange(10) else rng.randrange(4096) for _ in range(n-4096)]
         }
-        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['native_writer_rows']=[]
+        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['wide_comparisons']=0;report['native_writer_rows']=[]
+        def check_wide(raw,folder):
+            raw_file=folder/"wide-raw";candidate_file=folder/"wide-candidates"
+            raw_file.write_bytes(raw);cli("--wide-candidates",raw_file,candidate_file)
+            data=candidate_file.read_bytes();pos=0;actual=[]
+            while pos<len(data):
+                if len(data)-pos<5:raise RuntimeError("wide result framing")
+                tag,length=struct.unpack_from("<BI",data,pos);pos+=5
+                if tag not in (49,50) or not 0<length<=len(data)-pos:raise RuntimeError("wide result extent")
+                actual.append((tag,data[pos:pos+length]));pos+=length
+            reference=[]
+            for w,_ in wide.candidates(raw):
+                reference.extend(((49,w),(50,wide_index.compact(w,len(raw))[0])))
+            if sorted(actual)!=sorted(reference):raise RuntimeError("native wide candidate byte parity")
+            report["wide_comparisons"]+=len(reference)
+            raw_file.unlink();candidate_file.unlink()
+        # Boundary and model-mode coverage independent of the archive fixtures.
+        for k in (256,257,4096,4097):
+            notes=[b"[%d,1,0]"%i for i in range(k)]
+            for copies in (1,2):
+                raw=b"".join(struct.pack("<II",0,len(note))+note for _ in range(copies) for note in notes)
+                check_wide(raw,root)
         for case,ids in cases.items():
             folder=root/case;folder.mkdir()
             notes=[b'[0,1,0,"common metadata '+str(i).encode()+b'"]' for i in ids]
@@ -105,6 +126,7 @@ def main():
             if sorted(actual)!=sorted(reference):raise RuntimeError("native higher candidate byte parity")
             report["higher_comparisons"]+=len(reference)
             raw_file.unlink();candidate_file.unlink()
+            check_wide(raw,folder)
             for stride in (256,4096):
                 baseline=folder/"baseline.ghxo"
                 result=cli("--embed-v2",archive,baseline,stride,stride,n,"minimum")[0].split()
@@ -134,13 +156,13 @@ def main():
                 for w,_ in wide.candidates(raw,(stride,)):
                     offer(49,w);offer(50,wide_index.compact(w,len(raw))[0])
                 for w,_ in sparse.candidates(raw,(stride,)):offer(51,w)
-                if 45 in choices:
+                if 45 in choices or 49 in choices:
                     forced=folder/"forced.ghxo"
                     result=cli("--embed-v2",archive,forced,stride,stride,n,"force")[0].split()
                     with v2.View(forced,n) as view:
                         tag,count,size,sha,wire=view.reader.block_payload(0)
-                        best=min(len(w) for t,w in choices.items() if 45<=t<=48)
-                        if tag not in (45,46,47,48) or len(wire)!=best or view.record_hash.hex()!=expected:
+                        best=min(len(w) for t,w in choices.items() if 45<=t<=50)
+                        if tag not in (45,46,47,48,49,50) or len(wire)!=best or view.record_hash.hex()!=expected:
                             raise RuntimeError("native entropy selector minimum")
                         if any(view.record_at(i)!=(0,notes[i]) for i in ordinals):raise RuntimeError("native forced inverse")
                     report["native_writer_rows"].append(dict(case=case,stride=stride,tag=tag,bytes=forced.stat().st_size))

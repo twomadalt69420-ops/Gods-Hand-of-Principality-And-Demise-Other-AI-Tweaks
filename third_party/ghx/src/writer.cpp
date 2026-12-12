@@ -568,7 +568,7 @@ void Writer::append_indexed_research_block(const VerifiedBlock& block,unsigned t
         check(p.options.compact_blocks&&p.options.page_rows&&!p.options.indexed&&!p.options.models&&
               !p.options.section_rows&&!p.options.directory_groups&&!p.options.checkpoint_encoder&&
               !p.options.checkpoint_recover&&!p.options.checkpoint_commit,"invalid research writer configuration");
-        check((tag>=43&&tag<=48)&&!payload.empty()&&payload.size()<=max_block&&block.count_>0&&
+        check((tag>=43&&tag<=50)&&!payload.empty()&&payload.size()<=max_block&&block.count_>0&&
               block.encoded_.size()>=53&&block.count_<=p.options.max_notes-p.total&&
               (!p.total||block.first_>=p.previous),"invalid research block");
         p.flush();while(!p.pending.empty())p.drain();

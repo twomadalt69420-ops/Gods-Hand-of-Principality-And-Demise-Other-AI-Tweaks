@@ -93,15 +93,15 @@ def main():
                     if count!=n or result[5]!=expected or total!=native.stat().st_size or total!=prefix+index+24:
                         raise RuntimeError("native v2 accounting")
                     if force and case in ("alternating","ternary") and indexed_notes!=n:raise RuntimeError("native v2 forced coverage")
-                    if indexed_notes>sum(count for count,k in eligible if 2<=k<=256):raise RuntimeError("ineligible indexed coverage")
+                    if indexed_notes>sum(count for count,k in eligible if 2<=k<=4096):raise RuntimeError("ineligible indexed coverage")
                     with v2.View(native,n) as view:
                         if view.blocks!=blocks or view.record_hash.hex()!=expected:raise RuntimeError("native v2 identity")
                         tags=[view.reader.block_payload(i)[0] for i in range(view.blocks)]
                         if force and case=="ternary" and any(t not in (45,46,47,48) for t in tags):raise RuntimeError("tag45 forced coverage")
                         if len(tags)!=len(eligible):raise RuntimeError("partition changed")
                         for tag,(count,k) in zip(tags,eligible):
-                            if (tag in (43,44) and k!=2) or (tag in (45,46,47,48) and not 3<=k<=256):raise RuntimeError("indexed alphabet mismatch")
-                            if force and 2<=k<=256 and tag not in (43,44,45,46,47,48):raise RuntimeError("eligible forced block missing")
+                            if (tag in (43,44) and k!=2) or (tag in (45,46,47,48) and not 3<=k<=256) or (tag in (49,50) and not 257<=k<=4096):raise RuntimeError("indexed alphabet mismatch")
+                            if force and 2<=k<=4096 and tag not in (43,44,45,46,47,48,49,50):raise RuntimeError("eligible forced block missing")
                         for i in [0,n-1,*range(0,n,256)]:
                             if view.record_at(i)!=records[i]:raise RuntimeError("native v2 Python inverse")
                     nq=[0,n-1,*range(0,n,256)]

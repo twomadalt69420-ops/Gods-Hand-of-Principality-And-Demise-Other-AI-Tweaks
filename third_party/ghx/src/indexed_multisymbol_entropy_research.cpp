@@ -297,4 +297,82 @@ std::vector<std::vector<S>> higher_order_candidates(V raw,const std::vector<unsi
     }
     return result;
 }
+
+std::vector<std::pair<S,S>> wide_entropy_candidates(V raw,const std::vector<unsigned>& strides){
+    need(!raw.empty()&&raw.size()<=max_block&&!strides.empty()&&strides.size()<=3,"wide source extent");
+    for(std::size_t j=0;j<strides.size();++j)
+        need((strides[j]==256||strides[j]==1024||strides[j]==4096)&&(!j||strides[j]>strides[j-1]),"wide stride");
+    std::vector<std::pair<S,S>> result(strides.size());
+    Cursor c{raw};std::vector<S> keys;std::map<S,unsigned> lookup;
+    std::vector<std::uint16_t> ids;std::vector<U> counts;
+    while(c.pos<raw.size()){
+        S key(c.take(4));auto n=c.le(4);need(n>0&&n<=max_note,"wide note extent");key.append(c.take(std::size_t(n)));
+        auto it=lookup.find(key);
+        if(it==lookup.end()){
+            if(keys.size()==4096)return result;
+            auto id=unsigned(keys.size());keys.push_back(key);counts.push_back(0);it=lookup.emplace(std::move(key),id).first;
+        }
+        ids.push_back(static_cast<std::uint16_t>(it->second));++counts[it->second];
+    }
+    const auto k=keys.size();if(k<257)return result;
+    constexpr unsigned p=16;constexpr U scale=U(1)<<p;
+    const auto f=normalize_higher(counts,p);
+    S model;for(std::size_t j=0;j+1<k;++j)put(model,f[j],2);
+    unsigned fm=0,dm=0;
+    auto compressed_model=deflate9(model);
+    if(compressed_model.size()<model.size()){fm=1;model=std::move(compressed_model);}
+    bool uniform=true;for(std::size_t j=0;j<k;++j)uniform&=f[j]==scale/k+(j<scale%k);
+    if(uniform){fm=2;model.clear();}
+    S dictionary;for(const auto& key:keys){put(dictionary,key.size(),4);dictionary+=key;}
+    const auto raw_dictionary_size=dictionary.size();auto z=deflate9(dictionary);
+    if(z.size()<dictionary.size()){dm=1;dictionary=std::move(z);}
+    std::vector<U> starts(k+1);
+    for(std::size_t j=0;j<k;++j)starts[j+1]=starts[j]+f[j];
+    U x=L;S tail;
+    for(auto it=ids.rbegin();it!=ids.rend();++it){
+        const auto symbol=*it;const auto freq=f[symbol];
+        while(x>=((L>>p)<<8)*freq){tail.push_back(char(x&255));x>>=8;}
+        x=(x/freq)*scale+x%freq+starts[symbol];
+    }
+    S stream;put(stream,x,4);stream.append(tail.rbegin(),tail.rend());
+    const auto minimum=strides.front();std::vector<std::pair<U,U>> points;
+    points.reserve((ids.size()-1)/minimum);
+    Cursor bits{stream};x=bits.le(4);need(L<=x&&x<L*256,"wide initial state");
+    // Generation replay is independent of the reverse encoder and checks
+    // every input symbol, preserving exact first-use record identity.
+    for(std::size_t i=0;i<ids.size();++i){
+        if(i&&i%minimum==0)points.emplace_back(x,bits.pos);
+        const auto slot=x&(scale-1);
+        auto it=std::upper_bound(starts.begin(),starts.end(),slot);
+        need(it!=starts.begin()&&it!=starts.end(),"wide slot");
+        auto symbol=std::size_t(it-starts.begin()-1);need(symbol==ids[i],"wide symbol inverse");
+        x=f[symbol]*(x>>p)+slot-starts[symbol];
+        while(x<L)x=(x<<8)|bits.le(1);
+    }
+    need(x==L&&bits.pos==stream.size(),"wide terminal state");
+    const auto expected=digest(raw);
+    for(std::size_t j=0;j<strides.size();++j){
+        const auto stride=strides[j];const auto n=(ids.size()-1)/stride;
+        S prefix;put(prefix,stride,4);put(prefix,ids.size(),4);put(prefix,k,2);put(prefix,fm,1);put(prefix,dm,1);
+        put(prefix,model.size(),4);put(prefix,dictionary.size(),4);put(prefix,raw_dictionary_size,4);put(prefix,stream.size(),4);
+        prefix+=model;prefix+=dictionary;prefix+=stream;
+        // Match upstream tag50 derivation: a valid tag49 parent must fit.
+        if(prefix.size()+8*n>max_block)continue;
+        S wide=prefix,compact=prefix;
+        std::vector<U> states,offsets;states.reserve(n);offsets.reserve(n);
+        for(std::size_t i=0;i<n;++i){
+            const auto& q=points.at((i+1)*(stride/minimum)-1);
+            put(wide,q.first,4);put(wide,q.second,4);states.push_back(q.first);offsets.push_back(q.second-4);
+        }
+        if(n){
+            compact+=encode_adaptive_checkpoint_column(states,L*256-1);
+            compact+=encode_adaptive_checkpoint_column(offsets,stream.size()-4);
+        }
+        IndexedEntropyView checked(49,wide,raw.size());checked.verify(expected);
+        if(compact.size()>max_block)compact.clear();
+        else {IndexedEntropyView verified(50,compact,raw.size());verified.verify(expected);}
+        result[j]={std::move(wide),std::move(compact)};
+    }
+    return result;
+}
 }

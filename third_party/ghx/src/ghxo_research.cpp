@@ -407,10 +407,14 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             }
             auto higher=higher_order_candidates(raw,local_strides);
             for(std::size_t j=0;j<higher.size();++j)for(auto& candidate:higher[j])offer(j,48,std::move(candidate));
+            auto wide=wide_entropy_candidates(raw,local_strides);
+            for(std::size_t j=0;j<wide.size();++j){
+                offer(j,49,std::move(wide[j].first));offer(j,50,std::move(wide[j].second));
+            }
             for(std::size_t j=0;j<outputs.size();++j){
                 auto& output=outputs[j];auto& best=choices[j].payload;const auto tag=choices[j].tag;
             if(!best.empty()&&(force||best.size()<frame.packed.size())){
-                if(tag>=45&&tag<=48){
+                if(tag>=45&&tag<=50){
                     IndexedEntropyView view(tag,best,raw.size());
                     need(view.rows()==block.notes(),"GHXO v2 multisymbol count");view.verify(frame.checksum);
                 }else{
