@@ -1,0 +1,41 @@
+name: GHX native physical density at scale
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/ghx_native_scale_density.py'
+      - '.github/workflows/ghx-native-scale-density.yml'
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Explicit record count per fixture
+        type: choice
+        options:
+          - '1000000'
+          - '10000000'
+          - '100000000'
+        default: '1000000'
+permissions:
+  contents: read
+jobs:
+  density:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [alternating, ternary, mixed]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DGH_GHX_BINARY_ENTROPY_RESEARCH=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/engine --target ghx-edit ghx-embedded-ordinal-research-test --parallel 2
+      - run: python tests/ghx_native_scale_density.py --engine build/engine --out build/scale --notes ${{ inputs.notes || '1000000' }} --case ${{ matrix.case }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: density-${{ matrix.case }}
+          path: build/scale/report.json
