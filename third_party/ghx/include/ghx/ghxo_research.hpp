@@ -80,15 +80,15 @@ public:
         U budget=default_note_budget,bool force_indexed=false);
     // Bounded entropy-proxy partition proposal, followed by exact physical
     // GHXO comparison. Never substitutes a heuristic size for archive bytes.
-    struct PartitionReport {U notes,source_blocks,blocks,windows,split_windows,bytes;std::string record_sha256;U exact_edges=0,exact_frame_bytes=0;};
+    struct PartitionReport {U notes,source_blocks,blocks,windows,split_windows,bytes;std::string record_sha256;U exact_edges=0,exact_frame_bytes=0,coarse_frame_bytes=0,edge_cache_hits=0,refined_windows=0;};
     static PartitionReport repartition_source(const std::filesystem::path& source,
         const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget=default_note_budget,
-        unsigned exact_local_stride=0);
+        unsigned exact_local_stride=0,bool refine=false);
     struct AdaptiveReport {PartitionReport partition;OptimizationReport optimization;};
     static AdaptiveReport optimize_adaptive_v2(const std::filesystem::path& source,
         const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,
         unsigned max_global_stride,unsigned max_local_stride,U budget=default_note_budget,bool force=false,
-        bool exact_partition=false);
+        bool exact_partition=false,bool refine_partition=false);
     static void extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
                            U budget=default_note_budget);
     U notes() const;

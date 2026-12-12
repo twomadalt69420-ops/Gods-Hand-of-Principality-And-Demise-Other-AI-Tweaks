@@ -13,6 +13,7 @@
 #include <tuple>
 #include <cmath>
 #include <unordered_map>
+#include <map>
 
 namespace ghx::research {
 namespace {
@@ -640,9 +641,10 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
     std::filesystem::create_hard_link(best,destination);return result;
 }
 GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem::path& source,
-        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget,unsigned exact_stride){
+        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget,unsigned exact_stride,bool refine){
     need(window_bytes>0&&window_bytes<=max_block&&tile_rows>0&&tile_rows<=65536&&
-         (!exact_stride||stride_ok(exact_stride)),"adaptive partition options");
+         (!exact_stride||stride_ok(exact_stride))&&(!refine||(exact_stride&&tile_rows>=4&&tile_rows%4==0)),
+         "adaptive partition options");
     absent(destination);Stage stage(destination);const auto candidate=stage.dir/"partition.ghx";
     const auto source_size=std::filesystem::file_size(source);const auto source_time=std::filesystem::last_write_time(source);
     PartitionReport report{};S skeleton;
@@ -660,6 +662,7 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
         // 136 intervals. The raw record bytes are retained only for this
         // window. No chart-sized list of note offsets is constructed.
         std::vector<std::size_t> cuts{0};std::vector<U> ordinals{0};U rows=0;
+        std::vector<std::pair<U,std::size_t>> fine;
         auto entropy_term=[](U n){return n?double(n)*std::log2(double(n)):0.0;};
         auto flush=[&](){
             if(raw.empty())return;
@@ -671,11 +674,14 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
             std::vector<U> exact_cost(tiles+1,std::numeric_limits<U>::max());
             cost[0]=0;parts[0]=0;exact_cost[0]=0;
             if(exact_stride){
-                // All contiguous tile intervals are encoded. The objective
-                // is exact note-region bytes at the selected local stride;
-                // directory and global-index interactions remain nonadditive.
-                for(std::size_t i=0;i<tiles;++i)for(std::size_t j=i+1;j<=tiles;++j){
-                    auto data=V(raw).substr(cuts[i],cuts[j]-cuts[i]);auto count=ordinals[j]-ordinals[i];
+                // Cache only integer costs, never the encoded payloads.
+                // Keys are byte boundaries in this immutable raw window.
+                std::map<std::pair<std::size_t,std::size_t>,U> cache;
+                auto edge_cost=[&](std::size_t begin,std::size_t end,U count){
+                    auto key=std::make_pair(begin,end);
+                    auto found=cache.find(key);
+                    if(found!=cache.end()){report.edge_cache_hits=add(report.edge_cache_hits,1);return found->second;}
+                    auto data=V(raw).substr(begin,end-begin);
                     auto ordinary=encode_block(data,CompressionProfile::absolute);
                     need(ordinary.codec!=27&&!ordinary.payload.empty()&&ordinary.payload.size()<=max_block&&
                          decode_block(ordinary.codec,ordinary.payload,data.size())==data,"exact partition ordinary inverse");
@@ -684,9 +690,46 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
                     U bytes=ordinary.payload.size();
                     if(!chosen.payload.empty())bytes=std::min<U>(bytes,chosen.payload.size());
                     const U edge=compact_frame_bytes(count,data.size(),bytes);
-                    const U next=add(exact_cost[i],edge);report.exact_edges=add(report.exact_edges,1);
-                    if(next<exact_cost[j]||(next==exact_cost[j]&&parts[i]+1<parts[j])){
-                        exact_cost[j]=next;parent[j]=i;parts[j]=parts[i]+1;
+                    cache.emplace(key,edge);report.exact_edges=add(report.exact_edges,1);return edge;
+                };
+                auto solve=[&](){
+                    auto n=cuts.size()-1;need(n>0&&n<=32,"refined partition grid extent");
+                    exact_cost.assign(n+1,std::numeric_limits<U>::max());
+                    parent.assign(n+1,0);parts.assign(n+1,n+1);
+                    exact_cost[0]=0;parts[0]=0;
+                    for(std::size_t i=0;i<n;++i)for(std::size_t j=i+1;j<=n;++j){
+                        auto edge=edge_cost(cuts[i],cuts[j],ordinals[j]-ordinals[i]);
+                        auto next=add(exact_cost[i],edge);
+                        if(next<exact_cost[j]||(next==exact_cost[j]&&parts[i]+1<parts[j])){
+                            exact_cost[j]=next;parent[j]=i;parts[j]=parts[i]+1;
+                        }
+                    }
+                    return exact_cost.back();
+                };
+                const auto coarse=solve();report.coarse_frame_bytes=add(report.coarse_frame_bytes,coarse);
+                if(refine){
+                    // Retain every coarse cut. Prioritize the neighboring
+                    // quarter-tile cuts around chosen interior boundaries,
+                    // then midpoint cuts of all coarse tiles.
+                    std::map<U,std::size_t> grid;
+                    for(std::size_t i=0;i<cuts.size();++i)grid.emplace(ordinals[i],cuts[i]);
+                    auto insert=[&](U ordinal){
+                        if(!ordinal||ordinal>=rows||grid.size()>=33)return;
+                        auto it=std::lower_bound(fine.begin(),fine.end(),ordinal,
+                            [](const auto& q,U value){return q.first<value;});
+                        if(it!=fine.end()&&it->first==ordinal)grid.emplace(it->first,it->second);
+                    };
+                    const U quarter=tile_rows/4;
+                    for(std::size_t j=parent[tiles];j;j=parent[j]){
+                        auto at=ordinals[j];if(at>=quarter)insert(at-quarter);
+                        insert(add(at,quarter));
+                    }
+                    for(std::size_t i=0;i<tiles;++i)insert(add(ordinals[i],tile_rows/2));
+                    if(grid.size()>cuts.size()){
+                        cuts.clear();ordinals.clear();
+                        for(auto [ordinal,offset]:grid){ordinals.push_back(ordinal);cuts.push_back(offset);}
+                        need(solve()<=coarse,"refinement lost coarse solution");
+                        report.refined_windows=add(report.refined_windows,1);
                     }
                 }
                 report.exact_frame_bytes=add(report.exact_frame_bytes,exact_cost.back());
@@ -724,7 +767,7 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
             }
             }
             std::vector<std::pair<std::size_t,std::size_t>> edges;
-            for(std::size_t j=tiles;j;){auto i=parent[j];need(i<j,"adaptive partition path");edges.emplace_back(i,j);j=i;}
+            for(std::size_t j=cuts.size()-1;j;){auto i=parent[j];need(i<j,"adaptive partition path");edges.emplace_back(i,j);j=i;}
             std::reverse(edges.begin(),edges.end());++report.windows;if(edges.size()>1)++report.split_windows;
             for(auto [i,j]:edges){
                 auto data=V(raw).substr(cuts[i],cuts[j]-cuts[i]);auto count=ordinals[j]-ordinals[i];
@@ -735,13 +778,14 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
                 writer.append_research_frame(encoded.codec,count,data.size(),digest,encoded.payload);
                 report.blocks=add(report.blocks,1);
             }
-            raw.clear();cuts.assign(1,0);ordinals.assign(1,0);rows=0;
+            raw.clear();cuts.assign(1,0);ordinals.assign(1,0);fine.clear();rows=0;
         };
         report.notes=reader.visit_all([&](const NoteRecord& note){
             const auto size=8+note.json.size();need(size<=max_block,"adaptive note exceeds block extent");
             if(!raw.empty()&&(raw.size()>window_bytes||size>window_bytes-raw.size()))flush();
             auto header=record_header(note.section,note.json.size());original.update(header);original.update(note.json);
             raw+=header;raw.append(note.json);++rows;
+            if(refine&&rows%(tile_rows/4)==0)fine.emplace_back(rows,raw.size());
             if(rows%tile_rows==0){cuts.push_back(raw.size());ordinals.push_back(rows);if(cuts.size()==17)flush();}
             // One oversized record may exceed the requested window target,
             // but never the actual format's per-block extent.
@@ -763,8 +807,8 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
 }
 GhxoReader::AdaptiveReport GhxoReader::optimize_adaptive_v2(const std::filesystem::path& source,
         const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,
-        unsigned max_global,unsigned max_local,U budget,bool force,bool exact_partition){
-    need(!exact_partition||!force,"exact adaptive partition requires minimum policy");
+        unsigned max_global,unsigned max_local,U budget,bool force,bool exact_partition,bool refine_partition){
+    need((!exact_partition||!force)&&(!refine_partition||exact_partition),"exact adaptive partition requires minimum policy");
     absent(destination);Stage stage(destination);auto partition=stage.dir/"adaptive.ghx";
     AdaptiveReport report;
     report.partition=repartition_source(source,partition,window_bytes,tile_rows,budget);
@@ -774,6 +818,13 @@ GhxoReader::AdaptiveReport GhxoReader::optimize_adaptive_v2(const std::filesyste
         auto proposal=repartition_source(source,exact,window_bytes,tile_rows,budget,max_local);
         need(proposal.record_sha256==report.partition.record_sha256,"exact partition identity");
         report.partition=proposal;sources.push_back(exact);
+        if(refine_partition){
+            auto refined=stage.dir/"refined.ghx";
+            auto fine=repartition_source(source,refined,window_bytes,tile_rows,budget,max_local,true);
+            need(fine.record_sha256==proposal.record_sha256&&fine.exact_frame_bytes<=proposal.exact_frame_bytes&&
+                 fine.coarse_frame_bytes==proposal.exact_frame_bytes,"refined partition proof");
+            report.partition=fine;sources.push_back(refined);
+        }
     }
     const auto winner=stage.dir/"winner.ghxo";
     report.optimization=optimize_v2(sources,winner,max_global,max_local,budget,force);

@@ -157,6 +157,40 @@ def main():
                  matched_absolute_bytes=matched.stat().st_size,winner_bytes=winner.stat().st_size,
                  record_sha256=expected)
         report["rows"].append(row);print(json.dumps(row),flush=True)
+        # A separate small window makes all 16 quarter tiles available
+        # to an exhaustive fine-grid oracle. The refined grid is a subset.
+        folder=root/"refined";folder.mkdir()
+        n=1024;tile=256
+        ids=[i%2 if i<448 else (rng.randrange(17)+2) for i in range(n)]
+        notes=[b"[%d,1,0]"%i for i in ids]
+        source=make_source("source",notes,"fast");before=digest(source)
+        expected=hashlib.sha256(b"".join(struct.pack("<II",0,len(note))+note for note in notes)).hexdigest()
+        coarse=folder/"coarse.ghx";fine=folder/"fine.ghx";refined=folder/"refined.ghx"
+        coarse_fields=call("--repartition-exact",source,coarse,8388608,tile,n,256)[0].split()
+        fine_fields=call("--repartition-exact",source,fine,8388608,tile//4,n,256)[0].split()
+        fields=call("--repartition-refined",source,refined,8388608,tile,n,256)[0].split()
+        edges,frame,coarse_frame,hits,windows=map(int,fields[7:])
+        if not int(fine_fields[8])<=frame<=coarse_frame==int(coarse_fields[8]):
+            raise RuntimeError("refined grid cost bounds")
+        if not (10<edges<=136 and hits==10 and windows==1 and int(fine_fields[7])==136):
+            raise RuntimeError("refinement edge reuse accounting")
+        if physical(refined,n)[1]!=expected or fields[6]!=expected:raise RuntimeError("refined exact identity")
+        proxy=folder/"proxy.ghx";call("--repartition-source",source,proxy,8388608,tile,n)
+        winner=folder/"winner.ghxo";reference=folder/"reference.ghxo"
+        call("--optimize-refined-adaptive-v2",source,winner,8388608,tile,256,256,"minimum",n)
+        call("--optimize-v2",reference,256,256,"minimum",n,source,proxy,coarse,refined)
+        if digest(winner)!=digest(reference):raise RuntimeError("refined full-file winner")
+        with v2.View(winner,n) as view:
+            if view.record_hash.hex()!=expected or any(view.record_at(i)!=(0,notes[i]) for i in range(n)):
+                raise RuntimeError("refined full inverse")
+        rejected=folder/"rejected.ghx"
+        call("--repartition-refined",source,rejected,8388608,255,n,256,ok=False)
+        if rejected.exists() or digest(source)!=before:raise RuntimeError("refined publication")
+        row=dict(case="refined_grid",notes=n,coarse_frame_bytes=coarse_frame,refined_frame_bytes=frame,
+                 exhaustive_fine_frame_bytes=int(fine_fields[8]),unique_edge_encodes=edges,
+                 reused_edges=hits,exhaustive_fine_edges=136,winner_bytes=winner.stat().st_size,
+                 record_sha256=expected)
+        report["rows"].append(row);print(json.dumps(row),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise
