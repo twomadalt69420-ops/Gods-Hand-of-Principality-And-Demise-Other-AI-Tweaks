@@ -129,7 +129,41 @@ def main():
                     bad=folder/"v3-tag55.ghxo";wire=adaptive.read_bytes()
                     bad.write_bytes(wire[:-20]+struct.pack("<I",3)+wire[-16:])
                     call("--audit-ghxo",bad,n,ok=False);bad.unlink()
-                adaptive.unlink();py_adaptive.unlink();native.unlink();dest.unlink()
+                compact=folder/f"compact-{stride}.ghxo";py_compact=folder/f"python-compact-{stride}.ghxo"
+                v3.build(archive,py_compact,4096,stride,n,version=5)
+                fields=call("--embed-v5",archive,compact,4096,stride,n)[0].split()
+                if fields[5]!=expected or int(fields[4])!=compact.stat().st_size:
+                    raise RuntimeError("compact writer identity")
+                with v3.View(compact,n) as view,v3.View(py_compact,n) as reference:
+                    cr=view.audit(expected);pr=reference.audit(expected)
+                    if view.version!=5 or cr["explicit_ids"]!=n or cr["tag_counts"]!={56:cr["blocks"]}:
+                        raise RuntimeError("compact header coverage")
+                    for key in ("logical_id_bits","packed_id_bytes","stored_page_bytes","directory_bytes","dictionary_bytes","width_counts"):
+                        if cr[key]!=ar[key]:raise RuntimeError("compact component identity")
+                    if cr["header_bytes"]>=ar["header_bytes"] or ar["payload_bytes"]-cr["payload_bytes"]!=ar["header_bytes"]-cr["header_bytes"]:
+                        raise RuntimeError("compact payload accounting")
+                    if cr["header_bytes"]!=pr["header_bytes"] or cr["tag_counts"]!=pr["tag_counts"]:
+                        raise RuntimeError("compact Python audit parity")
+                    for i in ordinals:
+                        if view.record_at(i)!=(0,notes[i]):raise RuntimeError("compact Python inverse")
+                for path in (compact,py_compact):
+                    audit=call("--audit-ghxo",path,n)
+                    if audit[0].split()[-1]!=expected or int(audit[1].split()[1])!=n or int(audit[1].split()[-1])!=cr["header_bytes"]:
+                        raise RuntimeError("compact native audit")
+                    lines=call(path,n,query=query)
+                    if lines[0]!=f"5 {n} {expected}" or len(lines)!=len(ordinals)+1:
+                        raise RuntimeError("compact native lookup")
+                    for i,line in zip(ordinals,lines[1:]):
+                        if bytes.fromhex(line.split()[-1])!=notes[i]:raise RuntimeError("compact native inverse")
+                for old_version in (3,4):
+                    bad=folder/"bad-compact.ghxo";wire=compact.read_bytes()
+                    bad.write_bytes(wire[:-20]+struct.pack("<I",old_version)+wire[-16:])
+                    call("--audit-ghxo",bad,n,ok=False);bad.unlink()
+                report["rows"][-1].update(compact_bytes=compact.stat().st_size,compact_tags=cr["tag_counts"],
+                    compact_header_bytes=cr["header_bytes"],compact_saved_header_bytes=ar["header_bytes"]-cr["header_bytes"],
+                    compact_byte_identical=digest(compact)==digest(py_compact))
+                print(json.dumps(dict(compact_writer=report["rows"][-1])),flush=True)
+                compact.unlink();py_compact.unlink();adaptive.unlink();py_adaptive.unlink();native.unlink();dest.unlink()
             dest=folder/"wrong-profile.ghxo"
             call("--embed-v2",archive,dest,4096,4096,n,"minimum")
             wire=dest.read_bytes();dest.write_bytes(wire[:-20]+struct.pack("<I",3)+wire[-16:])
@@ -189,7 +223,7 @@ def main():
         report["adaptive_optimizer"]=dict(notes=n,candidates=len(actual),winner_bytes=smallest,
             raw_target=int(best[1]),global_stride=int(best[2]),local_stride=int(best[3]))
         print(json.dumps(report["adaptive_optimizer"]),flush=True)
-        # Component-only GHE6; no unregistered outer container tag.
+        # Independent GHE6 component conformance, in addition to the v5 wrapper.
         folder=root/"compact-header";folder.mkdir()
         report["compact_headers"]=[]
         for k in (1,2,3,257,4096):
@@ -215,6 +249,30 @@ def main():
                          compact_bytes=len(expected),header_bytes=audit["header_bytes"],
                          saved_bytes=len(parent)-len(expected),byte_identical=True)
                 report["compact_headers"].append(row);print(json.dumps(row),flush=True)
+        # Compare all candidates of the v5 grid with independent builds.
+        folder=root/"optimizer";archive=folder/"source.ghx";n=400000
+        winner=folder/"compact-winner.ghxo"
+        lines=call("--optimize-v5",archive,winner,1024,1024,n)
+        actual=[r.split() for r in lines[:-1]];best=lines[-1].split()
+        independent=[];best_hash=None;smallest=None
+        for target in (4<<20,7<<20):
+            for local in (256,1024):
+                for glob in (256,1024):
+                    trial=folder/"trial-v5.ghxo"
+                    f=call("--embed-v5",archive,trial,glob,local,n,target)[0].split()
+                    independent.append(["candidate",str(target),str(glob),str(local),*f])
+                    if smallest is None or int(f[4])<smallest:
+                        smallest=int(f[4]);best_hash=digest(trial)
+                    trial.unlink()
+        if actual!=independent or best[1:]!=min(independent,key=lambda r:int(r[8]))[1:] or digest(winner)!=best_hash:
+            raise RuntimeError("compact optimizer physical parity")
+        with v3.View(winner,n) as view:
+            audit=view.audit()
+            if view.version!=5 or audit["explicit_ids"]!=n or audit["logical_id_bits"]!=n:
+                raise RuntimeError("compact optimizer coverage")
+        report["compact_optimizer"]=dict(notes=n,candidates=len(actual),winner_bytes=smallest,
+            raw_target=int(best[1]),global_stride=int(best[2]),local_stride=int(best[3]))
+        print(json.dumps(report["compact_optimizer"]),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

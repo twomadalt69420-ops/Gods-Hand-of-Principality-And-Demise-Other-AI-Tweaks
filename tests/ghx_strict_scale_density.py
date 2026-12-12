@@ -53,7 +53,7 @@ def main():
         ordinals=sorted(set([0,n-1,255,256,16383,16384,65535,65536]+[rng.randrange(n) for _ in range(128)]))
         for target in (4<<20,7<<20):
             for local in (16384,65536):
-                for version in (3,4):
+                for version in (3,4,5):
                     dest=root/"trial.ghxo"
                     start=time.perf_counter()
                     f=call(f"--embed-v{version}",source,dest,4096,local,n,target)[0].split()
@@ -73,7 +73,7 @@ def main():
                         raise RuntimeError("strict physical accounting")
                     if ids!=n or bits<n or sum(widths.values())!=n or sum(w*c for w,c in widths.items())!=bits:
                         raise RuntimeError("strict ID accounting")
-                    allowed={54} if version==3 else {54,55}
+                    allowed={54} if version==3 else {54,55} if version==4 else {54,55,56}
                     if pages+directory+dictionary+header!=ap or packed*8<bits or any(c[0] not in allowed for c in codecs) or [sum(c[j] for c in codecs) for j in range(1,6)]!=[blocks,n,raw_bytes,ap,ah]:
                         raise RuntimeError("strict component accounting")
                     if a.case=="alternating" and bits!=n:raise RuntimeError("binary one-bit IDs")
@@ -94,16 +94,24 @@ def main():
                              ordinal_samples=len(ordinals),record_sha256=expected,archive_sha256=digest(dest))
                     key=(target,local)
                     if version==3:matched[key]=row
-                    else:
+                    elif version==4:
                         parent=matched[key]
                         if (ids,bits,packed,pages,directory,header,blocks)!=(parent["explicit_ids"],parent["logical_id_bits"],parent["packed_id_bytes"],parent["stored_page_bytes"],parent["explicit_directory_bytes"],parent["explicit_header_bytes"],parent["blocks"]) or dictionary>parent["explicit_dictionary_bytes"] or ap>parent["payload_bytes"]:
                             raise RuntimeError("adaptive dictionary matched component regression")
                         row["dictionary_saved_bytes"]=parent["explicit_dictionary_bytes"]-dictionary
                         row["matched_v3_total_bytes"]=parent["total_bytes"]
                         row["total_saved_bytes"]=parent["total_bytes"]-total
+                        matched[(target,local,4)]=row
+                    else:
+                        parent=matched[(target,local,4)]
+                        if (ids,bits,packed,pages,directory,dictionary,blocks)!=(parent["explicit_ids"],parent["logical_id_bits"],parent["packed_id_bytes"],parent["stored_page_bytes"],parent["explicit_directory_bytes"],parent["explicit_dictionary_bytes"],parent["blocks"]) or header>=parent["explicit_header_bytes"] or parent["payload_bytes"]-ap!=parent["explicit_header_bytes"]-header:
+                            raise RuntimeError("compact header matched component regression")
+                        row["header_saved_bytes"]=parent["explicit_header_bytes"]-header
+                        row["matched_v4_total_bytes"]=parent["total_bytes"]
+                        row["total_saved_bytes"]=parent["total_bytes"]-total
                     report["rows"].append(row);print(json.dumps(row),flush=True);save();dest.unlink()
         report["best"]=min(report["rows"],key=lambda r:r["total_bytes"])
-        report["best_by_version"]={v:min((r for r in report["rows"] if r["version"]==v),key=lambda r:r["total_bytes"]) for v in (3,4)}
+        report["best_by_version"]={v:min((r for r in report["rows"] if r["version"]==v),key=lambda r:r["total_bytes"]) for v in (3,4,5)}
         report["status"]="passed";src.unlink();source.unlink()
     except Exception as exc:
         report["error"]=str(exc);raise

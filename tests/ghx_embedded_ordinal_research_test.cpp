@@ -187,9 +187,9 @@ int main(int argc,char** argv){
             std::cerr<<"OPT "<<r.prefix_builds<<' '<<r.global_index_builds<<' '<<r.reused_prefixes<<' '<<r.avoided_prefix_bytes<<' '<<r.entropy_selection_passes<<' '<<r.repage_passes<<' '<<r.reused_frames<<' '<<r.model_generation_passes<<' '<<r.model_block_generations<<' '<<r.model_block_reuses<<' '<<r.verified_prefix_reuses<<' '<<r.avoided_record_visits<<' '<<r.verified_repage_reuses<<' '<<r.avoided_repage_record_visits<<'\n';
             return 0;
         }
-        if(argc==7&&(std::string_view(argv[1])=="--optimize-v3"||std::string_view(argv[1])=="--optimize-v4")){
+        if(argc==7&&(std::string_view(argv[1])=="--optimize-v3"||std::string_view(argv[1])=="--optimize-v4"||std::string_view(argv[1])=="--optimize-v5")){
             auto r=ghx::research::GhxoReader::optimize_v3(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),
-                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),std::string_view(argv[1])=="--optimize-v4"?4:3);
+                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),std::string_view(argv[1])=="--optimize-v5"?5:std::string_view(argv[1])=="--optimize-v4"?4:3);
             auto emit=[](const char* kind,const ghx::research::GhxoReader::StrictCandidate& c){
                 const auto& a=c.report;
                 std::cout<<kind<<' '<<c.raw_target<<' '<<c.global_stride<<' '<<c.local_stride<<' '
@@ -198,9 +198,9 @@ int main(int argc,char** argv){
             for(const auto& c:r.candidates)emit("candidate",c);emit("winner",r.winner);
             std::cerr<<"STRICT "<<r.prefix_builds<<' '<<r.index_reuses<<'\n';return 0;
         }
-        if((argc==7||argc==8)&&(std::string_view(argv[1])=="--embed-v3"||std::string_view(argv[1])=="--embed-v4")){
+        if((argc==7||argc==8)&&(std::string_view(argv[1])=="--embed-v3"||std::string_view(argv[1])=="--embed-v4"||std::string_view(argv[1])=="--embed-v5")){
             auto r=ghx::research::GhxoReader::embed_v3(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),
-                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),argc==8?std::stoull(argv[7]):4u<<20,std::string_view(argv[1])=="--embed-v4"?4:3);
+                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),argc==8?std::stoull(argv[7]):4u<<20,std::string_view(argv[1])=="--embed-v5"?5:std::string_view(argv[1])=="--embed-v4"?4:3);
             std::cout<<r.notes<<' '<<r.blocks<<' '<<r.prefix_bytes<<' '<<r.index_bytes<<' '<<r.total_bytes<<' '<<r.record_sha256<<'\n';
             return 0;
         }

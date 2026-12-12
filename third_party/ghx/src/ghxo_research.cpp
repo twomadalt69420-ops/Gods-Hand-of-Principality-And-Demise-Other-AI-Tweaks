@@ -11,6 +11,7 @@
 #include <random>
 #include <system_error>
 #include <tuple>
+#include <bit>
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
@@ -218,7 +219,7 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
     std::ifstream trailer(path_,std::ios::binary);trailer.seekg(static_cast<std::streamoff>(physical_-24));
     S tail(24,'\0');need(bool(trailer.read(tail.data(),24))&&V(tail).substr(0,4)=="GHXO","GHXO trailer");
     version_=unsigned(le(tail,4,4));prefix_=le(tail,8,8);index_=le(tail,16,8);
-    need((version_>=1&&version_<=4)&&prefix_>=60&&index_>=136&&add(add(prefix_,index_),24)==physical_,"GHXO trailer extent");
+    need((version_>=1&&version_<=5)&&prefix_>=60&&index_>=136&&add(add(prefix_,index_),24)==physical_,"GHXO trailer extent");
     reader_.reset(new Reader(path_,false,prefix_));
     need(bytes(physical_-24,24)==tail,"GHXO trailer changed");
     if(version_>=2)need(reader_->revision()==4&&!reader_->indexed(),"GHXO indexed layout");
@@ -295,7 +296,8 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
         };
         if(version_>=3){
             need((frame.codec==54&&V(frame.packed).substr(0,4)=="GHE4")||
-                 (version_==4&&frame.codec==55&&V(frame.packed).substr(0,4)=="GHE5"),"GHXO explicit profile mismatch");
+                 (version_>=4&&frame.codec==55&&V(frame.packed).substr(0,4)=="GHE5")||
+                 (version_==5&&frame.codec==56&&V(frame.packed).substr(0,4)=="GHE6"),"GHXO explicit profile mismatch");
             ExplicitIdView v(frame.packed,frame.raw_size);
             need(v.rows()==frame.count,"GHXO explicit ID count");
             v.verify(frame.checksum,[&](const ExplicitIdView::Record& r){visit({r.section,r.note});});
@@ -421,7 +423,7 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
 }
 GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source,const std::filesystem::path& destination,
         unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target,unsigned version){
-    need(version==3||version==4,"GHXO explicit writer version");
+    need(version>=3&&version<=5,"GHXO explicit writer version");
     need(stride_ok(global_stride)&&(local_stride==256||local_stride==1024||local_stride==4096||
          local_stride==16384||local_stride==65536)&&(raw_target==4u*1024*1024||raw_target==7u*1024*1024),
          "GHXO v3 writer options");
@@ -446,12 +448,16 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
             auto flush=[&](){
                 if(!rows)return;
                 auto part=raw.substr(start,pos-start);
-                auto wire=encode_explicit_ids(part,local_stride,version==4);need(!wire.empty(),"GHXO v3 encoder extent");
+                auto wire=encode_explicit_ids(part,local_stride,version>=4);need(!wire.empty(),"GHXO explicit encoder extent");
+                // GHE6 compactly represents the same selected dictionary
+                // and page bytes, including when GHE4 won a dictionary tie.
+                // Its width is derived from the exact alphabet cardinality.
+                if(version==5)wire=compact_explicit_header(wire,part);
                 Hash h;h.update(part);auto sha=h.finish();
-                const unsigned width=static_cast<unsigned char>(wire.at(4));
+                const unsigned width=version==5?unsigned(std::max(1u,unsigned(std::bit_width(keys.size()-1)))):static_cast<unsigned char>(wire.at(4));
                 need(width>=1&&width<=12,"GHXO v3 ID width");
                 logical=add(logical,mul(rows,width));
-                writer.append_research_frame(wire.at(3)=='5'?55:54,rows,part.size(),sha,wire);
+                writer.append_research_frame(wire.at(3)=='6'?56:wire.at(3)=='5'?55:54,rows,part.size(),sha,wire);
                 ++blocks;seen=add(seen,rows);start=pos;rows=0;keys.clear();
             };
             while(pos<raw.size()){
@@ -487,7 +493,7 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
 }
 GhxoReader::StrictOptimization GhxoReader::optimize_v3(const std::filesystem::path& source,
         const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,unsigned version){
-    need(version==3||version==4,"GHXO explicit optimizer version");
+    need(version>=3&&version<=5,"GHXO explicit optimizer version");
     need(stride_ok(max_global)&&(max_local==256||max_local==1024||max_local==4096||
          max_local==16384||max_local==65536),"GHXO v3 optimizer options");
     absent(destination);Stage stage(destination);const auto winner=stage.dir/"winner";
@@ -1103,7 +1109,8 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
         }
         if(version_>=3){
             need((frame.codec==54&&V(frame.packed).substr(0,4)=="GHE4")||
-                 (version_==4&&frame.codec==55&&V(frame.packed).substr(0,4)=="GHE5"),"GHXO cold explicit profile");
+                 (version_>=4&&frame.codec==55&&V(frame.packed).substr(0,4)=="GHE5")||
+                 (version_==5&&frame.codec==56&&V(frame.packed).substr(0,4)=="GHE6"),"GHXO cold explicit profile");
             auto view=std::make_unique<ExplicitIdView>(std::move(frame.packed),frame.raw_size);
             need(view->rows()==loc.count,"GHXO cold explicit count");
             // Retain full verification on every cold explicit block until
