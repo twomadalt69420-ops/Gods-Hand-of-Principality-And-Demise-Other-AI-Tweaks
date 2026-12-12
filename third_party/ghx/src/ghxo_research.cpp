@@ -371,6 +371,11 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
                     best.payload=std::move(payload);best.tag=tag;
                 }
             };
+            auto offer_multi=[&](std::size_t j,S candidate){
+                if(candidate.empty())return;
+                auto compact=compact_multisymbol_metadata(raw,candidate);
+                offer(j,45,std::move(candidate));offer(j,46,std::move(compact.first));offer(j,47,std::move(compact.second));
+            };
             // Single-stride reference retains the original independent
             // construction; only multi-stride batches share replay states.
             if(outputs.size()==1){
@@ -385,7 +390,7 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
                 auto adaptive=adaptive_entropy_index(compact,raw.size());
                 offer(j,43,std::move(compact));offer(j,44,std::move(adaptive));
             }
-            for(auto& candidate:indexed_multisymbol_from_models(raw,local_stride,multi_models))offer(j,45,std::move(candidate));
+            for(auto& candidate:indexed_multisymbol_from_models(raw,local_stride,multi_models))offer_multi(j,std::move(candidate));
 
             }else{
                 for(const auto& model:binary_models){
@@ -397,14 +402,14 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
                 }
                 for(const auto& model:multi_models){
                     auto candidates=multisymbol_checkpoint_batch(raw,model,local_strides);
-                    for(std::size_t j=0;j<candidates.size();++j)offer(j,45,std::move(candidates[j]));
+                    for(std::size_t j=0;j<candidates.size();++j)offer_multi(j,std::move(candidates[j]));
                 }
             }
             for(std::size_t j=0;j<outputs.size();++j){
                 auto& output=outputs[j];auto& best=choices[j].payload;const auto tag=choices[j].tag;
             if(!best.empty()&&(force||best.size()<frame.packed.size())){
-                if(tag==45){
-                    IndexedEntropyView view(45,best,raw.size());
+                if(tag>=45&&tag<=47){
+                    IndexedEntropyView view(tag,best,raw.size());
                     need(view.rows()==block.notes(),"GHXO v2 multisymbol count");view.verify(frame.checksum);
                 }else{
                     CompactEntropyView view(best,raw.size(),tag==44);

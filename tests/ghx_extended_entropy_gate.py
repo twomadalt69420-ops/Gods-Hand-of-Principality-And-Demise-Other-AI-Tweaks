@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure new research codecs on complete native-source GHXO files.
 
-Native writer remains tags 43..45. Python constructs exact research frames;
+Native writer supports tags 43..47. Python constructs exact research frames;
 native reader must independently authenticate 46..50. Tag 51 is Python-only.
 """
 import argparse
@@ -76,7 +76,7 @@ def main():
             "wide_context":list(range(1024))+[(i*4+(i//64)%4)%1024 for i in range(n-1024)],
             "wide_skewed":list(range(4096))+[0 if rng.randrange(10) else rng.randrange(4096) for _ in range(n-4096)]
         }
-        seen=set()
+        seen=set();report['metadata_comparisons']=0;report['native_writer_rows']=[]
         for case,ids in cases.items():
             folder=root/case;folder.mkdir()
             notes=[b'[0,1,0,"common metadata '+str(i).encode()+b'"]' for i in ids]
@@ -98,6 +98,8 @@ def main():
                 result=cli("--embed-v2",archive,baseline,stride,stride,n,"minimum")[0].split()
                 base_bytes=int(result[4])
                 if result[5]!=expected or base_bytes!=baseline.stat().st_size:raise RuntimeError("native baseline identity")
+                with v2.View(baseline,n) as view:
+                    if view.record_hash.hex()!=expected or any(view.record_at(i)!=(0,notes[i]) for i in ordinals):raise RuntimeError('native writer inverse')
                 baseline.unlink()
                 choices={}
                 def offer(tag,wire):
@@ -106,14 +108,31 @@ def main():
                 for w,_ in multi.candidates(raw,(stride,)):
                     offer(45,w)
                     f=frequency.compact(w,len(raw))
-                    if f is not None:
-                        offer(46,f[0])
-                        d=dictionary.compact(f[0],len(raw))
-                        if d is not None:offer(47,d[0])
+                    d=dictionary.compact(f[0],len(raw)) if f is not None else None
+                    if f is not None:offer(46,f[0])
+                    if d is not None:offer(47,d[0])
+                    raw_file=folder/"raw";wire_file=folder/"tag45";f_file=folder/"tag46";d_file=folder/"tag47"
+                    raw_file.write_bytes(raw);wire_file.write_bytes(w)
+                    cli("--compact-metadata",raw_file,wire_file,f_file,d_file)
+                    if f_file.read_bytes()!=(f[0] if f is not None else b"") or d_file.read_bytes()!=(d[0] if d is not None else b""):
+                        raise RuntimeError("native metadata byte parity")
+                    report["metadata_comparisons"]+=2
+                    for path in (raw_file,wire_file,f_file,d_file):path.unlink()
                 for w,_ in higher.candidates(raw,(stride,)):offer(48,w)
                 for w,_ in wide.candidates(raw,(stride,)):
                     offer(49,w);offer(50,wide_index.compact(w,len(raw))[0])
                 for w,_ in sparse.candidates(raw,(stride,)):offer(51,w)
+                if 45 in choices:
+                    forced=folder/"forced.ghxo"
+                    result=cli("--embed-v2",archive,forced,stride,stride,n,"force")[0].split()
+                    with v2.View(forced,n) as view:
+                        tag,count,size,sha,wire=view.reader.block_payload(0)
+                        best=min(len(w) for t,w in choices.items() if 45<=t<=47)
+                        if tag not in (45,46,47) or len(wire)!=best or view.record_hash.hex()!=expected:
+                            raise RuntimeError("native metadata selector minimum")
+                        if any(view.record_at(i)!=(0,notes[i]) for i in ordinals):raise RuntimeError("native forced inverse")
+                    report["native_writer_rows"].append(dict(case=case,stride=stride,tag=tag,bytes=forced.stat().st_size))
+                    forced.unlink()
                 for tag,wire in sorted(choices.items()):
                     dest=folder/"candidate.ghxo"
                     prefix,index=physical(dest,chart,page_rows,raw,tag,wire,n,stride,expected)

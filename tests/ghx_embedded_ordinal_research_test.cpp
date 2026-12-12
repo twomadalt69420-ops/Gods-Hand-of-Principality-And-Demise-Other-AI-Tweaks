@@ -10,6 +10,22 @@
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
+        if(argc==6&&std::string_view(argv[1])=="--compact-metadata"){
+            auto read=[](const char* path){
+                std::ifstream in(path,std::ios::binary|std::ios::ate);auto n=in.tellg();
+                if(!in||n<=0||n>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("metadata file extent");
+                std::string s(static_cast<std::size_t>(n),'\0');in.seekg(0);
+                if(!in.read(s.data(),static_cast<std::streamsize>(s.size())))throw std::runtime_error("metadata file read");
+                return s;
+            };
+            auto result=ghx::research::compact_multisymbol_metadata(read(argv[2]),read(argv[3]));
+            for(auto pair:{std::pair{argv[4],&result.first},std::pair{argv[5],&result.second}}){
+                std::ofstream out(pair.first,std::ios::binary|std::ios::trunc);
+                out.write(pair.second->data(),static_cast<std::streamsize>(pair.second->size()));
+                if(!out)throw std::runtime_error("metadata output");
+            }
+            return 0;
+        }
         if(argc==3&&std::string_view(argv[1])=="--check-checkpoint-batch"){
             std::ifstream in(argv[2],std::ios::binary|std::ios::ate);auto size=in.tellg();
             if(!in||size<=0||size>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("raw extent");

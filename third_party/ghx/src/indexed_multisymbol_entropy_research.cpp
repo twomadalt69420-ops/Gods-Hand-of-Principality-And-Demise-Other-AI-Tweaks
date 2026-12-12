@@ -5,6 +5,8 @@
 #include <openssl/evp.h>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <zlib.h>
 #include <stdexcept>
 namespace ghx::research {
 namespace {
@@ -110,5 +112,92 @@ std::vector<S> multisymbol_checkpoint_batch(V raw,V stored,const std::vector<uns
     }
     IndexedEntropyView::verify_multisymbol_family(result,raw.size(),expected);
     return result;
+}
+
+namespace {
+bool smaller(V a,V b){
+    return a.size()<b.size()||(a.size()==b.size()&&std::lexicographical_compare(
+        a.begin(),a.end(),b.begin(),b.end(),[](char x,char y){return static_cast<unsigned char>(x)<static_cast<unsigned char>(y);}));
+}
+S pack_values(const std::vector<U>& values,unsigned width){
+    S out;U acc=0;unsigned used=0;
+    for(U v:values){
+        need(width<=16&&v<(U(1)<<width),"frequency packed width");
+        acc|=v<<used;used+=width;
+        while(used>=8){put(out,acc&255,1);acc>>=8;used-=8;}
+    }
+    if(used)put(out,acc,1);return out;
+}
+S frequency_wire(const std::vector<U>& f,unsigned p,const std::vector<U>* previous){
+    const U scale=U(1)<<p,k=f.size();U sum=0;
+    need(k>=3&&k<=256,"frequency alphabet");
+    for(U v:f){need(v>0&&v<scale,"frequency extent");sum+=v;}
+    need(sum==scale,"frequency normalization");
+    S best(1,char(0));for(std::size_t i=0;i+1<f.size();++i)put(best,f[i],2);
+    auto offer=[&](S next){if(smaller(next,best))best=std::move(next);};
+    std::vector<U> residual;for(std::size_t i=0;i+1<f.size();++i)residual.push_back(f[i]-1);
+    auto width=std::bit_width(*std::max_element(residual.begin(),residual.end()));
+    S packed(1,char(1));put(packed,width,1);packed+=pack_values(residual,width);offer(std::move(packed));
+    S sparse(1,char(2));U count=0;for(U v:f)if(v!=1)++count;put(sparse,count,2);
+    for(std::size_t i=0;i<f.size();++i)if(f[i]!=1){put(sparse,i,1);put(sparse,f[i]-1,2);}
+    offer(std::move(sparse));
+    if(previous&&*previous==f)offer(S(1,char(3)));
+    bool uniform=true;for(std::size_t i=0;i<f.size();++i)uniform&=f[i]==scale/k+(i<scale%k);
+    if(uniform)offer(S(1,char(4)));
+    auto table=f;std::sort(table.begin(),table.end());table.erase(std::unique(table.begin(),table.end()),table.end());
+    S vocabulary(1,char(5));put(vocabulary,table.size(),2);
+    for(U v:table)put(vocabulary,v,2);
+    std::vector<U> ids;for(U v:f)ids.push_back(U(std::lower_bound(table.begin(),table.end(),v)-table.begin()));
+    vocabulary+=pack_values(ids,std::bit_width(table.size()-1));offer(std::move(vocabulary));
+    return best;
+}
+void varint(S& out,U n){need(n<=max_block,"dictionary integer");while(n>=128){put(out,(n&127)|128,1);n>>=7;}put(out,n,1);}
+S deflate9(V data){
+    need(!data.empty()&&data.size()<=max_block+1024,"dictionary compression extent");
+    uLongf n=compressBound(static_cast<uLong>(data.size()));S out(n,'\0');
+    need(compress2(reinterpret_cast<Bytef*>(out.data()),&n,reinterpret_cast<const Bytef*>(data.data()),
+                   static_cast<uLong>(data.size()),9)==Z_OK,"dictionary compression");
+    out.resize(n);return out;
+}
+S dictionary_wire(const std::vector<V>& keys,V raw){
+    S front;V previous;
+    for(V key:keys){
+        std::size_t n=0,limit=std::min(previous.size(),key.size());
+        while(n<limit&&previous[n]==key[n])++n;
+        varint(front,n);varint(front,key.size()-n);front.append(key.substr(n));previous=key;
+    }
+    S best;
+    auto offer=[&](unsigned mode,V data){S wire;put(wire,mode,1);put(wire,raw.size(),4);put(wire,data.size(),4);wire.append(data);
+        if(best.empty()||smaller(wire,best))best=std::move(wire);};
+    offer(0,raw);offer(1,front);offer(2,deflate9(raw));offer(3,deflate9(front));return best;
+}
+}
+std::pair<S,S> compact_multisymbol_metadata(V raw,V original){
+    if(original.empty())return {};
+    need(!raw.empty()&&raw.size()<=max_block&&original.size()>8&&original.size()<=max_block,"metadata input extent");
+    const auto expected=digest(raw);
+    // Verify the exact original first; both output bodies retain its
+    // dictionary order, entropy stream and checkpoints, not a count shortcut.
+    IndexedEntropyView source(45,S(original),raw.size());source.verify(expected);
+    Cursor outer{original};auto stride=outer.le(4),n=outer.le(4);auto body=outer.take(std::size_t(n));auto index=original.substr(outer.pos);
+    Cursor c{body};auto p=unsigned(c.le(1)),ctx=unsigned(c.le(1));(void)c.le(4);auto k=c.le(2);
+    S header(body.substr(0,c.pos));std::vector<U> previous;
+    for(unsigned m=0;m<ctx;++m){
+        std::vector<U> f;f.reserve(std::size_t(k));for(U j=0;j<k;++j)f.push_back(c.le(2));
+        header+=frequency_wire(f,p,m?&previous:nullptr);previous=std::move(f);
+    }
+    auto dict_start=c.pos;std::vector<V> keys;keys.reserve(std::size_t(k));
+    for(U j=0;j<k;++j){auto length=c.le(4);keys.push_back(c.take(std::size_t(length)));}
+    auto dict=body.substr(dict_start,c.pos-dict_start),stream=body.substr(c.pos);
+    auto build=[&](V d){S wire;put(wire,stride,4);put(wire,header.size()+d.size()+stream.size(),4);
+        wire+=header;wire.append(d);wire.append(stream);wire.append(index);if(wire.size()>max_block)wire.clear();return wire;};
+    auto frequency=build(dict);
+    // The upstream tag-47 representation derives from a bounded tag-46
+    // parent; retain the same eligibility even if the parent is not smaller.
+    if(frequency.empty())return {};
+    auto dictionary=build(dictionary_wire(keys,dict));
+    IndexedEntropyView f(46,frequency,raw.size());f.verify(expected);
+    if(!dictionary.empty()){IndexedEntropyView d(47,dictionary,raw.size());d.verify(expected);}
+    return {std::move(frequency),std::move(dictionary)};
 }
 }

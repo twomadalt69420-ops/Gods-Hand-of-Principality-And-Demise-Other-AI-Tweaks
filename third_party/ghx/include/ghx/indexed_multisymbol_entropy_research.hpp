@@ -3,6 +3,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 namespace ghx::research {
 std::vector<std::string> indexed_multisymbol_candidates(std::string_view raw,unsigned stride);
 // Reuse the complete stored-model set; each generated candidate is still verified against raw.
@@ -11,5 +12,9 @@ std::vector<std::string> indexed_multisymbol_from_models(std::string_view raw,un
 // per requested stride (empty when the payload exceeds its extent budget).
 std::vector<std::string> multisymbol_checkpoint_batch(std::string_view raw,
     std::string_view stored,const std::vector<unsigned>& strides);
+// Transform exact tag-45 model and dictionary metadata; independently
+// verify each nonempty result against the explicit raw record sequence.
+std::pair<std::string,std::string> compact_multisymbol_metadata(
+    std::string_view raw,std::string_view tag45);
 std::string encode_adaptive_checkpoint_column(const std::vector<std::uint64_t>& values,std::uint64_t limit);
 }
