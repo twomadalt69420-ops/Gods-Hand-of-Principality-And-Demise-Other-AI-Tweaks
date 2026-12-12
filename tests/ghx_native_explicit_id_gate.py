@@ -20,6 +20,7 @@ def main():
     import explicit_ordinal_research as v3
     import compact_explicit_header_research as h6
     import compact_explicit_dictionary_research as d5
+    import explicit_id_audit_research as strict
     root=a.out.resolve();root.mkdir(parents=True)
     editor=a.engine.resolve()/"ghx-edit";binary=a.engine.resolve()/"ghx-embedded-ordinal-research-test"
     report={"status":"incomplete","rows":[]}
@@ -314,6 +315,62 @@ def main():
         call("--embed-v5",archive,rejected,4096,65536,n,4<<20,512,ok=False)
         call("--embed-v5",archive,rejected,4096,0,n,4<<20,98305,ok=False)
         if rejected.exists() or digest(archive)!=before:raise RuntimeError("adaptive page failed publication")
+        # Independently consume the decompressed ID bits in every page.
+        # This is intentionally not View.record_at or a header-only count.
+        folder=root/"individual-note-proof";folder.mkdir()
+        n=4099
+        notes=[b"[%d,1,0]"%(i%3) for i in range(n)]
+        expected=hashlib.sha256(b"".join(struct.pack("<II",0,len(note))+note for note in notes)).hexdigest()
+        src=folder/"source.json";src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+        archive=folder/"source.ghx"
+        run(editor,"--max-notes",n,src,"import-json",archive,"--profile","fast",
+            "--block-size",8388608,"--page-rows",16,"--compact-blocks",timeout=900)
+        report["individual_note_proofs"]=[]
+        for version in (3,4,5):
+            out=folder/f"strict-{version}.ghxo"
+            call(f"--embed-v{version}",archive,out,4096,256,n)
+            with v3.View(out,n) as view:
+                sha=hashlib.sha256();ids=bits=packed=pages=blocks=0
+                for block in range(view.reader.block_count):
+                    tag,count,size,block_digest,wire=view.reader.block_payload(block)
+                    v=strict.view_for(tag,wire,size,allow_ghe5=version>=4,allow_ghe6=version==5)
+                    block_sha=hashlib.sha256();before=ids
+                    for p in range(v.pages):
+                        # Obtain the actual independent generic byte stream
+                        # and manually extract each fixed-width code.
+                        page=bytes(v.data[v.offset(p):v.offset(p+1)])
+                        extent=(v.page_count(p)*v.width+7)//8
+                        raw=v.unpack_component(page[0],page[1:],extent)
+                        if len(raw)!=extent:raise RuntimeError("individual proof packed extent")
+                        packed+=len(raw);pages+=1
+                        if int.from_bytes(raw,"little")>>(v.page_count(p)*v.width):
+                            raise RuntimeError("individual proof padding")
+                        for i in range(v.page_count(p)):
+                            bit=i*v.width;offset=bit//8
+                            symbol=(int.from_bytes(raw[offset:offset+3],"little")>>(bit%8))&((1<<v.width)-1)
+                            key=v.keys[symbol];record=struct.pack("<II",int.from_bytes(key[:4],"little"),len(key)-4)+key[4:]
+                            if key[:4]!=b"\0"*4 or key[4:]!=notes[ids]:
+                                raise RuntimeError("individual proof ordered note")
+                            sha.update(record);block_sha.update(record);ids+=1;bits+=v.width
+                    if ids-before!=count or block_sha.digest()!=block_digest:
+                        raise RuntimeError("individual proof block identity")
+                    blocks+=1
+                if ids!=n or bits!=2*n or sha.hexdigest()!=expected:
+                    raise RuntimeError("individual proof independent stream identity")
+            fields=call("--verify-individual-notes",out,n,expected)[0].split()
+            if fields!=["individual",str(version),str(n),str(ids),str(bits),str(packed),str(pages),str(blocks),str(out.stat().st_size),expected]:
+                raise RuntimeError("individual proof native accounting")
+            call("--verify-individual-notes",out,n,"0"*64,ok=False)
+            call("--verify-individual-notes",out,n+1,expected,ok=False)
+            call("--verify-individual-notes",out,n-1,expected,ok=False)
+            row=dict(version=version,notes=n,verified_ids=ids,logical_id_bits=bits,packed_id_bytes=packed,
+                     verified_id_pages=pages,physical_bytes=out.stat().st_size,record_sha256=expected)
+            report["individual_note_proofs"].append(row);print(json.dumps(row),flush=True)
+        for version in (1,2):
+            out=folder/f"nonstrict-{version}.ghxo"
+            if version==1:call("--embed-v1",archive,out,4096,n)
+            else:call("--embed-v2",archive,out,4096,4096,n,"minimum")
+            call("--verify-individual-notes",out,n,expected,ok=False)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

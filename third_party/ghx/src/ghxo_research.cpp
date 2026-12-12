@@ -306,6 +306,7 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
             audit_.explicit_ids=add(audit_.explicit_ids,stats.explicit_ids);
             audit_.logical_id_bits=add(audit_.logical_id_bits,stats.logical_id_bits);
             audit_.packed_id_bytes=add(audit_.packed_id_bytes,stats.packed_id_bytes);
+            audit_.verified_id_pages=add(audit_.verified_id_pages,stats.verified_pages);
             audit_.stored_page_bytes=add(audit_.stored_page_bytes,stats.stored_page_bytes);
             audit_.explicit_directory_bytes=add(audit_.explicit_directory_bytes,stats.directory_bytes);
             audit_.explicit_dictionary_bytes=add(audit_.explicit_dictionary_bytes,stats.dictionary_bytes);
@@ -1096,6 +1097,25 @@ void GhxoReader::extract_v1(const std::filesystem::path& source,const std::files
 }
 const GhxoReader::PhysicalAudit& GhxoReader::physical_audit() const{
     stable();need(audit_.verified,"GHXO audit requires full verification");return audit_;
+}
+const GhxoReader::PhysicalAudit& GhxoReader::verify_individual_notes(U expected_notes,V expected_record_sha256) const{
+    const auto& a=physical_audit();
+    need(version_>=3&&version_<=5&&expected_notes==notes()&&expected_notes==a.explicit_ids&&
+         expected_record_sha256.size()==64&&expected_record_sha256==record_hash_,"strict source identity");
+    U counted=0,bits=0,blocks=0,notes_by_codec=0;
+    for(unsigned w=1;w<a.width_counts.size();++w){
+        counted=add(counted,a.width_counts[w]);bits=add(bits,mul(w,a.width_counts[w]));
+    }
+    for(unsigned tag=0;tag<a.codecs.size();++tag){
+        const auto& c=a.codecs[tag];
+        if(!c.blocks)continue;
+        need(tag>=54&&tag<=unsigned(51+version_),"strict note grammar");
+        blocks=add(blocks,c.blocks);notes_by_codec=add(notes_by_codec,c.notes);
+    }
+    need(counted==expected_notes&&notes_by_codec==expected_notes&&bits==a.logical_id_bits&&
+         bits>=expected_notes&&a.packed_id_bytes>=ceildiv(bits,8)&&blocks==a.blocks&&
+         a.verified_id_pages>=a.blocks,"strict measured ID coverage");
+    stable();return a;
 }
 U GhxoReader::notes() const{return reader_->declared_notes();}
 GhxoReader::Location GhxoReader::locate(U i){

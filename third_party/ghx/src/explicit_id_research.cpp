@@ -173,6 +173,7 @@ struct ExplicitIdView::Impl {
     unsigned version=0,width=0,offset_width=0;
     std::size_t header_bytes=0,dictionary_bytes=0;
     bool verified=false;
+    U verified_ids=0,verified_bits=0,verified_packed_bytes=0,verified_pages=0;
     Impl(std::string bytes,std::size_t n):owned(std::move(bytes)),wire(owned),expected(n){parse();}
     Impl(const std::filesystem::path& path,U offset,std::size_t length,std::size_t n):mapped(std::make_unique<MappedPayload>(path,offset,length)),wire(mapped->bytes()),expected(n){parse();}
     std::size_t offset(std::size_t p) const {
@@ -231,13 +232,18 @@ struct ExplicitIdView::Impl {
     }
     void verify(V digest,const ExplicitIdView::Visitor& visitor){
         verified=false;cached_page=std::numeric_limits<std::size_t>::max();
+        verified_ids=verified_bits=verified_packed_bytes=verified_pages=0;
         need(digest.size()==32,"digest extent");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         need(bool(md) && EVP_DigestInit_ex(md.get(),EVP_sha256(),nullptr)==1,"SHA init");
         auto hash=[&](V bytes){need(EVP_DigestUpdate(md.get(),bytes.data(),bytes.size())==1,"SHA update");};
         std::vector<bool> seen(keys.size(),false);std::size_t distinct=0,size=0;
         for(std::size_t p=0;p<pages;++p){auto bytes=page(p);
+            verified_packed_bytes+=bytes.size();++verified_pages;
             for(std::size_t i=0;i<count(p);++i){auto id=extract(bytes,i,width);need(id<keys.size(),"ID range");
+                // Count a successfully extracted positive-width ID, not a
+                // header-derived note count or a dictionary occurrence count.
+                ++verified_ids;verified_bits+=width;
                 if(!seen[std::size_t(id)]){need(id==distinct,"first-use order");seen[std::size_t(id)]=true;++distinct;}
                 auto k=keys[std::size_t(id)];auto note=k.substr(4);need(8+note.size()<=expected-size,"record budget");size+=8+note.size();
                 std::array<char,4> length{};for(unsigned j=0;j<4;++j)length[j]=char((note.size()>>(8*j))&255);
@@ -245,7 +251,8 @@ struct ExplicitIdView::Impl {
                 if(visitor)visitor({std::uint32_t(le(k.substr(0,4))),note});
             }
         }
-        need(size==expected && distinct==keys.size(),"record extent");
+        need(size==expected && distinct==keys.size() && verified_ids==rows &&
+             verified_bits==U(rows)*width && verified_pages==pages,"record extent");
         std::array<unsigned char,EVP_MAX_MD_SIZE> result{};unsigned len=0;
         need(EVP_DigestFinal_ex(md.get(),result.data(),&len)==1 && len==32,"SHA final");
         need(V(reinterpret_cast<const char*>(result.data()),len)==digest,"record digest");verified=true;
@@ -265,7 +272,9 @@ unsigned ExplicitIdView::width() const noexcept{return impl_->width;}
 ExplicitIdView::Audit ExplicitIdView::audit() const {
     const auto& v=*impl_;need(v.verified,"unverified explicit audit");U packed=0;
     for(std::size_t p=0;p<v.pages;++p)packed+=(v.count(p)*v.width+7)/8;
-    return {v.rows,U(v.rows)*v.width,packed,v.data.size(),v.directory.size(),v.dictionary_bytes,v.header_bytes};
+    need(v.verified_packed_bytes==packed&&v.verified_ids==v.rows&&v.verified_bits==U(v.rows)*v.width&&
+         v.verified_pages==v.pages,"explicit measured audit");
+    return {v.verified_ids,v.verified_bits,v.verified_packed_bytes,v.data.size(),v.directory.size(),v.dictionary_bytes,v.header_bytes,v.verified_pages};
 }
 
 namespace {

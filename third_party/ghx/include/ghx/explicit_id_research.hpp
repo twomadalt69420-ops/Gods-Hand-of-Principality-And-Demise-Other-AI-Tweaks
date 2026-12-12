@@ -10,10 +10,10 @@
 namespace ghx::research {
 // Encode one bounded exact record block as GHE4, or return empty if ineligible.
 std::string encode_explicit_ids(std::string_view raw,unsigned stride,bool adaptive_dictionary=false);
-// GHE6 is a component-only experiment until the upstream container profile is registered.
+// GHE6 is the compact header component registered by GHXO v5.
 // Requires a fully verified GHE4/GHE5 parent, retains all bytes following its header.
 std::string compact_explicit_header(std::string_view parent,std::string_view raw);
-// Immutable owned or mapped GHE1..4 payload. Record views remain valid
+// Immutable owned or mapped GHE1..6 payload. Record views remain valid
 // until destruction. Verification is linear; queries cache one ID page.
 class ExplicitIdView {
 public:
@@ -31,7 +31,7 @@ public:
     std::size_t stride() const noexcept;
     unsigned width() const noexcept;
     struct Audit {std::uint64_t explicit_ids,logical_id_bits,packed_id_bytes,stored_page_bytes,
-                                directory_bytes,dictionary_bytes,header_bytes;};
+                                directory_bytes,dictionary_bytes,header_bytes,verified_pages;};
     Audit audit() const;
 private:
     struct Impl;

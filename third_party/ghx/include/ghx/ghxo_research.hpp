@@ -19,7 +19,7 @@ public:
           explicit_directory_bytes=0,explicit_dictionary_bytes=0,explicit_header_bytes=0;
         std::array<U,13> width_counts{};
         std::array<U,5> stride_counts{}; // block counts at 256,1024,4096,16384,65536
-        U max_raw_page_bytes=0;
+        U max_raw_page_bytes=0,verified_id_pages=0;
         bool verified=false;
     };
 private:
@@ -127,6 +127,9 @@ public:
                            U budget=default_note_budget);
     // Produced only during full native record verification, not private proofs.
     const PhysicalAudit& physical_audit() const;
+    // Strict structural evidence bound to a trusted, externally supplied source.
+    // Does not certify acceptance by a leaderboard or gameplay completion.
+    const PhysicalAudit& verify_individual_notes(U expected_notes,std::string_view expected_record_sha256) const;
     U notes() const;
     unsigned version() const noexcept{return version_;}
     unsigned stride() const noexcept{return stride_;}

@@ -218,6 +218,15 @@ int main(int argc,char** argv){
         if(argc==5&&std::string_view(argv[1])=="--extract-v1"){
             ghx::research::GhxoReader::extract_v1(argv[2],argv[3],std::stoull(argv[4]));return 0;
         }
+        if(argc==5&&std::string_view(argv[1])=="--verify-individual-notes"){
+            const auto count=std::stoull(argv[3]);
+            ghx::research::GhxoReader reader(argv[2],count,0);
+            const auto& a=reader.verify_individual_notes(count,argv[4]);
+            std::cout<<"individual "<<reader.version()<<' '<<a.notes<<' '<<a.explicit_ids<<' '
+                <<a.logical_id_bits<<' '<<a.packed_id_bytes<<' '<<a.verified_id_pages<<' '
+                <<a.blocks<<' '<<a.total_bytes<<' '<<reader.record_hash()<<'\n';
+            return 0;
+        }
         if(argc==4&&std::string_view(argv[1])=="--audit-ghxo"){
             ghx::research::GhxoReader reader(argv[2],std::stoull(argv[3]),0);
             const auto& a=reader.physical_audit();
@@ -230,6 +239,7 @@ int main(int argc,char** argv){
                 for(unsigned width=1;width<a.width_counts.size();++width)if(a.width_counts[width])
                     std::cout<<"width "<<width<<' '<<a.width_counts[width]<<'\n';
                 std::cout<<"max-page "<<a.max_raw_page_bytes<<'\n';
+                std::cout<<"verified-id-pages "<<a.verified_id_pages<<'\n';
                 for(unsigned id=0;id<a.stride_counts.size();++id)if(a.stride_counts[id])
                     std::cout<<"stride "<<(256u<<(2*id))<<' '<<a.stride_counts[id]<<'\n';
             }
