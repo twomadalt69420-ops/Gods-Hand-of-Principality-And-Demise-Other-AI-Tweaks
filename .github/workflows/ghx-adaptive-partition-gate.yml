@@ -1,0 +1,39 @@
+name: GHX adaptive partition physical conformance
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'third_party/ghx/src/ghxo_research.cpp'
+      - 'third_party/ghx/include/ghx/ghxo_research.hpp'
+      - 'third_party/ghx/src/indexed_multisymbol_entropy_research.cpp'
+      - 'tests/ghx_native_adaptive_partition_gate.py'
+      - 'tests/ghx_embedded_ordinal_research_test.cpp'
+      - '.github/workflows/ghx-adaptive-partition-gate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart
+          ref: 7a437291d73b2ff84cb0149d7657ef60e1ccca30
+          path: upstream-ghx
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r upstream-ghx/requirements-codecs.txt
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev
+      - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DGH_GHX_BINARY_ENTROPY_RESEARCH=ON -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/engine --target ghx-edit ghx-embedded-ordinal-research-test --parallel 2
+      - run: python tests/ghx_native_adaptive_partition_gate.py --engine build/engine --upstream upstream-ghx --out build/adaptive-partition
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ghx-adaptive-partition
+          path: build/adaptive-partition/report.json

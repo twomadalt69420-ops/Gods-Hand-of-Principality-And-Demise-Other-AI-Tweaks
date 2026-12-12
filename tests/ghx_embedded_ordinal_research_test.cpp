@@ -123,6 +123,22 @@ int main(int argc,char** argv){
             }
             std::cout<<binary.size()<<' '<<multi.size()<<' '<<count<<'\n';return 0;
         }
+        if(argc==7&&std::string_view(argv[1])=="--repartition-source"){
+            auto r=ghx::research::GhxoReader::repartition_source(argv[2],argv[3],std::stoull(argv[4]),
+                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]));
+            std::cout<<r.notes<<' '<<r.source_blocks<<' '<<r.blocks<<' '<<r.windows<<' '<<r.split_windows<<' '<<r.bytes<<' '<<r.record_sha256<<'\n';
+            return 0;
+        }
+        if(argc==10&&std::string_view(argv[1])=="--optimize-adaptive-v2"){
+            const auto mode=std::string_view(argv[8]);if(mode!="minimum"&&mode!="force")throw std::runtime_error("invalid mode");
+            auto r=ghx::research::GhxoReader::optimize_adaptive_v2(argv[2],argv[3],std::stoull(argv[4]),
+                static_cast<unsigned>(std::stoul(argv[5])),static_cast<unsigned>(std::stoul(argv[6])),
+                static_cast<unsigned>(std::stoul(argv[7])),std::stoull(argv[9]),mode=="force");
+            const auto& p=r.partition;const auto& w=r.optimization.winner;
+            std::cout<<p.notes<<' '<<p.source_blocks<<' '<<p.blocks<<' '<<p.windows<<' '<<p.split_windows<<' '<<p.bytes<<' '<<p.record_sha256<<'\n';
+            std::cout<<w.source_index<<' '<<w.page_rows<<' '<<w.global_stride<<' '<<w.local_stride<<' '<<w.report.archive.total_bytes<<' '<<w.report.archive.record_sha256<<' '<<r.optimization.candidates.size()<<'\n';
+            return 0;
+        }
         if(argc>=8&&std::string_view(argv[1])=="--optimize-v2"){
             std::string_view mode=argv[5];if(mode!="minimum"&&mode!="force")throw std::runtime_error("invalid mode");
             std::vector<std::filesystem::path> sources;for(int j=7;j<argc;++j)sources.emplace_back(argv[j]);

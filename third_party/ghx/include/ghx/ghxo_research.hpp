@@ -78,6 +78,15 @@ public:
     static OptimizationReport optimize_v2(const std::vector<std::filesystem::path>& sources,
         const std::filesystem::path& destination,unsigned max_global_stride,unsigned max_local_stride,
         U budget=default_note_budget,bool force_indexed=false);
+    // Bounded entropy-proxy partition proposal, followed by exact physical
+    // GHXO comparison. Never substitutes a heuristic size for archive bytes.
+    struct PartitionReport {U notes,source_blocks,blocks,windows,split_windows,bytes;std::string record_sha256;};
+    static PartitionReport repartition_source(const std::filesystem::path& source,
+        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget=default_note_budget);
+    struct AdaptiveReport {PartitionReport partition;OptimizationReport optimization;};
+    static AdaptiveReport optimize_adaptive_v2(const std::filesystem::path& source,
+        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,
+        unsigned max_global_stride,unsigned max_local_stride,U budget=default_note_budget,bool force=false);
     static void extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
                            U budget=default_note_budget);
     U notes() const;

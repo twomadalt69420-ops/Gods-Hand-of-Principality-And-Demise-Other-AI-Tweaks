@@ -11,6 +11,8 @@
 #include <random>
 #include <system_error>
 #include <tuple>
+#include <cmath>
+#include <unordered_map>
 
 namespace ghx::research {
 namespace {
@@ -628,6 +630,118 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
              "GHXO optimization final identity");
     }
     std::filesystem::create_hard_link(best,destination);return result;
+}
+GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem::path& source,
+        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget){
+    need(window_bytes>0&&window_bytes<=max_block&&tile_rows>0&&tile_rows<=65536,"adaptive partition options");
+    absent(destination);Stage stage(destination);const auto candidate=stage.dir/"partition.ghx";
+    const auto source_size=std::filesystem::file_size(source);const auto source_time=std::filesystem::last_write_time(source);
+    PartitionReport report{};S skeleton;
+    Hash original;
+    {
+        Reader reader(source,false);
+        need(reader.base_revision()==3||reader.base_revision()==4,"adaptive source requires untrained paged GHX");
+        need(reader.declared_notes()<=budget,"adaptive source note budget");
+        skeleton=reader.chart_json();report.source_blocks=reader.blocks();
+        std::ofstream out(candidate,std::ios::binary|std::ios::trunc);need(bool(out),"adaptive partition open");
+        WriterOptions options;options.page_rows=reader.directory_page_rows();options.compact_blocks=true;options.max_notes=budget;
+        Writer writer(out,options);
+        S raw;
+        // A maximum of sixteen tiles per window bounds the DP search to
+        // 136 intervals. The raw record bytes are retained only for this
+        // window. No chart-sized list of note offsets is constructed.
+        std::vector<std::size_t> cuts{0};std::vector<U> ordinals{0};U rows=0;
+        auto entropy_term=[](U n){return n?double(n)*std::log2(double(n)):0.0;};
+        auto flush=[&](){
+            if(raw.empty())return;
+            if(cuts.back()!=raw.size()){cuts.push_back(raw.size());ordinals.push_back(rows);}
+            const auto tiles=cuts.size()-1;
+            need(tiles>0&&tiles<=16&&ordinals.back()==rows,"adaptive window coverage");
+            std::vector<double> cost(tiles+1,std::numeric_limits<double>::infinity());
+            std::vector<std::size_t> parent(tiles+1),parts(tiles+1,tiles+1);
+            cost[0]=0;parts[0]=0;
+            // Each edge estimates order-0 entropy plus dictionary bytes,
+            // bounded by raw bytes, with a conservative frame/index penalty.
+            // These are proposals, not exact codec sizes or lower bounds.
+            for(std::size_t i=0;i<tiles;++i){
+                std::unordered_map<V,U> histogram;histogram.reserve(4096);
+                U dict=0,seen=0;double sum=0;bool capped=false;
+                for(std::size_t j=i+1;j<=tiles;++j){
+                    for(std::size_t p=cuts[j-1];p<cuts[j];){
+                        const auto length=le(raw,p+4,4);need(length>0&&length<=max_note&&length<=cuts[j]-p-8,"adaptive record extent");
+                        auto key=V(raw).substr(p,std::size_t(length)+8);p+=key.size();++seen;
+                        if(!capped){
+                            auto it=histogram.find(key);
+                            if(it==histogram.end()){
+                                if(histogram.size()==4096){capped=true;histogram.clear();}
+                                else {histogram.emplace(key,1);dict=add(dict,key.size());}
+                            }else{
+                                const U before=it->second++;sum+=entropy_term(before+1)-entropy_term(before);
+                            }
+                        }
+                    }
+                    need(seen==ordinals[j]-ordinals[i],"adaptive interval count");
+                    const auto bytes=cuts[j]-cuts[i];
+                    const double proxy=capped?double(bytes):std::min(double(bytes),
+                        double(dict)+std::max(0.0,entropy_term(seen)-sum)/8.0);
+                    const double edge=proxy+64.0+double((seen-1)/4096)*8.0;
+                    const double next=cost[i]+edge;
+                    if(next<cost[j]||(next==cost[j]&&parts[i]+1<parts[j])){
+                        cost[j]=next;parent[j]=i;parts[j]=parts[i]+1;
+                    }
+                }
+            }
+            std::vector<std::pair<std::size_t,std::size_t>> edges;
+            for(std::size_t j=tiles;j;){auto i=parent[j];need(i<j,"adaptive partition path");edges.emplace_back(i,j);j=i;}
+            std::reverse(edges.begin(),edges.end());++report.windows;if(edges.size()>1)++report.split_windows;
+            for(auto [i,j]:edges){
+                auto data=V(raw).substr(cuts[i],cuts[j]-cuts[i]);auto count=ordinals[j]-ordinals[i];
+                auto encoded=encode_block(data,CompressionProfile::absolute);
+                need(encoded.codec!=27&&!encoded.payload.empty()&&encoded.payload.size()<=max_block&&
+                     decode_block(encoded.codec,encoded.payload,data.size())==data,"adaptive conventional inverse");
+                Hash h;h.update(data);auto digest=h.finish();
+                writer.append_research_frame(encoded.codec,count,data.size(),digest,encoded.payload);
+                report.blocks=add(report.blocks,1);
+            }
+            raw.clear();cuts.assign(1,0);ordinals.assign(1,0);rows=0;
+        };
+        report.notes=reader.visit_all([&](const NoteRecord& note){
+            const auto size=8+note.json.size();need(size<=max_block,"adaptive note exceeds block extent");
+            if(!raw.empty()&&(raw.size()>window_bytes||size>window_bytes-raw.size()))flush();
+            auto header=record_header(note.section,note.json.size());original.update(header);original.update(note.json);
+            raw+=header;raw.append(note.json);++rows;
+            if(rows%tile_rows==0){cuts.push_back(raw.size());ordinals.push_back(rows);if(cuts.size()==17)flush();}
+            // One oversized record may exceed the requested window target,
+            // but never the actual format's per-block extent.
+            if(raw.size()>window_bytes)flush();
+        },budget);
+        flush();need(writer.finish(skeleton)==report.notes,"adaptive writer count");
+        out.close();need(bool(out),"adaptive partition close");
+    }
+    const auto expected=original.finish();
+    {
+        Reader verify(candidate,false);Hash records;
+        need(verify.chart_json()==skeleton&&verify.blocks()==report.blocks&&verify.declared_notes()==report.notes,"adaptive partition metadata");
+        auto count=verify.visit_all([&](const NoteRecord& r){records.update(record_header(r.section,r.json.size()));records.update(r.json);},budget);
+        need(count==report.notes&&records.finish()==expected,"adaptive partition ordered identity");
+    }
+    need(std::filesystem::file_size(source)==source_size&&std::filesystem::last_write_time(source)==source_time,"adaptive source changed");
+    report.record_sha256=hex(expected);report.bytes=std::filesystem::file_size(candidate);
+    std::filesystem::create_hard_link(candidate,destination);return report;
+}
+GhxoReader::AdaptiveReport GhxoReader::optimize_adaptive_v2(const std::filesystem::path& source,
+        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,
+        unsigned max_global,unsigned max_local,U budget,bool force){
+    absent(destination);Stage stage(destination);auto partition=stage.dir/"adaptive.ghx";
+    AdaptiveReport report;
+    report.partition=repartition_source(source,partition,window_bytes,tile_rows,budget);
+    const auto winner=stage.dir/"winner.ghxo";
+    report.optimization=optimize_v2({source,partition},winner,max_global,max_local,budget,force);
+    need(report.optimization.winner.report.archive.record_sha256==report.partition.record_sha256&&
+         report.optimization.winner.report.archive.notes==report.partition.notes,"adaptive optimization identity");
+    // The existing optimizer validates the complete winner, and this outer
+    // transaction publishes only after checking against the repartition proof.
+    std::filesystem::create_hard_link(winner,destination);return report;
 }
 void GhxoReader::extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,U budget){
     absent(destination);Stage stage(destination);auto candidate=stage.dir/"prefix";
