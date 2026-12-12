@@ -100,6 +100,63 @@ def main():
                      fixed_bytes=fixed.stat().st_size,adaptive_bytes=adaptive.stat().st_size,
                      selected_source=int(winner[0]),record_sha256=expected)
             report["rows"].append(row);print(json.dumps(row),flush=True)
+        # Small four-tile fixture: independent physical edge construction,
+        # exhaustive enumeration of all 2^3 partitions, then exact wrapper
+        # comparison against the native dynamic-programming result.
+        folder=root/"exact";folder.mkdir()
+        n=4096;tile=1024;ids=[2*(i//tile)+(i%2) for i in range(n)]
+        notes=[b"[%d,1,0]"%i for i in ids]
+        def make_source(name,records,profile):
+            src=folder/(name+".json");archive=folder/(name+".ghx")
+            src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(records)+b']}]}}')
+            run(editor,"--max-notes",len(records),src,"import-json",archive,"--profile",profile,
+                "--block-size",8388608,"--page-rows",16,"--compact-blocks",timeout=900)
+            return archive
+        source=make_source("source",notes,"fast")
+        absolute=make_source("absolute",notes,"absolute")
+        source_hash=digest(source)
+        expected=hashlib.sha256(b"".join(struct.pack("<II",0,len(note))+note for note in notes)).hexdigest()
+        costs={}
+        for i in range(4):
+            for j in range(i+1,5):
+                edge=make_source(f"edge-{i}-{j}",notes[i*tile:j*tile],"absolute")
+                wrapper=folder/f"edge-{i}-{j}.ghxo"
+                call("--embed-v2",edge,wrapper,256,256,(j-i)*tile,"minimum")
+                with v2.View(wrapper,(j-i)*tile) as view:
+                    if view.blocks!=1:raise RuntimeError("exact oracle edge must be one block")
+                    tag,count,size,sha,wire=view.reader.block_payload(0)
+                    def varbytes(v):
+                        n=1
+                        while v>=128:n+=1;v>>=7
+                        return n
+                    costs[i,j]=33+varbytes(count)+varbytes(size)+len(wire)
+        alternatives=[]
+        for mask in range(8):
+            cuts=[0]+[i for i in range(1,4) if mask&(1<<(i-1))]+[4]
+            alternatives.append((sum(costs[i,j] for i,j in zip(cuts,cuts[1:])),len(cuts)-1,cuts))
+        best=min(alternatives)
+        exact=folder/"exact.ghx"
+        fields=call("--repartition-exact",source,exact,8388608,tile,n,256)[0].split()
+        counts,sha=physical(exact,n)
+        if sha!=expected or fields[6]!=expected or int(fields[7])!=10 or int(fields[8])!=best[0] or len(counts)!=best[1]:
+            raise RuntimeError(f"exact dynamic programming oracle {fields} {best}")
+        proxy=folder/"proxy.ghx"
+        call("--repartition-source",source,proxy,8388608,tile,n)
+        winner=folder/"winner.ghxo";reference=folder/"reference.ghxo";matched=folder/"absolute.ghxo"
+        call("--optimize-v2",matched,256,256,"minimum",n,absolute)
+        result=call("--optimize-exact-adaptive-v2",source,winner,8388608,tile,256,256,"minimum",n)
+        ref=call("--optimize-v2",reference,256,256,"minimum",n,source,proxy,exact)
+        if digest(winner)!=digest(reference) or result[1].split()[4]!=ref[-1].split()[9]:
+            raise RuntimeError("exact full-file winner")
+        with v2.View(winner,n) as view:
+            if view.record_hash.hex()!=expected or any(view.record_at(i)!=(0,notes[i]) for i in range(n)):
+                raise RuntimeError("exact partition full inverse")
+        if digest(source)!=source_hash:raise RuntimeError("exact source changed")
+        row=dict(case="exact_exhaustive",notes=n,edges=len(costs),partitions=len(alternatives),
+                 optimal_frame_bytes=best[0],selected_block_counts=counts,
+                 matched_absolute_bytes=matched.stat().st_size,winner_bytes=winner.stat().st_size,
+                 record_sha256=expected)
+        report["rows"].append(row);print(json.dumps(row),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

@@ -102,6 +102,67 @@ S inflate_bounded(V data,std::size_t cap){
     auto r=inflate(&z,Z_FINISH);auto n=z.total_out;bool ok=r==Z_STREAM_END&&!z.avail_in&&n<=cap;
     inflateEnd(&z);need(ok,"GHO2 compressed extent");result.resize(n);return result;
 }
+struct Choice {S payload;unsigned tag=0;};
+std::vector<Choice> research_choices(V raw,const std::vector<unsigned>& local_strides){
+    const auto binary_models=binary_entropy_stored_candidates(raw);
+    const auto multi_models=multisymbol_entropy_stored_candidates(raw);
+    std::vector<Choice> choices(local_strides.size());
+    auto offer=[&](std::size_t j,unsigned tag,S payload){
+        if(payload.empty())return;
+        auto& best=choices[j];
+        if(best.payload.empty()||payload.size()<best.payload.size()||(payload.size()==best.payload.size()&&tag<best.tag)){
+            best.payload=std::move(payload);best.tag=tag;
+        }
+    };
+    auto offer_multi=[&](std::size_t j,S candidate){
+        if(candidate.empty())return;
+        auto compact=compact_multisymbol_metadata(raw,candidate);
+        offer(j,45,std::move(candidate));offer(j,46,std::move(compact.first));offer(j,47,std::move(compact.second));
+    };
+    // Single-stride reference retains the original independent
+    // construction; only multi-stride batches share replay states.
+    if(local_strides.size()==1){
+        const std::size_t j=0;const auto local_stride=local_strides[j];
+    for(const auto& model:binary_models){
+        // Pre-budget the exact tag-43 extent before conversion.
+        // If index expansion cannot fit the block limit, skip this model.
+        if(model.size()>max_block-8)continue;
+        S compact;
+        try{compact=compact_entropy_index(model,raw.size(),local_stride);}
+        catch(const std::runtime_error& e){if(V(e.what())=="compact payload budget")continue;throw;}
+        auto adaptive=adaptive_entropy_index(compact,raw.size());
+        offer(j,43,std::move(compact));offer(j,44,std::move(adaptive));
+    }
+    for(auto& candidate:indexed_multisymbol_from_models(raw,local_stride,multi_models))offer_multi(j,std::move(candidate));
+
+    }else{
+        for(const auto& model:binary_models){
+            if(model.size()>max_block-8)continue;
+            auto candidates=binary_checkpoint_batch(model,raw.size(),local_strides);
+            for(std::size_t j=0;j<candidates.size();++j){
+                offer(j,43,std::move(candidates[j].first));offer(j,44,std::move(candidates[j].second));
+            }
+        }
+        for(const auto& model:multi_models){
+            auto candidates=multisymbol_checkpoint_batch(raw,model,local_strides);
+            for(std::size_t j=0;j<candidates.size();++j)offer_multi(j,std::move(candidates[j]));
+        }
+    }
+    auto higher=higher_order_candidates(raw,local_strides);
+    for(std::size_t j=0;j<higher.size();++j)for(auto& candidate:higher[j])offer(j,48,std::move(candidate));
+    auto wide=wide_entropy_candidates(raw,local_strides);
+    for(std::size_t j=0;j<wide.size();++j){
+        offer(j,49,std::move(wide[j].first));offer(j,50,std::move(wide[j].second));
+    }
+    auto sparse=sparse_entropy_family(raw,local_strides);
+    for(std::size_t j=0;j<sparse.size();++j)for(auto& candidate:sparse[j])
+        offer(j,candidate.first,std::move(candidate.second));
+    return choices;
+}
+U compact_frame_bytes(U count,U raw,U payload){
+    auto width=[](U n){U w=1;while(n>=128){n>>=7;++w;}return w;};
+    return add(add(33,width(count)+width(raw)),payload);
+}
 }
 void GhxoReader::stable() const{
     need(std::filesystem::file_size(path_)==physical_&&std::filesystem::last_write_time(path_)==mtime_,"GHXO file changed");
@@ -362,60 +423,7 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             auto frame=reader.read_frame(i,budget-seen);
             // Train and encode every eligible model once for this physical block.
             // Retain all models, not only the winning model of the first stride.
-            const auto binary_models=binary_entropy_stored_candidates(raw);
-            const auto multi_models=multisymbol_entropy_stored_candidates(raw);
-            struct Choice {S payload;unsigned tag=0;};
-            std::vector<Choice> choices(outputs.size());
-            auto offer=[&](std::size_t j,unsigned tag,S payload){
-                if(payload.empty())return;
-                auto& best=choices[j];
-                if(best.payload.empty()||payload.size()<best.payload.size()||(payload.size()==best.payload.size()&&tag<best.tag)){
-                    best.payload=std::move(payload);best.tag=tag;
-                }
-            };
-            auto offer_multi=[&](std::size_t j,S candidate){
-                if(candidate.empty())return;
-                auto compact=compact_multisymbol_metadata(raw,candidate);
-                offer(j,45,std::move(candidate));offer(j,46,std::move(compact.first));offer(j,47,std::move(compact.second));
-            };
-            // Single-stride reference retains the original independent
-            // construction; only multi-stride batches share replay states.
-            if(outputs.size()==1){
-                const std::size_t j=0;const auto local_stride=local_strides[j];
-            for(const auto& model:binary_models){
-                // Pre-budget the exact tag-43 extent before conversion.
-                // If index expansion cannot fit the block limit, skip this model.
-                if(model.size()>max_block-8)continue;
-                S compact;
-                try{compact=compact_entropy_index(model,raw.size(),local_stride);}
-                catch(const std::runtime_error& e){if(V(e.what())=="compact payload budget")continue;throw;}
-                auto adaptive=adaptive_entropy_index(compact,raw.size());
-                offer(j,43,std::move(compact));offer(j,44,std::move(adaptive));
-            }
-            for(auto& candidate:indexed_multisymbol_from_models(raw,local_stride,multi_models))offer_multi(j,std::move(candidate));
-
-            }else{
-                for(const auto& model:binary_models){
-                    if(model.size()>max_block-8)continue;
-                    auto candidates=binary_checkpoint_batch(model,raw.size(),local_strides);
-                    for(std::size_t j=0;j<candidates.size();++j){
-                        offer(j,43,std::move(candidates[j].first));offer(j,44,std::move(candidates[j].second));
-                    }
-                }
-                for(const auto& model:multi_models){
-                    auto candidates=multisymbol_checkpoint_batch(raw,model,local_strides);
-                    for(std::size_t j=0;j<candidates.size();++j)offer_multi(j,std::move(candidates[j]));
-                }
-            }
-            auto higher=higher_order_candidates(raw,local_strides);
-            for(std::size_t j=0;j<higher.size();++j)for(auto& candidate:higher[j])offer(j,48,std::move(candidate));
-            auto wide=wide_entropy_candidates(raw,local_strides);
-            for(std::size_t j=0;j<wide.size();++j){
-                offer(j,49,std::move(wide[j].first));offer(j,50,std::move(wide[j].second));
-            }
-            auto sparse=sparse_entropy_family(raw,local_strides);
-            for(std::size_t j=0;j<sparse.size();++j)for(auto& candidate:sparse[j])
-                offer(j,candidate.first,std::move(candidate.second));
+            auto choices=research_choices(raw,local_strides);
             for(std::size_t j=0;j<outputs.size();++j){
                 auto& output=outputs[j];auto& best=choices[j].payload;const auto tag=choices[j].tag;
             if(!best.empty()&&(force||best.size()<frame.packed.size())){
@@ -632,8 +640,9 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
     std::filesystem::create_hard_link(best,destination);return result;
 }
 GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem::path& source,
-        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget){
-    need(window_bytes>0&&window_bytes<=max_block&&tile_rows>0&&tile_rows<=65536,"adaptive partition options");
+        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget,unsigned exact_stride){
+    need(window_bytes>0&&window_bytes<=max_block&&tile_rows>0&&tile_rows<=65536&&
+         (!exact_stride||stride_ok(exact_stride)),"adaptive partition options");
     absent(destination);Stage stage(destination);const auto candidate=stage.dir/"partition.ghx";
     const auto source_size=std::filesystem::file_size(source);const auto source_time=std::filesystem::last_write_time(source);
     PartitionReport report{};S skeleton;
@@ -659,7 +668,29 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
             need(tiles>0&&tiles<=16&&ordinals.back()==rows,"adaptive window coverage");
             std::vector<double> cost(tiles+1,std::numeric_limits<double>::infinity());
             std::vector<std::size_t> parent(tiles+1),parts(tiles+1,tiles+1);
-            cost[0]=0;parts[0]=0;
+            std::vector<U> exact_cost(tiles+1,std::numeric_limits<U>::max());
+            cost[0]=0;parts[0]=0;exact_cost[0]=0;
+            if(exact_stride){
+                // All contiguous tile intervals are encoded. The objective
+                // is exact note-region bytes at the selected local stride;
+                // directory and global-index interactions remain nonadditive.
+                for(std::size_t i=0;i<tiles;++i)for(std::size_t j=i+1;j<=tiles;++j){
+                    auto data=V(raw).substr(cuts[i],cuts[j]-cuts[i]);auto count=ordinals[j]-ordinals[i];
+                    auto ordinary=encode_block(data,CompressionProfile::absolute);
+                    need(ordinary.codec!=27&&!ordinary.payload.empty()&&ordinary.payload.size()<=max_block&&
+                         decode_block(ordinary.codec,ordinary.payload,data.size())==data,"exact partition ordinary inverse");
+                    auto choices=research_choices(data,{exact_stride});
+                    const auto& chosen=choices.front();
+                    U bytes=ordinary.payload.size();
+                    if(!chosen.payload.empty())bytes=std::min<U>(bytes,chosen.payload.size());
+                    const U edge=compact_frame_bytes(count,data.size(),bytes);
+                    const U next=add(exact_cost[i],edge);report.exact_edges=add(report.exact_edges,1);
+                    if(next<exact_cost[j]||(next==exact_cost[j]&&parts[i]+1<parts[j])){
+                        exact_cost[j]=next;parent[j]=i;parts[j]=parts[i]+1;
+                    }
+                }
+                report.exact_frame_bytes=add(report.exact_frame_bytes,exact_cost.back());
+            }else{
             // Each edge estimates order-0 entropy plus dictionary bytes,
             // bounded by raw bytes, with a conservative frame/index penalty.
             // These are proposals, not exact codec sizes or lower bounds.
@@ -690,6 +721,7 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
                         cost[j]=next;parent[j]=i;parts[j]=parts[i]+1;
                     }
                 }
+            }
             }
             std::vector<std::pair<std::size_t,std::size_t>> edges;
             for(std::size_t j=tiles;j;){auto i=parent[j];need(i<j,"adaptive partition path");edges.emplace_back(i,j);j=i;}
@@ -731,12 +763,20 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
 }
 GhxoReader::AdaptiveReport GhxoReader::optimize_adaptive_v2(const std::filesystem::path& source,
         const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,
-        unsigned max_global,unsigned max_local,U budget,bool force){
+        unsigned max_global,unsigned max_local,U budget,bool force,bool exact_partition){
+    need(!exact_partition||!force,"exact adaptive partition requires minimum policy");
     absent(destination);Stage stage(destination);auto partition=stage.dir/"adaptive.ghx";
     AdaptiveReport report;
     report.partition=repartition_source(source,partition,window_bytes,tile_rows,budget);
+    std::vector<std::filesystem::path> sources{source,partition};
+    if(exact_partition){
+        auto exact=stage.dir/"exact.ghx";
+        auto proposal=repartition_source(source,exact,window_bytes,tile_rows,budget,max_local);
+        need(proposal.record_sha256==report.partition.record_sha256,"exact partition identity");
+        report.partition=proposal;sources.push_back(exact);
+    }
     const auto winner=stage.dir/"winner.ghxo";
-    report.optimization=optimize_v2({source,partition},winner,max_global,max_local,budget,force);
+    report.optimization=optimize_v2(sources,winner,max_global,max_local,budget,force);
     need(report.optimization.winner.report.archive.record_sha256==report.partition.record_sha256&&
          report.optimization.winner.report.archive.notes==report.partition.notes,"adaptive optimization identity");
     // The existing optimizer validates the complete winner, and this outer
