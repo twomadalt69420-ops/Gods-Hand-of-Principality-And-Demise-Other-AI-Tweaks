@@ -121,6 +121,47 @@ std::string component(unsigned version,unsigned mode,V data,std::size_t size) {
     need(data.size()<middle && middle<size,"layer extent");
     return single(inner,single(outer,data.substr(4),std::size_t(middle)),size);
 }
+U dictionary_var(Cursor& c) {
+    U n=0;
+    for(unsigned j=0;j<5;++j){
+        auto b=c.get(1);need(j<4 || b<=15,"dictionary integer overflow");
+        n|=(b&127)<<(7*j);
+        if(b<128){need(!j || b,"noncanonical dictionary integer");return n;}
+    }
+    throw std::runtime_error("dictionary integer overflow");
+}
+void append32(std::string& out,U n) {
+    for(unsigned j=0;j<4;++j)out.push_back(char((n>>(8*j))&255));
+}
+std::string dictionary_component(unsigned version,unsigned mode,V data,std::size_t size,std::size_t k) {
+    if(version!=5 || !(mode&128))return component(version,mode,data,size);
+    need(size<=max_block && k>=1 && k<=4096 && size>=9*k && data.size()>1 && data.size()<=size,"dictionary transform extent");
+    Cursor c{data};auto variant=c.get(1);need(variant<=1,"dictionary transform");
+    unsigned codec=mode&127;std::string expanded;V plain;
+    if(codec){
+        auto n=dictionary_var(c);auto body=c.take(data.size()-c.pos);
+        need(n>0 && n<size && !body.empty() && body.size()<n,"transformed storage extent");
+        expanded=component(version,codec,body,std::size_t(n));plain=expanded;
+    }else plain=c.take(data.size()-c.pos);
+    need(!plain.empty() && plain.size()<size,"transformed dictionary extent");
+    Cursor d{plain};std::string out;out.reserve(size);std::size_t previous_start=0,previous_size=0;
+    for(std::size_t j=0;j<k;++j){
+        auto section=dictionary_var(d);auto shared=variant?dictionary_var(d):0;auto n=dictionary_var(d);
+        need(shared<=previous_size && shared+n>0 && shared+n<=max_note,"dictionary note extent");
+        need(8+shared+n<=size-out.size(),"dictionary raw budget");
+        auto suffix=d.take(std::size_t(n));
+        if(variant && shared<previous_size && !suffix.empty())
+            need(out[previous_start+std::size_t(shared)]!=suffix[0],"noncanonical dictionary prefix");
+        append32(out,4+shared+n);append32(out,section);
+        // Numeric offsets remain valid even if the string reallocates.
+        auto next_start=out.size();
+        if(shared)out.append(out,previous_start,std::size_t(shared));
+        out.append(suffix);
+        previous_start=next_start;previous_size=std::size_t(shared+n);
+    }
+    need(d.pos==plain.size() && out.size()==size,"dictionary termination");
+    return out;
+}
 }
 
 struct ExplicitIdView::Impl {
@@ -144,7 +185,7 @@ struct ExplicitIdView::Impl {
     void parse(){
         need(expected>0 && expected<=max_block && wire.size()>=28 && wire.size()<=max_block,"explicit frame extent");
         Cursor c{wire};auto magic=c.take(4);
-        need(magic.substr(0,3)=="GHE" && magic[3]>='1' && magic[3]<='4',"explicit magic");
+        need(magic.substr(0,3)=="GHE" && magic[3]>='1' && magic[3]<='5',"explicit magic");
         version=unsigned(magic[3]-'0');width=unsigned(c.get(1));auto dm=unsigned(c.get(1));auto k=c.get(2);
         rows=std::size_t(c.get(4));stride=std::size_t(c.get(4));auto dr=c.get(4),dn=c.get(4),sn=c.get(4);
         need(k>=1 && k<=4096 && width==std::max(1u,bits(k-1)),"explicit alphabet");
@@ -154,12 +195,12 @@ struct ExplicitIdView::Impl {
         auto packed_dict=c.take(std::size_t(dn));
         offset_width=std::max(1u,bits(sn-1));
         auto dbits=(pages-1)*offset_width;
-        directory=c.take(version==4?(dbits+7)/8:4*(pages+1));data=c.take(std::size_t(sn));
+        directory=c.take(version>=4?(dbits+7)/8:4*(pages+1));data=c.take(std::size_t(sn));
         need(c.pos==wire.size(),"trailing explicit bytes");
-        if(version==4)padding(directory,dbits);
+        if(version>=4)padding(directory,dbits);
         need(offset(0)==0 && offset(pages)==sn,"directory sentinels");
         for(std::size_t p=0;p<pages;++p){auto a=offset(p),b=offset(p+1);need(a<b && b<=sn && b-a>=2 && b-a<=1+(count(p)*width+7)/8,"page extent");}
-        dictionary=component(version,dm,packed_dict,std::size_t(dr));
+        dictionary=dictionary_component(version,dm,packed_dict,std::size_t(dr),std::size_t(k));
         Cursor d{dictionary};std::unordered_set<V> seen;
         for(U j=0;j<k;++j){auto n=d.get(4);need(n>4 && n<=max_note+4,"key extent");auto key=d.take(std::size_t(n));need(seen.insert(key).second,"duplicate key");keys.push_back(key);}
         need(d.pos==dictionary.size(),"trailing dictionary");
@@ -289,7 +330,7 @@ struct Packer {
     S finish(){if(used)bytes.push_back(char(acc));return std::move(bytes);}
 };
 }
-std::string encode_explicit_ids(V raw,unsigned stride){
+std::string encode_explicit_ids(V raw,unsigned stride,bool adaptive_dictionary){
     need(!raw.empty()&&raw.size()<=max_block&&(stride==256||stride==1024||stride==4096||
          stride==16384||stride==65536),"explicit source options");
     Cursor c{raw};std::vector<S> keys;std::unordered_map<S,unsigned> lookup;
@@ -306,6 +347,39 @@ std::string encode_explicit_ids(V raw,unsigned stride){
     const unsigned width=std::max(1u,bits(keys.size()-1));
     S dictionary;for(const auto& key:keys){put(dictionary,key.size(),4);dictionary+=key;}
     auto dict=store_component(dictionary);
+    unsigned version=4;
+    if(adaptive_dictionary){
+        auto var=[](S& out,U n){while(n>=128){out.push_back(char((n&127)|128));n>>=7;}out.push_back(char(n));};
+        auto less=[](V a,V b){return std::lexicographical_compare(a.begin(),a.end(),b.begin(),b.end(),
+            [](char x,char y){return static_cast<unsigned char>(x)<static_cast<unsigned char>(y);});};
+        auto offer=[&](unsigned mode,S bytes){
+            if(bytes.size()<dict.second.size()||(bytes.size()==dict.second.size()&&version==5&&
+                (mode<dict.first||(mode==dict.first&&less(bytes,dict.second))))){
+                dict={mode,std::move(bytes)};version=5;
+            }
+        };
+        for(unsigned variant=0;variant<=1;++variant){
+            S plain;V previous;
+            for(const auto& key:keys){
+                V note=V(key).substr(4);var(plain,le(V(key).substr(0,4)));
+                std::size_t shared=0;
+                if(variant){
+                    while(shared<previous.size()&&shared<note.size()&&previous[shared]==note[shared])++shared;
+                    var(plain,shared);
+                }
+                var(plain,note.size()-shared);plain.append(note.substr(shared));previous=note;
+            }
+            if(plain.size()>=dictionary.size())continue;
+            S direct(1,char(variant));direct+=plain;offer(128,std::move(direct));
+            auto stored=store_component(plain);
+            if(stored.first){
+                S body(1,char(variant));var(body,plain.size());body+=stored.second;
+                offer(128|stored.first,std::move(body));
+            }
+        }
+        need(dictionary_component(version,dict.first,dict.second,dictionary.size(),keys.size())==dictionary,
+             "explicit compact dictionary inverse");
+    }
     S data;std::vector<U> offsets;
     // Each page begins with a fresh bit accumulator; no run-length or
     // multiplier operation exists in this record grammar.
@@ -327,7 +401,7 @@ std::string encode_explicit_ids(V raw,unsigned stride){
     }
     Packer index;const auto offset_width=std::max(1u,bits(data.size()-1));
     for(auto offset:offsets)index.append(offset,offset_width);
-    S wire="GHE4";put(wire,width,1);put(wire,dict.first,1);put(wire,keys.size(),2);
+    S wire=version==5?"GHE5":"GHE4";put(wire,width,1);put(wire,dict.first,1);put(wire,keys.size(),2);
     put(wire,ids.size(),4);put(wire,stride,4);put(wire,dictionary.size(),4);put(wire,dict.second.size(),4);put(wire,data.size(),4);
     wire+=dict.second;wire+=index.finish();wire+=data;if(wire.size()>max_block)return {};
     S digest(32,'\0');unsigned len=0;

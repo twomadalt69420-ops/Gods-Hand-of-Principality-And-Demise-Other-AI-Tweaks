@@ -95,7 +95,39 @@ def main():
                 report["rows"][-1].update(native_bytes=native.stat().st_size,
                     native_bits_per_note=8*native.stat().st_size/n,byte_identical=digest(native)==digest(dest))
                 print(json.dumps(dict(native_writer=report["rows"][-1])),flush=True)
-                native.unlink();dest.unlink()
+                adaptive=folder/f"adaptive-{stride}.ghxo";py_adaptive=folder/f"python-adaptive-{stride}.ghxo"
+                v3.build(archive,py_adaptive,4096,stride,n,version=4)
+                fields=call("--embed-v4",archive,adaptive,4096,stride,n)[0].split()
+                if fields[5]!=expected or int(fields[4])!=adaptive.stat().st_size:
+                    raise RuntimeError("native adaptive dictionary writer identity")
+                with v3.View(adaptive,n) as view, v3.View(py_adaptive,n) as reference:
+                    ar=view.audit(expected);pr=reference.audit(expected)
+                    if view.version!=4 or ar["explicit_ids"]!=n or ar["width_counts"]!=oracle["width_counts"]:
+                        raise RuntimeError("adaptive explicit coverage")
+                    if ar["payload_bytes"]>actual_report["payload_bytes"]:
+                        raise RuntimeError("adaptive dictionary payload regression")
+                    for i in ordinals:
+                        if view.record_at(i)!=(0,notes[i]):raise RuntimeError("adaptive Python inverse")
+                    if ar["logical_id_bits"]!=pr["logical_id_bits"] or ar["tag_counts"]!=pr["tag_counts"]:
+                        raise RuntimeError("adaptive dictionary tag parity")
+                for path in (adaptive,py_adaptive):
+                    rows=call("--audit-ghxo",path,n)
+                    if rows[0].split()[-1]!=expected or int(rows[1].split()[1])!=n:
+                        raise RuntimeError("adaptive native audit")
+                    lines=call(path,n,query=query)
+                    if lines[0]!=f"4 {n} {expected}" or len(lines)!=len(ordinals)+1:
+                        raise RuntimeError("adaptive native lookup")
+                    for i,line in zip(ordinals,lines[1:]):
+                        if bytes.fromhex(line.split()[-1])!=notes[i]:raise RuntimeError("adaptive native inverse")
+                report["rows"][-1].update(adaptive_bytes=adaptive.stat().st_size,
+                    adaptive_tags=ar["tag_counts"],adaptive_dictionary_bytes=ar["dictionary_bytes"],
+                    adaptive_byte_identical=digest(adaptive)==digest(py_adaptive))
+                print(json.dumps(dict(adaptive_writer=report["rows"][-1])),flush=True)
+                if 55 in ar["tag_counts"]:
+                    bad=folder/"v3-tag55.ghxo";wire=adaptive.read_bytes()
+                    bad.write_bytes(wire[:-20]+struct.pack("<I",3)+wire[-16:])
+                    call("--audit-ghxo",bad,n,ok=False);bad.unlink()
+                adaptive.unlink();py_adaptive.unlink();native.unlink();dest.unlink()
             dest=folder/"wrong-profile.ghxo"
             call("--embed-v2",archive,dest,4096,4096,n,"minimum")
             wire=dest.read_bytes();dest.write_bytes(wire[:-20]+struct.pack("<I",3)+wire[-16:])
@@ -135,6 +167,26 @@ def main():
             raw_target=int(best[1]),global_stride=int(best[2]),local_stride=int(best[3]),
             physical_bits_per_note=8*smallest/n)
         print(json.dumps(report["optimizer"]),flush=True)
+        adaptive_winner=folder/"adaptive-winner.ghxo"
+        lines=call("--optimize-v4",archive,adaptive_winner,1024,1024,n)
+        actual=[r.split() for r in lines[:-1]];best=lines[-1].split()
+        independent=[];best_hash=None;smallest=None
+        for target in (4<<20,7<<20):
+            for local in (256,1024):
+                for glob in (256,1024):
+                    trial=folder/"trial-v4.ghxo"
+                    f=call("--embed-v4",archive,trial,glob,local,n,target)[0].split()
+                    independent.append(["candidate",str(target),str(glob),str(local),*f])
+                    if smallest is None or int(f[4])<smallest:
+                        smallest=int(f[4]);best_hash=digest(trial)
+                    trial.unlink()
+        if actual!=independent or best[1:]!=min(independent,key=lambda r:int(r[8]))[1:] or digest(adaptive_winner)!=best_hash:
+            raise RuntimeError("adaptive optimizer physical parity")
+        with v3.View(adaptive_winner,n) as view:
+            if view.version!=4 or view.audit(expected)["explicit_ids"]!=n:raise RuntimeError("adaptive optimizer coverage")
+        report["adaptive_optimizer"]=dict(notes=n,candidates=len(actual),winner_bytes=smallest,
+            raw_target=int(best[1]),global_stride=int(best[2]),local_stride=int(best[3]))
+        print(json.dumps(report["adaptive_optimizer"]),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise
