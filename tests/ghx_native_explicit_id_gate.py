@@ -418,6 +418,42 @@ def main():
             baseline_archive_bytes=base.stat().st_size,partition_archive_bytes=opt.stat().st_size,
             logical_id_bits=audit["logical_id_bits"],record_sha256=expected)
         print(json.dumps(report["strict_partition"]),flush=True)
+        # Full archive comparison, including the original fixed-stride
+        # grid, adaptive capped strides, and the exact partition strategy.
+        joint=folder/"joint.ghxo"
+        lines=call("--optimize-v5",source,joint,1024,1024,n,4)
+        actual=[r.split() for r in lines[:-1]];winner=lines[-1].split()
+        independent=[];smallest=None;winning_hash=None;baseline_min=None
+        for target in (4<<20,7<<20):
+            for tiles in (1,4):
+                for local in (256,1024,0):
+                    for glob in (256,1024):
+                        dest=folder/"joint-trial.ghxo"
+                        f=call("--embed-v5",source,dest,glob,local,n,target,98304,tiles,1024)[0].split()
+                        independent.append(["candidate",str(target),str(glob),str(local),*f,str(tiles)])
+                        audit=call("--audit-ghxo",dest,n)
+                        counts={int(r.split()[1]):int(r.split()[2]) for r in audit if r.startswith("stride ")}
+                        if any(s>1024 for s in counts):raise RuntimeError("joint adaptive stride cap")
+                        size=int(f[4])
+                        if tiles==1 and local:
+                            baseline_min=size if baseline_min is None else min(baseline_min,size)
+                        if smallest is None or size<smallest:
+                            smallest=size;winning_hash=digest(dest)
+                        dest.unlink()
+        if len(actual)!=24 or actual!=independent or winner[1:]!=min(independent,key=lambda r:int(r[8]))[1:] or digest(joint)!=winning_hash:
+            raise RuntimeError("joint full archive grid parity")
+        if smallest>baseline_min:raise RuntimeError("joint baseline regression")
+        call("--verify-individual-notes",joint,n,expected)
+        with v3.View(joint,n) as view:
+            if view.audit(expected)["explicit_ids"]!=n or any(view.record_at(i)!=(0,notes[i]) for i in range(n)):
+                raise RuntimeError("joint individual identity")
+        rejected=folder/"joint-rejected.ghxo"
+        call("--optimize-v5",source,rejected,1024,1024,n,9,ok=False)
+        if rejected.exists() or digest(source)!=before:raise RuntimeError("joint publication")
+        report["strict_joint_optimizer"]=dict(notes=n,candidates=len(actual),baseline_min_bytes=baseline_min,
+            winner_bytes=smallest,raw_target=int(winner[1]),global_stride=int(winner[2]),
+            local_stride=int(winner[3]),partition_tiles=int(winner[-1]),record_sha256=expected)
+        print(json.dumps(report["strict_joint_optimizer"]),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

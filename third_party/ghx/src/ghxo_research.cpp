@@ -428,11 +428,13 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
     return {notes,blocks,size,index_bytes,total,hex(record_hash)};
 }
 GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source,const std::filesystem::path& destination,
-        unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target,unsigned version,std::size_t max_page_bytes,unsigned partition_tiles){
+        unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target,unsigned version,std::size_t max_page_bytes,unsigned partition_tiles,unsigned adaptive_max_stride){
     need(version>=3&&version<=5,"GHXO explicit writer version");
     need(stride_ok(global_stride)&&(local_stride==0||local_stride==256||local_stride==1024||local_stride==4096||
          local_stride==16384||local_stride==65536)&&(raw_target==4u*1024*1024||raw_target==7u*1024*1024)&&
-         max_page_bytes>=1&&max_page_bytes<=98304&&partition_tiles>=1&&partition_tiles<=8,
+         max_page_bytes>=1&&max_page_bytes<=98304&&partition_tiles>=1&&partition_tiles<=8&&
+         (adaptive_max_stride==256||adaptive_max_stride==1024||adaptive_max_stride==4096||
+          adaptive_max_stride==16384||adaptive_max_stride==65536),
          "GHXO v3 writer options");
     absent(destination);Stage stage(destination);const auto candidate=stage.dir/"explicit";
     const auto size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
@@ -458,7 +460,7 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
                 need(width>=1&&width<=12,"GHXO explicit ID width");
                 for(unsigned id=0;id<5;++id){
                     const unsigned stride=256u<<(2*id);
-                    if(local_stride&&local_stride!=stride)continue;
+                    if(local_stride?local_stride!=stride:stride>adaptive_max_stride)continue;
                     const U page=ceildiv(mul(std::min<U>(count,stride),width),8);
                     if(page>max_page_bytes)continue;
                     auto candidate=encode_explicit_ids(part,stride,version>=4);
@@ -579,24 +581,29 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
     std::filesystem::create_hard_link(candidate,destination);return {notes,blocks,prefix,index_bytes,total,hex(expected)};
 }
 GhxoReader::StrictOptimization GhxoReader::optimize_v3(const std::filesystem::path& source,
-        const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,unsigned version){
-    need(version>=3&&version<=5,"GHXO explicit optimizer version");
+        const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget,unsigned version,unsigned max_partition_tiles){
+    need(version>=3&&version<=5&&max_partition_tiles>=1&&max_partition_tiles<=8,"GHXO explicit optimizer version/tiles");
     need(stride_ok(max_global)&&(max_local==256||max_local==1024||max_local==4096||
          max_local==16384||max_local==65536),"GHXO v3 optimizer options");
     absent(destination);Stage stage(destination);const auto winner=stage.dir/"winner";
     const auto source_size=std::filesystem::file_size(source);const auto source_time=std::filesystem::last_write_time(source);
     StrictOptimization result{};S expected;bool have=false;U notes=0;
-    for(std::size_t target:{4u<<20,7u<<20})for(unsigned local:{256u,1024u,4096u,16384u,65536u}){
+    std::vector<unsigned> tile_options{1},local_options{256,1024,4096,16384,65536};
+    if(max_partition_tiles>1){tile_options.push_back(max_partition_tiles);local_options.push_back(0);}
+    // Keep every original fixed-stride candidate. Add a bounded adaptive
+    // stride and exact partition candidate without changing the old API's
+    // default search. The adaptive selector honors max_local as well.
+    for(std::size_t target:{4u<<20,7u<<20})for(unsigned tiles:tile_options)for(unsigned local:local_options){
         if(local>max_local)continue;
         const auto seed=stage.dir/"seed";
-        auto first=embed_v3(source,seed,256,local,budget,target,version);
+        auto first=embed_v3(source,seed,256,local,budget,target,version,98304,tiles,max_local);
         ++result.prefix_builds;
         if(!have){expected=first.record_sha256;notes=first.notes;}
         need(first.record_sha256==expected&&first.notes==notes,"GHXO v3 optimizer source identity");
         auto offer=[&](unsigned global,const WriteReport& report,const std::filesystem::path& path){
             need(report.record_sha256==expected&&report.notes==notes&&report.total_bytes==std::filesystem::file_size(path),
                  "GHXO v3 optimizer candidate identity");
-            StrictCandidate c{target,global,local,report};result.candidates.push_back(c);
+            StrictCandidate c{target,global,local,report,tiles};result.candidates.push_back(c);
             if(!have||report.total_bytes<result.winner.report.total_bytes){
                 if(have)std::filesystem::remove(winner);
                 std::filesystem::create_hard_link(path,winner);result.winner=c;have=true;
@@ -620,8 +627,8 @@ GhxoReader::StrictOptimization GhxoReader::optimize_v3(const std::filesystem::pa
             WriteReport report{notes,first.blocks,first.prefix_bytes,index_bytes,add(add(first.prefix_bytes,index_bytes),24),expected};
             {
                 GhxoReader checked(trial,budget,0);
-                need(checked.version()==version&&checked.physical_audit().explicit_ids==notes&&checked.record_hash()==expected,
-                     "GHXO v3 reindex verification");
+                need(checked.version()==version,"GHXO explicit reindex version");
+                checked.verify_individual_notes(notes,expected);
             }
             ++result.index_reuses;offer(global,report,trial);std::filesystem::remove(trial);
         }
@@ -631,8 +638,8 @@ GhxoReader::StrictOptimization GhxoReader::optimize_v3(const std::filesystem::pa
          "GHXO v3 optimizer source changed");
     {
         GhxoReader checked(winner,budget,0);
-        need(checked.version()==version&&checked.record_hash()==expected&&checked.physical_audit().explicit_ids==notes,
-             "GHXO v3 optimizer final verification");
+        need(checked.version()==version,"GHXO explicit optimizer final version");
+        checked.verify_individual_notes(notes,expected);
     }
     std::filesystem::create_hard_link(winner,destination);return result;
 }
