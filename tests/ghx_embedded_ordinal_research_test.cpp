@@ -198,10 +198,10 @@ int main(int argc,char** argv){
             for(const auto& c:r.candidates)emit("candidate",c);emit("winner",r.winner);
             std::cerr<<"STRICT "<<r.prefix_builds<<' '<<r.index_reuses<<'\n';return 0;
         }
-        if((argc>=7&&argc<=9)&&(std::string_view(argv[1])=="--embed-v3"||std::string_view(argv[1])=="--embed-v4"||std::string_view(argv[1])=="--embed-v5")){
+        if((argc>=7&&argc<=10)&&(std::string_view(argv[1])=="--embed-v3"||std::string_view(argv[1])=="--embed-v4"||std::string_view(argv[1])=="--embed-v5")){
             auto r=ghx::research::GhxoReader::embed_v3(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),
                 static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),argc>=8?std::stoull(argv[7]):4u<<20,std::string_view(argv[1])=="--embed-v5"?5:std::string_view(argv[1])=="--embed-v4"?4:3,
-                argc==9?std::stoull(argv[8]):98304);
+                argc>=9?std::stoull(argv[8]):98304,argc==10?static_cast<unsigned>(std::stoul(argv[9])):1);
             std::cout<<r.notes<<' '<<r.blocks<<' '<<r.prefix_bytes<<' '<<r.index_bytes<<' '<<r.total_bytes<<' '<<r.record_sha256<<'\n';
             return 0;
         }

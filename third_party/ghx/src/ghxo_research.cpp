@@ -428,11 +428,11 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
     return {notes,blocks,size,index_bytes,total,hex(record_hash)};
 }
 GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source,const std::filesystem::path& destination,
-        unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target,unsigned version,std::size_t max_page_bytes){
+        unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target,unsigned version,std::size_t max_page_bytes,unsigned partition_tiles){
     need(version>=3&&version<=5,"GHXO explicit writer version");
     need(stride_ok(global_stride)&&(local_stride==0||local_stride==256||local_stride==1024||local_stride==4096||
          local_stride==16384||local_stride==65536)&&(raw_target==4u*1024*1024||raw_target==7u*1024*1024)&&
-         max_page_bytes>=1&&max_page_bytes<=98304,
+         max_page_bytes>=1&&max_page_bytes<=98304&&partition_tiles>=1&&partition_tiles<=8,
          "GHXO v3 writer options");
     absent(destination);Stage stage(destination);const auto candidate=stage.dir/"explicit";
     const auto size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
@@ -452,35 +452,99 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
             auto raw=block.raw_records();records.update(raw);
             std::size_t start=0,pos=0;U rows=0;
             std::unordered_set<V> keys;
-            auto flush=[&](){
-                if(!rows)return;
-                auto part=raw.substr(start,pos-start);
-                const unsigned width=std::max(1u,unsigned(std::bit_width(keys.size()-1)));
-                need(width<=12,"GHXO explicit ID width");
-                S wire;U selected_page=0;unsigned selected_stride=0,selected_id=0;
-                // Exact finite search, same rank as the upstream adaptive
-                // selector: payload size, max packed page, stride, then tag.
-                // At most one trial plus the current winner retained.
+            struct Selected {S wire;U page=0;unsigned id=0,width=0;};
+            auto select=[&](V part,U count,unsigned width){
+                Selected result;result.width=width;
+                need(width>=1&&width<=12,"GHXO explicit ID width");
                 for(unsigned id=0;id<5;++id){
                     const unsigned stride=256u<<(2*id);
                     if(local_stride&&local_stride!=stride)continue;
-                    const U page=ceildiv(mul(std::min<U>(rows,stride),width),8);
+                    const U page=ceildiv(mul(std::min<U>(count,stride),width),8);
                     if(page>max_page_bytes)continue;
                     auto candidate=encode_explicit_ids(part,stride,version>=4);
                     if(candidate.empty())continue;
                     if(version==5)candidate=compact_explicit_header(candidate,part);
                     auto rank=std::make_tuple(candidate.size(),page,stride,candidate.at(3));
-                    auto current=std::make_tuple(wire.size(),selected_page,selected_stride,wire.empty()?'0':wire.at(3));
-                    if(wire.empty()||rank<current){
-                        wire=std::move(candidate);selected_page=page;selected_stride=stride;selected_id=id;
+                    auto current=std::make_tuple(result.wire.size(),result.page,256u<<(2*result.id),result.wire.empty()?'0':result.wire.at(3));
+                    if(result.wire.empty()||rank<current){
+                        result.wire=std::move(candidate);result.page=page;result.id=id;
                     }
                 }
-                need(!wire.empty(),"no explicit stride fits page byte budget");
+                return result;
+            };
+            auto emit=[&](V part,U count,Selected chosen){
+                need(!chosen.wire.empty(),"no explicit stride fits page byte budget");
                 Hash h;h.update(part);auto sha=h.finish();
-                max_page_seen=std::max(max_page_seen,selected_page);++strides[selected_id];
-                logical=add(logical,mul(rows,width));
-                writer.append_research_frame(wire.at(3)=='6'?56:wire.at(3)=='5'?55:54,rows,part.size(),sha,wire);
-                ++blocks;seen=add(seen,rows);start=pos;rows=0;keys.clear();
+                max_page_seen=std::max(max_page_seen,chosen.page);++strides[chosen.id];
+                logical=add(logical,mul(count,chosen.width));
+                auto& wire=chosen.wire;
+                writer.append_research_frame(wire.at(3)=='6'?56:wire.at(3)=='5'?55:54,count,part.size(),sha,wire);
+                ++blocks;seen=add(seen,count);
+            };
+            auto flush=[&](){
+                if(!rows)return;
+                auto part=raw.substr(start,pos-start);
+                const unsigned width=std::max(1u,unsigned(std::bit_width(keys.size()-1)));
+                if(partition_tiles==1){
+                    emit(part,rows,select(part,rows,width));
+                }else{
+                    // The original greedy interval remains an edge of the
+                    // finite graph. At most eight tiles / 36 exact edges.
+                    // Split only at original record boundaries, never alter
+                    // any note. Cache costs and parent links, not payloads.
+                    std::vector<std::size_t> cuts{0};
+                    std::vector<U> ordinals{0};
+                    const U tile=ceildiv(rows,partition_tiles);
+                    U ordinal=0;std::size_t offset=0;
+                    while(offset<part.size()){
+                        auto n=le(part,offset+4,4);
+                        need(n>0&&n<=part.size()-offset-8,"strict partition extent");
+                        offset+=8+std::size_t(n);++ordinal;
+                        if(ordinal%tile==0&&ordinal<rows){cuts.push_back(offset);ordinals.push_back(ordinal);}
+                    }
+                    need(ordinal==rows,"strict partition row count");
+                    cuts.push_back(part.size());ordinals.push_back(rows);
+                    const auto n=cuts.size()-1;
+                    need(n>=1&&n<=partition_tiles,"strict partition grid");
+                    std::vector<U> costs(n+1,std::numeric_limits<U>::max());
+                    std::vector<std::size_t> parent(n+1,0),parts(n+1,n+1);
+                    costs[0]=0;parts[0]=0;
+                    auto width_of=[&](V data){
+                        std::unordered_set<V> distinct;
+                        std::size_t p=0;
+                        while(p<data.size()){
+                            auto len=le(data,p+4,4);
+                            need(len>0&&len<=data.size()-p-8,"strict edge record extent");
+                            auto end=p+8+std::size_t(len);distinct.insert(data.substr(p,end-p));p=end;
+                        }
+                        return std::max(1u,unsigned(std::bit_width(distinct.size()-1)));
+                    };
+                    for(std::size_t i=0;i<n;++i){
+                        if(costs[i]==std::numeric_limits<U>::max())continue;
+                        for(std::size_t j=i+1;j<=n;++j){
+                            auto data=part.substr(cuts[i],cuts[j]-cuts[i]);auto count=ordinals[j]-ordinals[i];
+                            auto candidate=select(data,count,width_of(data));
+                            if(candidate.wire.empty())continue;
+                            auto next=add(costs[i],compact_frame_bytes(count,data.size(),candidate.wire.size()));
+                            if(next<costs[j]||(next==costs[j]&&parts[i]+1<parts[j])){
+                                costs[j]=next;parent[j]=i;parts[j]=parts[i]+1;
+                            }
+                        }
+                    }
+                    need(costs[n]!=std::numeric_limits<U>::max(),"no strict partition fits page budget");
+                    std::vector<std::pair<std::size_t,std::size_t>> edges;
+                    for(std::size_t j=n;j;){auto i=parent[j];need(i<j,"strict partition path");edges.emplace_back(i,j);j=i;}
+                    std::reverse(edges.begin(),edges.end());U actual_cost=0;
+                    for(auto [i,j]:edges){
+                        auto data=part.substr(cuts[i],cuts[j]-cuts[i]);auto count=ordinals[j]-ordinals[i];
+                        auto candidate=select(data,count,width_of(data));
+                        need(!candidate.wire.empty(),"strict partition replay");
+                        actual_cost=add(actual_cost,compact_frame_bytes(count,data.size(),candidate.wire.size()));
+                        emit(data,count,std::move(candidate));
+                    }
+                    need(actual_cost==costs[n],"strict partition exact replay cost");
+                }
+                start=pos;rows=0;keys.clear();
             };
             while(pos<raw.size()){
                 auto n=le(raw,pos+4,4);need(n>0&&n<=max_note&&n<=raw.size()-pos-8,"GHXO v3 source record");

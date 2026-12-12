@@ -78,7 +78,8 @@ public:
     // Page budget limits packed ID bytes, not total decoder memory.
     static WriteReport embed_v3(const std::filesystem::path&,const std::filesystem::path&,
                                 unsigned global_stride,unsigned local_stride,U budget=default_note_budget,
-                                std::size_t raw_target=4u<<20,unsigned version=3,std::size_t max_page_bytes=98304);
+                                std::size_t raw_target=4u<<20,unsigned version=3,std::size_t max_page_bytes=98304,
+                                unsigned partition_tiles=1);
     struct StrictCandidate {std::size_t raw_target;unsigned global_stride,local_stride;WriteReport report;};
     struct StrictOptimization {StrictCandidate winner;std::vector<StrictCandidate> candidates;U prefix_builds=0,index_reuses=0;};
     static StrictOptimization optimize_v3(const std::filesystem::path&,const std::filesystem::path&,

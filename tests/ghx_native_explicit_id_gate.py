@@ -371,6 +371,53 @@ def main():
             if version==1:call("--embed-v1",archive,out,4096,n)
             else:call("--embed-v2",archive,out,4096,4096,n,"minimum")
             call("--verify-individual-notes",out,n,expected,ok=False)
+        # Strict exact partition DP versus independent physical edge oracle.
+        # Four 1024-record tiles, abrupt alphabet change. Every candidate
+        # input contains all of its individual notes, not a repeat recipe.
+        folder=root/"strict-partition";folder.mkdir()
+        tile=1024;n=4*tile
+        notes=[b"[%d,1,0]"%(i%2 if i<2*tile else 2+(i%17)) for i in range(n)]
+        expected=hashlib.sha256(b"".join(struct.pack("<II",0,len(note))+note for note in notes)).hexdigest()
+        def seed(name,items):
+            src=folder/(name+".json");src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(items)+b']}]}}')
+            out=folder/(name+".ghx")
+            run(editor,"--max-notes",len(items),src,"import-json",out,"--profile","fast",
+                "--block-size",8388608,"--page-rows",16,"--compact-blocks",timeout=900)
+            return out
+        source=seed("source",notes);before=digest(source)
+        base=folder/"base.ghxo";opt=folder/"partition.ghxo"
+        call("--embed-v5",source,base,4096,0,n,4<<20,98304,1)
+        call("--embed-v5",source,opt,4096,0,n,4<<20,98304,4)
+        costs={}
+        for i in range(4):
+            for j in range(i+1,5):
+                edge=seed(f"edge-{i}-{j}",notes[i*tile:j*tile])
+                dest=folder/f"edge-{i}-{j}.ghxo"
+                call("--embed-v5",edge,dest,4096,0,(j-i)*tile,4<<20,98304,1)
+                f=call("--audit-ghxo",dest,(j-i)*tile)[0].split()
+                if int(f[2])!=1:raise RuntimeError("strict oracle single edge")
+                costs[i,j]=int(f[4])+int(f[5])
+        choices=[]
+        for mask in range(8):
+            cuts=[0]+[j for j in range(1,4) if mask&(1<<(j-1))]+[4]
+            choices.append((sum(costs[i,j] for i,j in zip(cuts,cuts[1:])),len(cuts)-1))
+        best=min(choices)
+        f=call("--audit-ghxo",opt,n)[0].split()
+        actual=int(f[4])+int(f[5]),int(f[2])
+        if actual!=best or actual[0]>costs[0,4]:raise RuntimeError("strict partition exhaustive oracle")
+        with v3.View(opt,n) as view:
+            audit=view.audit(expected)
+            if audit["explicit_ids"]!=n or any(view.record_at(i)!=(0,notes[i]) for i in range(n)):
+                raise RuntimeError("strict partition ordered identity")
+        call("--verify-individual-notes",opt,n,expected)
+        rejected=folder/"rejected.ghxo"
+        call("--embed-v5",source,rejected,4096,0,n,4<<20,98304,9,ok=False)
+        if rejected.exists() or digest(source)!=before:raise RuntimeError("strict partition publication")
+        report["strict_partition"]=dict(notes=n,edges=len(costs),partitions=len(choices),
+            baseline_frame_bytes=costs[0,4],optimal_frame_bytes=actual[0],blocks=actual[1],
+            baseline_archive_bytes=base.stat().st_size,partition_archive_bytes=opt.stat().st_size,
+            logical_id_bits=audit["logical_id_bits"],record_sha256=expected)
+        print(json.dumps(report["strict_partition"]),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise
