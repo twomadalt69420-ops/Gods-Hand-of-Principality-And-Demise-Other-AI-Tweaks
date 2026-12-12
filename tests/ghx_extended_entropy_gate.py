@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure new research codecs on complete native-source GHXO files.
 
-Native writer supports tags 43..47. Python constructs exact research frames;
+Native writer supports tags 43..48. Python constructs exact research frames;
 native reader must independently authenticate 46..50. Tag 51 is Python-only.
 """
 import argparse
@@ -76,7 +76,7 @@ def main():
             "wide_context":list(range(1024))+[(i*4+(i//64)%4)%1024 for i in range(n-1024)],
             "wide_skewed":list(range(4096))+[0 if rng.randrange(10) else rng.randrange(4096) for _ in range(n-4096)]
         }
-        seen=set();report['metadata_comparisons']=0;report['native_writer_rows']=[]
+        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['native_writer_rows']=[]
         for case,ids in cases.items():
             folder=root/case;folder.mkdir()
             notes=[b'[0,1,0,"common metadata '+str(i).encode()+b'"]' for i in ids]
@@ -93,6 +93,18 @@ def main():
                 chart=reader.root_chart;page_rows=reader.page_rows
             ordinals=[0,n-1,255,256,1023,1024,4095,4096]+[rng.randrange(n) for _ in range(128)]
             query=" ".join(map(str,ordinals))+"\n"
+            raw_file=folder/"higher-raw";candidate_file=folder/"higher-candidates"
+            raw_file.write_bytes(raw);cli("--higher-candidates",raw_file,candidate_file)
+            data=candidate_file.read_bytes();pos=0;actual=[]
+            while pos<len(data):
+                if len(data)-pos<4:raise RuntimeError("higher result framing")
+                length=struct.unpack_from("<I",data,pos)[0];pos+=4
+                if not 0<length<=len(data)-pos:raise RuntimeError("higher result extent")
+                actual.append(data[pos:pos+length]);pos+=length
+            reference=[w for w,_ in higher.candidates(raw)]
+            if sorted(actual)!=sorted(reference):raise RuntimeError("native higher candidate byte parity")
+            report["higher_comparisons"]+=len(reference)
+            raw_file.unlink();candidate_file.unlink()
             for stride in (256,4096):
                 baseline=folder/"baseline.ghxo"
                 result=cli("--embed-v2",archive,baseline,stride,stride,n,"minimum")[0].split()
@@ -127,9 +139,9 @@ def main():
                     result=cli("--embed-v2",archive,forced,stride,stride,n,"force")[0].split()
                     with v2.View(forced,n) as view:
                         tag,count,size,sha,wire=view.reader.block_payload(0)
-                        best=min(len(w) for t,w in choices.items() if 45<=t<=47)
-                        if tag not in (45,46,47) or len(wire)!=best or view.record_hash.hex()!=expected:
-                            raise RuntimeError("native metadata selector minimum")
+                        best=min(len(w) for t,w in choices.items() if 45<=t<=48)
+                        if tag not in (45,46,47,48) or len(wire)!=best or view.record_hash.hex()!=expected:
+                            raise RuntimeError("native entropy selector minimum")
                         if any(view.record_at(i)!=(0,notes[i]) for i in ordinals):raise RuntimeError("native forced inverse")
                     report["native_writer_rows"].append(dict(case=case,stride=stride,tag=tag,bytes=forced.stat().st_size))
                     forced.unlink()

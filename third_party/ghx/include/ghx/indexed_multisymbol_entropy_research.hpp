@@ -16,5 +16,9 @@ std::vector<std::string> multisymbol_checkpoint_batch(std::string_view raw,
 // verify each nonempty result against the explicit raw record sequence.
 std::pair<std::string,std::string> compact_multisymbol_metadata(
     std::string_view raw,std::string_view tag45);
+// Outer vector follows requested strides, inner vector follows model order
+// (12,2), (16,2), (12,3); omitted oversized candidates are empty.
+std::vector<std::vector<std::string>> higher_order_candidates(
+    std::string_view raw,const std::vector<unsigned>& strides);
 std::string encode_adaptive_checkpoint_column(const std::vector<std::uint64_t>& values,std::uint64_t limit);
 }

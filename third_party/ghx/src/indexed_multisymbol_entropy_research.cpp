@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <numeric>
+#include <map>
 #include <zlib.h>
 #include <stdexcept>
 namespace ghx::research {
@@ -199,5 +201,100 @@ std::pair<S,S> compact_multisymbol_metadata(V raw,V original){
     IndexedEntropyView f(46,frequency,raw.size());f.verify(expected);
     if(!dictionary.empty()){IndexedEntropyView d(47,dictionary,raw.size());d.verify(expected);}
     return {std::move(frequency),std::move(dictionary)};
+}
+
+namespace {
+std::vector<U> normalize_higher(const std::vector<U>& counts,unsigned p){
+    const U k=counts.size(),scale=U(1)<<p;
+    U total=std::accumulate(counts.begin(),counts.end(),U(0));
+    const bool empty=total==0;if(empty)total=k;
+    std::vector<U> f(k),remainder(k);std::vector<std::size_t> order(k);
+    std::iota(order.begin(),order.end(),std::size_t(0));U sum=0;
+    for(std::size_t j=0;j<k;++j){
+        U product=(empty?1:counts[j])*(scale-k);
+        f[j]=1+product/total;remainder[j]=product%total;sum+=f[j];
+    }
+    need(sum<=scale&&scale-sum<=k,"higher normalization");
+    std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return remainder[a]>remainder[b];});
+    for(U j=0;j<scale-sum;++j)++f[order[std::size_t(j)]];
+    return f;
+}
+struct HigherPoint {U state,offset,history;};
+}
+std::vector<std::vector<S>> higher_order_candidates(V raw,const std::vector<unsigned>& strides){
+    need(!raw.empty()&&raw.size()<=max_block&&!strides.empty()&&strides.size()<=3,"higher source extent");
+    for(std::size_t j=0;j<strides.size();++j)
+        need((strides[j]==256||strides[j]==1024||strides[j]==4096)&&(!j||strides[j]>strides[j-1]),"higher stride");
+    std::vector<std::vector<S>> result(strides.size());
+    Cursor c{raw};std::vector<S> keys;std::map<S,unsigned> lookup;std::vector<unsigned char> ids;
+    while(c.pos<raw.size()){
+        S key(c.take(4));auto n=c.le(4);need(n>0&&n<=max_note,"higher note extent");key.append(c.take(std::size_t(n)));
+        auto it=lookup.find(key);
+        if(it==lookup.end()){
+            if(keys.size()==256)return result;
+            auto id=unsigned(keys.size());keys.push_back(key);it=lookup.emplace(std::move(key),id).first;
+        }
+        ids.push_back(static_cast<unsigned char>(it->second));
+    }
+    const auto k=keys.size();if(k<3)return result;
+    std::vector<V> key_views;S dictionary;
+    for(const auto& key:keys){key_views.emplace_back(key);put(dictionary,key.size(),4);dictionary+=key;}
+    const auto packed_dict=dictionary_wire(key_views,dictionary);
+    const auto expected=digest(raw);const auto minimum=strides.front();
+    for(auto config:std::array<std::pair<unsigned,unsigned>,3>{{{12,2},{16,2},{12,3}}}){
+        const auto [p,order]=config;const U scale=U(1)<<p;const unsigned contexts=1u<<(2*order),mask=contexts-1;
+        std::vector<std::vector<U>> models(contexts,std::vector<U>(k));
+        std::vector<unsigned char> histories;histories.reserve(ids.size());unsigned h=0;
+        for(auto symbol:ids){histories.push_back(static_cast<unsigned char>(h));++models[h][symbol];h=((h<<2)|(symbol&3u))&mask;}
+        for(auto& row:models)row=normalize_higher(row,p);
+        std::vector<std::vector<U>> starts(contexts,std::vector<U>(k+1));
+        for(unsigned m=0;m<contexts;++m)for(std::size_t j=0;j<k;++j)starts[m][j+1]=starts[m][j]+models[m][j];
+        U x=L;S tail;
+        for(std::size_t i=ids.size();i>0;){
+            --i;auto m=histories[i],s=ids[i];auto f=models[m][s];
+            while(x>=((L>>p)<<8)*f){tail.push_back(char(x&255));x>>=8;}
+            x=(x/f)*scale+x%f+starts[m][s];
+        }
+        S stream;put(stream,x,4);stream.append(tail.rbegin(),tail.rend());
+        S body;put(body,p,1);put(body,order,1);put(body,ids.size(),4);put(body,k,2);
+        for(unsigned m=0;m<contexts;++m)body+=frequency_wire(models[m],p,m?&models[m-1]:nullptr);
+        body+=packed_dict;body+=stream;
+        if(body.size()>max_block){for(auto& row:result)row.emplace_back();continue;}
+        // One independent generation replay, verifying every symbol against
+        // the explicit input ID sequence, then subsample exact checkpoints.
+        Cursor bits{stream};x=bits.le(4);h=0;std::vector<HigherPoint> points;
+        need(L<=x&&x<L*256,"higher initial state");
+        points.reserve((ids.size()-1)/minimum);
+        for(std::size_t i=0;i<ids.size();++i){
+            if(i&&i%minimum==0)points.push_back({x,bits.pos-4,h});
+            auto slot=x&(scale-1);const auto& row=starts[h];
+            auto it=std::upper_bound(row.begin(),row.end(),slot);
+            need(it!=row.begin()&&it!=row.end(),"higher slot");
+            unsigned s=unsigned(it-row.begin()-1);need(s==ids[i],"higher symbol inverse");
+            x=models[h][s]*(x>>p)+slot-row[s];
+            while(x<L)x=(x<<8)|bits.le(1);
+            h=((h<<2)|(s&3u))&mask;
+        }
+        need(x==L&&bits.pos==stream.size(),"higher terminal state");
+        for(std::size_t j=0;j<strides.size();++j){
+            auto stride=strides[j];const auto n=(ids.size()-1)/stride;
+            S wire;put(wire,stride,4);put(wire,body.size(),4);wire+=body;
+            if(n){
+                std::array<std::vector<U>,3> cols;
+                for(auto& col:cols)col.reserve(n);
+                for(std::size_t i=0;i<n;++i){
+                    const auto& q=points.at((i+1)*(stride/minimum)-1);
+                    cols[0].push_back(q.state);cols[1].push_back(q.offset);cols[2].push_back(q.history);
+                }
+                wire+=encode_adaptive_checkpoint_column(cols[0],L*256-1);
+                wire+=encode_adaptive_checkpoint_column(cols[1],stream.size()-4);
+                wire+=encode_adaptive_checkpoint_column(cols[2],mask);
+            }
+            if(wire.size()>max_block){result[j].emplace_back();continue;}
+            IndexedEntropyView checked(48,wire,raw.size());checked.verify(expected);
+            result[j].push_back(std::move(wire));
+        }
+    }
+    return result;
 }
 }

@@ -97,11 +97,11 @@ def main():
                     with v2.View(native,n) as view:
                         if view.blocks!=blocks or view.record_hash.hex()!=expected:raise RuntimeError("native v2 identity")
                         tags=[view.reader.block_payload(i)[0] for i in range(view.blocks)]
-                        if force and case=="ternary" and any(t not in (45,46,47) for t in tags):raise RuntimeError("tag45 forced coverage")
+                        if force and case=="ternary" and any(t not in (45,46,47,48) for t in tags):raise RuntimeError("tag45 forced coverage")
                         if len(tags)!=len(eligible):raise RuntimeError("partition changed")
                         for tag,(count,k) in zip(tags,eligible):
-                            if (tag in (43,44) and k!=2) or (tag in (45,46,47) and not 3<=k<=256):raise RuntimeError("indexed alphabet mismatch")
-                            if force and 2<=k<=256 and tag not in (43,44,45,46,47):raise RuntimeError("eligible forced block missing")
+                            if (tag in (43,44) and k!=2) or (tag in (45,46,47,48) and not 3<=k<=256):raise RuntimeError("indexed alphabet mismatch")
+                            if force and 2<=k<=256 and tag not in (43,44,45,46,47,48):raise RuntimeError("eligible forced block missing")
                         for i in [0,n-1,*range(0,n,256)]:
                             if view.record_at(i)!=records[i]:raise RuntimeError("native v2 Python inverse")
                     nq=[0,n-1,*range(0,n,256)]
