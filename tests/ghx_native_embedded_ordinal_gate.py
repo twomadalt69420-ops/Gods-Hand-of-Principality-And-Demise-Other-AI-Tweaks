@@ -79,6 +79,12 @@ def main():
                     writer("--extract-v1",native,extracted,n)
                     if extracted.read_bytes()!=archive.read_bytes():raise RuntimeError("native extraction differs")
                     native_hash=digest(native)
+                    audit=writer("--audit-ghxo",native,n).splitlines()
+                    fields=audit[0].split()
+                    if fields[0]!="audit" or fields[-1]!=expected:raise RuntimeError("v1 audit identity")
+                    an,ab,ar,ap,ah,am,ai,at,az,ix=map(int,fields[1:-1])
+                    if (an,ab,ai,at,az,ix)!=(n,blocks,index,24,total,0) or ap+ah+am!=prefix:
+                        raise RuntimeError("v1 audit accounting")
                     writer("--embed-v1",archive,native,stride,n,ok=False)
                     writer("--extract-v1",native,extracted,n,ok=False)
                     writer("--embed-v1",archive,folder/"rejected.ghxo",stride,n-1,ok=False)
@@ -106,6 +112,16 @@ def main():
                             if force and 2<=k<=4096 and tag not in (43,44,45,46,47,48,49,50,51,52,53):raise RuntimeError("eligible forced block missing")
                         for i in [0,n-1,*range(0,n,256)]:
                             if view.record_at(i)!=records[i]:raise RuntimeError("native v2 Python inverse")
+                    audit=writer("--audit-ghxo",native,n).splitlines()
+                    fields=audit[0].split()
+                    if fields[0]!="audit" or fields[-1]!=expected:raise RuntimeError("v2 audit identity")
+                    an,ab,ar,ap,ah,am,ai,at,az,ix=map(int,fields[1:-1])
+                    if (an,ab,ai,at,az,ix)!=(n,blocks,index,24,total,indexed_notes) or ap+ah+am!=prefix:
+                        raise RuntimeError("v2 audit accounting")
+                    codec_rows=[list(map(int,line.split()[1:])) for line in audit[1:]]
+                    if sum(c[1] for c in codec_rows)!=blocks or sum(c[2] for c in codec_rows)!=n or \
+                       sum(c[2] for c in codec_rows if 43<=c[0]<=53)!=indexed_notes:
+                        raise RuntimeError("v2 audit codec coverage")
                     nq=[0,n-1,*range(0,n,256)]
                     fast_lines,fast_stats=call(native,n,nq)
                     slow_lines,slow_stats=call(native,n,nq,auth=0)

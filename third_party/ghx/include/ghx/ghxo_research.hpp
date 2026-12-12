@@ -8,6 +8,16 @@ namespace ghx::research {
 // Full verification on construction; one bounded index page and note block cached.
 class GhxoReader {
     using U=std::uint64_t;
+public:
+    struct CodecAudit {U blocks=0,notes=0,raw_bytes=0,payload_bytes=0,header_bytes=0;};
+    struct PhysicalAudit {
+        std::array<CodecAudit,256> codecs{};
+        U notes=0,blocks=0,raw_bytes=0,payload_bytes=0,header_bytes=0,
+          prefix_other_bytes=0,index_bytes=0,trailer_bytes=0,total_bytes=0,indexed_notes=0;
+        bool verified=false;
+    };
+private:
+    PhysicalAudit audit_;
     std::filesystem::path path_;
     std::unique_ptr<Reader> reader_;
     unsigned version_=0,stride_=0;
@@ -99,6 +109,8 @@ public:
         bool exact_partition=false,bool refine_partition=false);
     static void extract_v1(const std::filesystem::path& source,const std::filesystem::path& destination,
                            U budget=default_note_budget);
+    // Produced only during full native record verification, not private proofs.
+    const PhysicalAudit& physical_audit() const;
     U notes() const;
     unsigned version() const noexcept{return version_;}
     unsigned stride() const noexcept{return stride_;}

@@ -178,6 +178,18 @@ int main(int argc,char** argv){
         if(argc==5&&std::string_view(argv[1])=="--extract-v1"){
             ghx::research::GhxoReader::extract_v1(argv[2],argv[3],std::stoull(argv[4]));return 0;
         }
+        if(argc==4&&std::string_view(argv[1])=="--audit-ghxo"){
+            ghx::research::GhxoReader reader(argv[2],std::stoull(argv[3]),0);
+            const auto& a=reader.physical_audit();
+            std::cout<<"audit "<<a.notes<<' '<<a.blocks<<' '<<a.raw_bytes<<' '<<a.payload_bytes<<' '<<a.header_bytes<<' '
+                <<a.prefix_other_bytes<<' '<<a.index_bytes<<' '<<a.trailer_bytes<<' '<<a.total_bytes<<' '<<a.indexed_notes<<' '
+                <<reader.record_hash()<<'\n';
+            for(unsigned tag=0;tag<a.codecs.size();++tag){
+                const auto& c=a.codecs[tag];if(c.blocks)
+                    std::cout<<"codec "<<tag<<' '<<c.blocks<<' '<<c.notes<<' '<<c.raw_bytes<<' '<<c.payload_bytes<<' '<<c.header_bytes<<'\n';
+            }
+            return 0;
+        }
         if(argc!=3&&argc!=4)throw std::runtime_error("usage: GHXO BUDGET [AUTH_BYTES]");
         ghx::research::GhxoReader reader(argv[1],std::stoull(argv[2]),argc==4?std::stoull(argv[3]):64ull*1024*1024);
         std::cout<<reader.version()<<' '<<reader.notes()<<' '<<reader.record_hash()<<std::endl;

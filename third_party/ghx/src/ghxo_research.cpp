@@ -302,6 +302,15 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
             v.visit_records([&](std::uint32_t s,V j){visit({s,j});});
         }else reader_->visit_block(block,visit,budget-first);
         need(found==frame.count&&block_hash.finish()==frame.checksum,"GHXO raw block digest");
+        const U frame_bytes=reader_->base_revision()>=4?
+            compact_frame_bytes(frame.count,frame.raw_size,frame.packed.size()):add(52,frame.packed.size());
+        const U header_bytes=frame_bytes-frame.packed.size();
+        auto& tag=audit_.codecs.at(frame.codec);
+        ++tag.blocks;tag.notes=add(tag.notes,found);tag.raw_bytes=add(tag.raw_bytes,frame.raw_size);
+        tag.payload_bytes=add(tag.payload_bytes,frame.packed.size());tag.header_bytes=add(tag.header_bytes,header_bytes);
+        ++audit_.blocks;audit_.notes=add(audit_.notes,found);audit_.raw_bytes=add(audit_.raw_bytes,frame.raw_size);
+        audit_.payload_bytes=add(audit_.payload_bytes,frame.packed.size());audit_.header_bytes=add(audit_.header_bytes,header_bytes);
+        if(version_==2&&frame.codec>=43&&frame.codec<=53)audit_.indexed_notes=add(audit_.indexed_notes,found);
         U end=add(first,found);need(end<=notes(),"GHXO total");
         if(authenticate_||version_==2){
             auto d=frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed);
@@ -317,6 +326,11 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
     if(version_==2)frames_hash_=hex(frames.finish());
     record_hash_=hex(hash);stable();page_.clear();page_id_=~U(0);
     need(!authenticate_||verified_.size()==reader_->blocks(),"GHXO verified frame count");
+    const auto frame_bytes=add(audit_.payload_bytes,audit_.header_bytes);
+    need(audit_.notes==notes()&&audit_.blocks==reader_->blocks()&&frame_bytes<=prefix_&&
+         frame_bytes==reader_->note_region_end()-8,"GHXO physical audit extent");
+    audit_.prefix_other_bytes=prefix_-frame_bytes;audit_.index_bytes=index_;audit_.trailer_bytes=24;
+    audit_.total_bytes=physical_;audit_.verified=true;
 }
 U GhxoReader::append_global_index(Reader& reader,const std::filesystem::path& candidate,
         const std::filesystem::path& spool,U size,V prefix_hash,V record_hash,unsigned stride,U budget,unsigned version){
@@ -903,6 +917,9 @@ void GhxoReader::extract_v1(const std::filesystem::path& source,const std::files
     need(reader.visit_all([&](const NoteRecord& n){records.update(record_header(n.section,n.json.size()));records.update(n.json);},budget)==checked.notes(),"GHXO extracted count");
     need(hex(records.finish())==checked.record_hash(),"GHXO extracted record digest");
     checked.stable();std::filesystem::create_hard_link(candidate,destination);
+}
+const GhxoReader::PhysicalAudit& GhxoReader::physical_audit() const{
+    stable();need(audit_.verified,"GHXO audit requires full verification");return audit_;
 }
 U GhxoReader::notes() const{return reader_->declared_notes();}
 GhxoReader::Location GhxoReader::locate(U i){
