@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Measure new research codecs on complete native-source GHXO files.
 
-Native writer supports tags 43..50. Python constructs exact research frames;
-native reader must independently authenticate 46..50. Tag 51 is Python-only.
+Native writer supports tags 43..51. Python constructs exact research frames;
+native reader must independently authenticate 46..51.
 """
 import argparse
 import hashlib
@@ -76,7 +76,8 @@ def main():
             "wide_context":list(range(1024))+[(i*4+(i//64)%4)%1024 for i in range(n-1024)],
             "wide_skewed":list(range(4096))+[0 if rng.randrange(10) else rng.randrange(4096) for _ in range(n-4096)]
         }
-        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['wide_comparisons']=0;report['native_writer_rows']=[]
+        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['wide_comparisons']=0;report['sparse_comparisons']=0;report['native_writer_rows']=[]
+        v2.TAGS[51]=sparse
         def check_wide(raw,folder):
             raw_file=folder/"wide-raw";candidate_file=folder/"wide-candidates"
             raw_file.write_bytes(raw);cli("--wide-candidates",raw_file,candidate_file)
@@ -91,6 +92,17 @@ def main():
                 reference.extend(((49,w),(50,wide_index.compact(w,len(raw))[0])))
             if sorted(actual)!=sorted(reference):raise RuntimeError("native wide candidate byte parity")
             report["wide_comparisons"]+=len(reference)
+            raw_file.unlink();candidate_file.unlink()
+            raw_file.write_bytes(raw);cli("--sparse-candidates",raw_file,candidate_file)
+            data=candidate_file.read_bytes();pos=0;actual=[]
+            while pos<len(data):
+                if len(data)-pos<4:raise RuntimeError("sparse result framing")
+                length=struct.unpack_from("<I",data,pos)[0];pos+=4
+                if not 0<length<=len(data)-pos:raise RuntimeError("sparse result extent")
+                actual.append(data[pos:pos+length]);pos+=length
+            reference=[w for w,_ in sparse.candidates(raw)]
+            if sorted(actual)!=sorted(reference):raise RuntimeError("native sparse candidate byte parity")
+            report["sparse_comparisons"]+=len(reference)
             raw_file.unlink();candidate_file.unlink()
         # Boundary and model-mode coverage independent of the archive fixtures.
         for k in (256,257,4096,4097):
@@ -161,8 +173,8 @@ def main():
                     result=cli("--embed-v2",archive,forced,stride,stride,n,"force")[0].split()
                     with v2.View(forced,n) as view:
                         tag,count,size,sha,wire=view.reader.block_payload(0)
-                        best=min(len(w) for t,w in choices.items() if 45<=t<=50)
-                        if tag not in (45,46,47,48,49,50) or len(wire)!=best or view.record_hash.hex()!=expected:
+                        best=min(len(w) for t,w in choices.items() if 45<=t<=51)
+                        if tag not in (45,46,47,48,49,50,51) or len(wire)!=best or view.record_hash.hex()!=expected:
                             raise RuntimeError("native entropy selector minimum")
                         if any(view.record_at(i)!=(0,notes[i]) for i in ordinals):raise RuntimeError("native forced inverse")
                     report["native_writer_rows"].append(dict(case=case,stride=stride,tag=tag,bytes=forced.stat().st_size))
@@ -170,13 +182,10 @@ def main():
                 for tag,wire in sorted(choices.items()):
                     dest=folder/"candidate.ghxo"
                     prefix,index=physical(dest,chart,page_rows,raw,tag,wire,n,stride,expected)
-                    # Explicitly register tag 51 only in this Python research
-                    # oracle, not the native reader or production format.
-                    v2.TAGS[51]=sparse
                     with v2.View(dest,n) as view:
                         if view.record_hash.hex()!=expected or any(view.record_at(i)!=(0,notes[i]) for i in ordinals):
                             raise RuntimeError("Python exact inverse")
-                    if tag<=50:
+                    if tag<=51:
                         fast=cli(dest,n,query=query)
                         slow=cli(dest,n,0,query=query)
                         if fast!=slow or fast[0]!=f"2 {n} {expected}" or len(fast)!=len(ordinals)+1:
@@ -192,7 +201,7 @@ def main():
                     row=dict(case=case,notes=n,distinct=len(set(ids)),stride=stride,tag=tag,
                              payload_bytes=len(wire),prefix_bytes=prefix,index_bytes=index,total_bytes=dest.stat().st_size,
                              bits_per_note=8*dest.stat().st_size/n,native_baseline_bytes=base_bytes,
-                             saved_bytes=base_bytes-dest.stat().st_size,native_verified=tag<=50,
+                             saved_bytes=base_bytes-dest.stat().st_size,native_verified=tag<=51,
                              record_sha256=expected)
                     report["rows"].append(row);print(json.dumps(row),flush=True);seen.add(tag);dest.unlink()
             if digest(archive)!=before:raise RuntimeError("source changed")

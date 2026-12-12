@@ -24,5 +24,8 @@ std::vector<std::vector<std::string>> higher_order_candidates(
 // one order-0 rANS transition per ID on disk. Pair per requested stride.
 std::vector<std::pair<std::string,std::string>> wide_entropy_candidates(
     std::string_view raw,const std::vector<unsigned>& strides);
+// Tag 51: sparse contextual wide rANS, configurations order 1 and 2.
+std::vector<std::vector<std::string>> sparse_wide_candidates(
+    std::string_view raw,const std::vector<unsigned>& strides);
 std::string encode_adaptive_checkpoint_column(const std::vector<std::uint64_t>& values,std::uint64_t limit);
 }

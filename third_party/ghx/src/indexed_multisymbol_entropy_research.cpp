@@ -375,4 +375,100 @@ std::vector<std::pair<S,S>> wide_entropy_candidates(V raw,const std::vector<unsi
     }
     return result;
 }
+
+namespace {
+std::vector<U> normalize_sparse(const std::vector<U>& counts){
+    const U scale=U(1)<<16,total=std::accumulate(counts.begin(),counts.end(),U(0));
+    std::vector<U> f(counts.size()),remainder(counts.size());std::vector<std::size_t> active;
+    if(!total)return f;
+    for(std::size_t j=0;j<counts.size();++j)if(counts[j])active.push_back(j);
+    U sum=0;for(auto j:active){auto x=counts[j]*(scale-active.size());f[j]=1+x/total;remainder[j]=x%total;sum+=f[j];}
+    need(sum<=scale&&scale-sum<=active.size(),"sparse normalization");
+    std::stable_sort(active.begin(),active.end(),[&](auto a,auto b){return remainder[a]>remainder[b];});
+    for(U j=0;j<scale-sum;++j)++f[active[std::size_t(j)]];
+    return f;
+}
+}
+std::vector<std::vector<S>> sparse_wide_candidates(V raw,const std::vector<unsigned>& strides){
+    need(!raw.empty()&&raw.size()<=max_block&&!strides.empty()&&strides.size()<=3,"sparse source extent");
+    for(std::size_t j=0;j<strides.size();++j)
+        need((strides[j]==256||strides[j]==1024||strides[j]==4096)&&(!j||strides[j]>strides[j-1]),"sparse stride");
+    std::vector<std::vector<S>> result(strides.size());
+    Cursor c{raw};std::vector<S> keys;std::map<S,unsigned> lookup;std::vector<std::uint16_t> ids;
+    while(c.pos<raw.size()){
+        S key(c.take(4));auto n=c.le(4);need(n>0&&n<=max_note,"sparse note extent");key.append(c.take(std::size_t(n)));
+        auto it=lookup.find(key);
+        if(it==lookup.end()){
+            if(keys.size()==4096)return result;
+            auto id=unsigned(keys.size());keys.push_back(key);it=lookup.emplace(std::move(key),id).first;
+        }
+        ids.push_back(static_cast<std::uint16_t>(it->second));
+    }
+    const auto k=keys.size();if(k<257)return result;
+    constexpr unsigned p=16;constexpr U scale=U(1)<<p;
+    S dictionary;for(const auto& key:keys){put(dictionary,key.size(),4);dictionary+=key;}
+    const auto dr=dictionary.size();auto z=deflate9(dictionary);unsigned dm=0;
+    if(z.size()<dictionary.size()){dictionary=std::move(z);dm=1;}
+    const auto expected=digest(raw);const auto minimum=strides.front();
+    for(unsigned order:{1u,2u}){
+        unsigned contexts=1u<<(2*order),mask=contexts-1,h=0;
+        std::vector<std::vector<U>> models(contexts,std::vector<U>(k));
+        std::vector<unsigned char> histories;histories.reserve(ids.size());
+        for(auto s:ids){histories.push_back(static_cast<unsigned char>(h));++models[h][s];h=((h<<2)|(s&3u))&mask;}
+        S model;std::vector<std::vector<U>> starts(contexts,std::vector<U>(k+1));
+        for(unsigned m=0;m<contexts;++m){
+            auto& f=models[m];f=normalize_sparse(f);U active=0;for(auto v:f)if(v)++active;put(model,active,2);
+            for(std::size_t j=0;j<k;++j){
+                if(f[j]){put(model,j,2);put(model,f[j]-1,2);}
+                starts[m][j+1]=starts[m][j]+f[j];
+            }
+        }
+        const auto fr=model.size();auto compressed=deflate9(model);unsigned fm=0;
+        if(compressed.size()<model.size()){model=std::move(compressed);fm=1;}
+        U x=L;S tail;
+        for(std::size_t i=ids.size();i>0;){
+            --i;auto m=histories[i];auto s=ids[i];auto f=models[m][s];
+            need(f>0,"sparse active symbol");
+            while(x>=((L>>p)<<8)*f){tail.push_back(char(x&255));x>>=8;}
+            x=(x/f)*scale+x%f+starts[m][s];
+        }
+        S stream;put(stream,x,4);stream.append(tail.rbegin(),tail.rend());
+        Cursor bits{stream};x=bits.le(4);h=0;std::vector<HigherPoint> points;
+        need(L<=x&&x<L*256,"sparse initial state");points.reserve((ids.size()-1)/minimum);
+        for(std::size_t i=0;i<ids.size();++i){
+            if(i&&i%minimum==0)points.push_back({x,bits.pos-4,h});
+            auto slot=x&(scale-1);const auto& row=starts[h];auto it=std::upper_bound(row.begin(),row.end(),slot);
+            need(it!=row.begin()&&it!=row.end(),"sparse slot");
+            unsigned s=unsigned(it-row.begin()-1);need(s==ids[i]&&models[h][s]>0,"sparse symbol inverse");
+            x=models[h][s]*(x>>p)+slot-row[s];
+            while(x<L)x=(x<<8)|bits.le(1);
+            h=((h<<2)|(s&3u))&mask;
+        }
+        need(x==L&&bits.pos==stream.size(),"sparse terminal state");
+        const auto offset_bits=std::bit_width(stream.size()-4),width=31+offset_bits+2*order;
+        for(std::size_t j=0;j<strides.size();++j){
+            auto stride=strides[j];const auto n=(ids.size()-1)/stride;
+            S wire;put(wire,stride,4);put(wire,ids.size(),4);put(wire,k,2);put(wire,order,1);
+            put(wire,fm,1);put(wire,dm,1);put(wire,0,1);put(wire,model.size(),4);put(wire,fr,4);
+            put(wire,dictionary.size(),4);put(wire,dr,4);put(wire,stream.size(),4);
+            wire+=model;wire+=dictionary;wire+=stream;
+            if(wire.size()+(n*width+7)/8>max_block){result[j].emplace_back();continue;}
+            // Write packed fields individually: a checkpoint can cross a
+            // 64-bit accumulator boundary at the largest permitted extent.
+            unsigned used=0;unsigned byte=0;
+            auto field=[&](U v,unsigned w){
+                for(unsigned bit=0;bit<w;++bit){byte|=unsigned((v>>bit)&1)<<used;
+                    if(++used==8){put(wire,byte,1);used=0;byte=0;}}
+            };
+            for(std::size_t i=0;i<n;++i){
+                const auto& q=points.at((i+1)*(stride/minimum)-1);
+                field(q.state,31);field(q.offset,offset_bits);field(q.history,2*order);
+            }
+            if(used)put(wire,byte,1);
+            IndexedEntropyView checked(51,wire,raw.size());checked.verify(expected);
+            result[j].push_back(std::move(wire));
+        }
+    }
+    return result;
+}
 }

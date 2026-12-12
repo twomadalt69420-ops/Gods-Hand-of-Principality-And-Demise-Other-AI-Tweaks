@@ -34,7 +34,7 @@ struct Cursor{
     V rest(){return take(data.size()-pos);}
 };
 V packed(Cursor& c,std::size_t count,unsigned width){
-    need(width<=55&&count<=max_block/9,"packed index bounds");
+    need(width<=58&&count<=max_block/9,"packed index bounds");
     auto n=count*width;auto data=c.take((n+7)/8);
     if(n%8)need((static_cast<unsigned char>(data.back())>>(n%8))==0,"index padding");
     return data;
@@ -43,7 +43,10 @@ U extract(V data,std::size_t i,unsigned width){
     if(!width)return 0;
     auto b=i*width,byte=b/8;unsigned shift=unsigned(b%8),n=(shift+width+7)/8;
     need(byte<=data.size()&&n<=data.size()-byte,"packed index extent");
-    return (le(data.substr(byte,n))>>shift)&mask(width);
+    // At width 58 and bit offset 7 the field spans nine bytes.
+    U value=le(data.substr(byte,std::min<unsigned>(n,8)))>>shift;
+    if(n==9){need(shift>0,"packed ninth byte");value|=U(static_cast<unsigned char>(data[byte+8]))<<(64-shift);}
+    return value&mask(width);
 }
 // Exact bounded tag-46 frequency metadata; dictionary and entropy
 // bytes remain mapped, not reconstructed into a tag-45 buffer.
@@ -201,6 +204,7 @@ struct IndexedEntropyView::Impl {
     std::vector<std::vector<U>> models,starts;
     std::vector<std::vector<unsigned char>> slots;
     std::vector<std::uint16_t> wide_slots;
+    std::vector<std::vector<std::uint16_t>> sparse_slots;
     V stream,index;
     std::vector<Column> columns;
     State initial{};
@@ -268,9 +272,54 @@ struct IndexedEntropyView::Impl {
             need(t.pos==index.size(),"compact wide checkpoint extent");
         }
     }
+    void parse_sparse(){
+        Cursor c{payload};p=16;constexpr U scale=U(1)<<16;
+        stride=std::size_t(c.get(4));rows=std::size_t(c.get(4));auto k=c.get(2),order=c.get(1);
+        auto fm=c.get(1),dm=c.get(1),reserved=c.get(1);
+        auto fn=c.get(4),fr=c.get(4),dn=c.get(4),dr=c.get(4),sn=c.get(4);
+        need((stride==256||stride==1024||stride==4096)&&(order==1||order==2)&&reserved==0&&
+             k>=257&&k<=4096&&k<=rows&&rows<=expected/9,"sparse header");
+        ctx=1u<<(2*order);
+        need(fm<=1&&dm<=1&&fr>=2*ctx&&fr<=ctx*(2+4*k)&&fn>0&&fn<=fr&&
+             dr>=9*k&&dr<=expected&&dn>0&&dn<=dr&&sn>=4,"sparse component extent");
+        V model=c.take(std::size_t(fn)),dictionary=c.take(std::size_t(dn));
+        stream=c.take(std::size_t(sn));index=c.rest();
+        std::string inflated_model;
+        if(fm){inflated_model=dictionary_inflate(model,std::size_t(fr));model=inflated_model;}
+        need(model.size()==fr,"sparse model extent");
+        Cursor m{model};
+        for(unsigned context=0;context<ctx;++context){
+            auto n=m.get(2);need(n<=k,"sparse active count");
+            std::vector<U> f(std::size_t(k),0),start;U last=0,sum=0;
+            for(U j=0;j<n;++j){
+                auto s=m.get(2),v=m.get(2)+1;
+                need(s<k&&(!j||s>last)&&v<=scale-sum,"sparse model entry");
+                f[std::size_t(s)]=v;last=s;sum+=v;
+            }
+            need(sum==(n?scale:0),"sparse normalization");
+            std::vector<std::uint16_t> table;table.reserve(std::size_t(sum));sum=0;
+            for(std::size_t s=0;s<k;++s){
+                start.push_back(sum);sum+=f[s];table.insert(table.end(),std::size_t(f[s]),static_cast<std::uint16_t>(s));
+            }
+            models.push_back(std::move(f));starts.push_back(std::move(start));sparse_slots.push_back(std::move(table));
+        }
+        need(m.pos==model.size(),"sparse model tail");
+        if(dm){dictionary_storage=dictionary_inflate(dictionary,std::size_t(dr));dictionary=dictionary_storage;}
+        need(dictionary.size()==dr,"sparse dictionary extent");
+        Cursor d{dictionary};keys.resize(std::size_t(k));std::unordered_set<V> unique;
+        for(auto& key:keys){
+            auto n=d.get(4);need(n>4&&n<=max_note+4,"sparse key extent");
+            key=d.take(std::size_t(n));need(unique.insert(key).second,"duplicate sparse key");
+        }
+        need(d.pos==dictionary.size(),"sparse dictionary tail");
+        initial={le(stream.substr(0,4)),4,0};need(L<=initial.x&&initial.x<L*256,"sparse initial state");
+        count=(rows-1)/stride;offset_bits=bits(stream.size()-4);width=31+offset_bits+unsigned(2*order);
+        Cursor t{index};packed(t,count,width);need(t.pos==index.size(),"sparse checkpoint extent");
+    }
     void parse(){
-        need(tag>=43&&tag<=50&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
+        need(tag>=43&&tag<=51&&expected>0&&expected<=max_block&&payload.size()>8&&payload.size()<=max_block,"indexed frame extent");
         if(wide()){parse_wide();return;}
+        if(tag==51){parse_sparse();return;}
         Cursor outer{payload};stride=std::size_t(outer.get(4));auto body_n=outer.get(4);
         need(stride==256||stride==1024||stride==4096,"index stride");
         Cursor body{outer.take(std::size_t(body_n))};index=outer.rest();
@@ -330,7 +379,7 @@ struct IndexedEntropyView::Impl {
         State s{};
         if(tag==49){
             s.x=le(index.substr(8*i,4));s.pos=std::size_t(le(index.substr(8*i+4,4)));
-        }else if(tag==43){
+        }else if(tag==43||tag==51){
             auto v=extract(index,i,width);s.x=v&mask(31);
             s.pos=4+std::size_t((v>>31)&mask(offset_bits));
             s.prev=unsigned(v>>(31+offset_bits));
@@ -341,14 +390,16 @@ struct IndexedEntropyView::Impl {
         need(s.x>=L&&s.x<L*256&&s.pos>=4&&s.pos<=stream.size()&&s.prev<model_count(),"checkpoint bounds");
         return s;
     }
-    bool multisymbol()const{return tag>=45&&tag<=50;}
+    bool multisymbol()const{return tag>=45&&tag<=51;}
     unsigned model_count()const{return multisymbol()?ctx:ctx+1;}
     unsigned model_for(unsigned prev)const{return prev%model_count();}
     unsigned step(State& s)const{
         auto scale=U(1)<<p,slot=s.x&(scale-1);
         unsigned b;U f,start;
         if(multisymbol()){
-            auto m=model_for(s.prev);b=wide()?wide_slots[std::size_t(slot)]:slots[m][std::size_t(slot)];
+            auto m=model_for(s.prev);
+            if(tag==51){need(!sparse_slots[m].empty(),"inactive sparse context");b=sparse_slots[m][std::size_t(slot)];}
+            else b=wide()?wide_slots[std::size_t(slot)]:slots[m][std::size_t(slot)];
             f=models[m][b];start=starts[m][b];
         }else{
             auto zero=freq[model_for(s.prev)];b=unsigned(slot>=zero);
@@ -356,7 +407,7 @@ struct IndexedEntropyView::Impl {
         }
         s.x=f*(s.x>>p)+slot-start;
         while(s.x<L){need(s.pos<stream.size(),"short entropy renormalization");s.x=(s.x<<8)|static_cast<unsigned char>(stream[s.pos++]);}
-        s.prev=tag==48?((s.prev<<2)|(b&3u))&(ctx-1):b;return b;
+        s.prev=(tag==48||tag==51)?((s.prev<<2)|(b&3u))&(ctx-1):b;return b;
     }
     void verify(V digest,const IndexedEntropyView::Visitor& visitor){
         verified=false;need(digest.size()==32,"expected digest extent");
@@ -385,6 +436,18 @@ struct IndexedEntropyView::Impl {
         if(multisymbol()){
             for(unsigned m=0;m<model_count();++m){
                 auto weights=counts[m];U n=std::accumulate(weights.begin(),weights.end(),U(0));
+                if(tag==51){
+                    std::vector<U> normalized(weights.size()),remainders(weights.size());std::vector<std::size_t> active;
+                    if(n){
+                        for(std::size_t j=0;j<weights.size();++j)if(weights[j])active.push_back(j);
+                        U sum=0;
+                        for(auto j:active){auto x=weights[j]*(scale-active.size());normalized[j]=1+x/n;remainders[j]=x%n;sum+=normalized[j];}
+                        std::stable_sort(active.begin(),active.end(),[&](auto a,auto b){return remainders[a]>remainders[b];});
+                        need(sum<=scale&&scale-sum<=active.size(),"sparse remainder");
+                        for(U j=0;j<scale-sum;++j)++normalized[active[std::size_t(j)]];
+                    }
+                    need(normalized==models[m],"noncanonical sparse model");continue;
+                }
                 if(!n){std::fill(weights.begin(),weights.end(),U(1));n=weights.size();}
                 auto remaining=scale-weights.size();
                 std::vector<U> normalized(weights.size()),remainders(weights.size());
