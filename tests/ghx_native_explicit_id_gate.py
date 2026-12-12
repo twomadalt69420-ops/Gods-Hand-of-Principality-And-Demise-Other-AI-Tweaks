@@ -273,6 +273,47 @@ def main():
         report["compact_optimizer"]=dict(notes=n,candidates=len(actual),winner_bytes=smallest,
             raw_target=int(best[1]),global_stride=int(best[2]),local_stride=int(best[3]))
         print(json.dumps(report["compact_optimizer"]),flush=True)
+        # Adaptive native per-block page selection, independent Python oracle.
+        # Distinct key counts differ between physical source blocks.
+        folder=root/"adaptive-page-budget";folder.mkdir()
+        n=20000
+        notes=[b"[%d,1,0]"%(i%2 if i<10000 else (i-10000)%257) for i in range(n)]
+        expected=hashlib.sha256(b"".join(struct.pack("<II",0,len(note))+note for note in notes)).hexdigest()
+        src=folder/"source.json";src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+        archive=folder/"source.ghx"
+        run(editor,"--max-notes",n,src,"import-json",archive,"--profile","fast",
+            "--block-size",131072,"--page-rows",16,"--compact-blocks",timeout=900)
+        before=digest(archive);report["adaptive_pages"]=[]
+        for version in (3,4,5):
+            for limit in (512,4096,98304):
+                native=folder/"native.ghxo";python=folder/"python.ghxo"
+                fields=call(f"--embed-v{version}",archive,native,4096,0,n,4<<20,limit)[0].split()
+                v3.build(archive,python,4096,None,n,version=version,max_page_bytes=limit)
+                with v3.View(native,n) as view,v3.View(python,n) as ref:
+                    actual=view.audit(expected);oracle=ref.audit(expected)
+                    for key in ("explicit_ids","logical_id_bits","packed_id_bytes","stored_page_bytes",
+                                "directory_bytes","dictionary_bytes","header_bytes","payload_bytes",
+                                "stride_counts","tag_counts","max_raw_page_bytes"):
+                        if actual[key]!=oracle[key]:raise RuntimeError(f"adaptive page oracle {key}")
+                    if actual["max_raw_page_bytes"]>limit or actual["explicit_ids"]!=n:
+                        raise RuntimeError("adaptive page budget")
+                    for i in (0,255,256,9999,10000,n-1,*[rng.randrange(n) for _ in range(128)]):
+                        if view.record_at(i)!=(0,notes[i]):raise RuntimeError("adaptive page inverse")
+                audit=call("--audit-ghxo",native,n)
+                counts={int(r.split()[1]):int(r.split()[2]) for r in audit if r.startswith("stride ")}
+                maximum=int(next(r.split()[1] for r in audit if r.startswith("max-page ")))
+                if counts!=actual["stride_counts"] or maximum!=actual["max_raw_page_bytes"] or fields[5]!=expected:
+                    raise RuntimeError("adaptive native page census")
+                row=dict(version=version,notes=n,page_budget=limit,physical_bytes=native.stat().st_size,
+                         max_raw_page_bytes=maximum,stride_counts=counts,payload_bytes=actual["payload_bytes"],
+                         byte_identical=digest(native)==digest(python))
+                report["adaptive_pages"].append(row);print(json.dumps(row),flush=True)
+                native.unlink();python.unlink()
+        rejected=folder/"reject.ghxo"
+        call("--embed-v5",archive,rejected,4096,0,n,4<<20,1,ok=False)
+        call("--embed-v5",archive,rejected,4096,65536,n,4<<20,512,ok=False)
+        call("--embed-v5",archive,rejected,4096,0,n,4<<20,98305,ok=False)
+        if rejected.exists() or digest(archive)!=before:raise RuntimeError("adaptive page failed publication")
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

@@ -198,9 +198,10 @@ int main(int argc,char** argv){
             for(const auto& c:r.candidates)emit("candidate",c);emit("winner",r.winner);
             std::cerr<<"STRICT "<<r.prefix_builds<<' '<<r.index_reuses<<'\n';return 0;
         }
-        if((argc==7||argc==8)&&(std::string_view(argv[1])=="--embed-v3"||std::string_view(argv[1])=="--embed-v4"||std::string_view(argv[1])=="--embed-v5")){
+        if((argc>=7&&argc<=9)&&(std::string_view(argv[1])=="--embed-v3"||std::string_view(argv[1])=="--embed-v4"||std::string_view(argv[1])=="--embed-v5")){
             auto r=ghx::research::GhxoReader::embed_v3(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),
-                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),argc==8?std::stoull(argv[7]):4u<<20,std::string_view(argv[1])=="--embed-v5"?5:std::string_view(argv[1])=="--embed-v4"?4:3);
+                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),argc>=8?std::stoull(argv[7]):4u<<20,std::string_view(argv[1])=="--embed-v5"?5:std::string_view(argv[1])=="--embed-v4"?4:3,
+                argc==9?std::stoull(argv[8]):98304);
             std::cout<<r.notes<<' '<<r.blocks<<' '<<r.prefix_bytes<<' '<<r.index_bytes<<' '<<r.total_bytes<<' '<<r.record_sha256<<'\n';
             return 0;
         }
@@ -228,6 +229,9 @@ int main(int argc,char** argv){
                     <<a.stored_page_bytes<<' '<<a.explicit_directory_bytes<<' '<<a.explicit_dictionary_bytes<<' '<<a.explicit_header_bytes<<'\n';
                 for(unsigned width=1;width<a.width_counts.size();++width)if(a.width_counts[width])
                     std::cout<<"width "<<width<<' '<<a.width_counts[width]<<'\n';
+                std::cout<<"max-page "<<a.max_raw_page_bytes<<'\n';
+                for(unsigned id=0;id<a.stride_counts.size();++id)if(a.stride_counts[id])
+                    std::cout<<"stride "<<(256u<<(2*id))<<' '<<a.stride_counts[id]<<'\n';
             }
             for(unsigned tag=0;tag<a.codecs.size();++tag){
                 const auto& c=a.codecs[tag];if(c.blocks)

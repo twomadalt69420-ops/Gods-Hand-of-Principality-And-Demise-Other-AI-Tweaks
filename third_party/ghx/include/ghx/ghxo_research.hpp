@@ -5,7 +5,7 @@
 #include "ghx/explicit_id_research.hpp"
 #include <utility>
 namespace ghx::research {
-// Research-only GHXO v1/v2 reader. Immutable local file required.
+// Research-only GHXO v1–v5 reader. Immutable local file required.
 // Full verification on construction; one bounded index page and note block cached.
 class GhxoReader {
     using U=std::uint64_t;
@@ -18,6 +18,8 @@ public:
         U explicit_ids=0,logical_id_bits=0,packed_id_bytes=0,stored_page_bytes=0,
           explicit_directory_bytes=0,explicit_dictionary_bytes=0,explicit_header_bytes=0;
         std::array<U,13> width_counts{};
+        std::array<U,5> stride_counts{}; // block counts at 256,1024,4096,16384,65536
+        U max_raw_page_bytes=0;
         bool verified=false;
     };
 private:
@@ -72,10 +74,11 @@ public:
     static V2Report embed_v2(const std::filesystem::path&,const std::filesystem::path&,
                             unsigned global_stride,unsigned local_stride,U budget=default_note_budget,
                             bool force_indexed=false,std::size_t page_rows=0);
-    // Strict version 3: every physical block must be tag54/GHE4.
+    // Strict versions 3–5: explicit ID blocks only. Local stride 0 selects per block.
+    // Page budget limits packed ID bytes, not total decoder memory.
     static WriteReport embed_v3(const std::filesystem::path&,const std::filesystem::path&,
                                 unsigned global_stride,unsigned local_stride,U budget=default_note_budget,
-                                std::size_t raw_target=4u<<20,unsigned version=3);
+                                std::size_t raw_target=4u<<20,unsigned version=3,std::size_t max_page_bytes=98304);
     struct StrictCandidate {std::size_t raw_target;unsigned global_stride,local_stride;WriteReport report;};
     struct StrictOptimization {StrictCandidate winner;std::vector<StrictCandidate> candidates;U prefix_builds=0,index_reuses=0;};
     static StrictOptimization optimize_v3(const std::filesystem::path&,const std::filesystem::path&,

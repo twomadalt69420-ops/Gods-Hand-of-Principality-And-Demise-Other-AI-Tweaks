@@ -311,6 +311,11 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
             audit_.explicit_dictionary_bytes=add(audit_.explicit_dictionary_bytes,stats.dictionary_bytes);
             audit_.explicit_header_bytes=add(audit_.explicit_header_bytes,stats.header_bytes);
             audit_.width_counts.at(v.width())=add(audit_.width_counts.at(v.width()),found);
+            unsigned stride_id=0;while(stride_id<5&&(U(256)<<(2*stride_id))!=v.stride())++stride_id;
+            need(stride_id<5,"explicit audit stride");
+            ++audit_.stride_counts.at(stride_id);
+            const U page_bytes=ceildiv(mul(std::min<U>(v.rows(),v.stride()),v.width()),8);
+            audit_.max_raw_page_bytes=std::max(audit_.max_raw_page_bytes,page_bytes);
         }else if(version_==2&&frame.codec>=45&&frame.codec<=53){
             IndexedEntropyView v(frame.codec,frame.packed,frame.raw_size);
             need(v.rows()==frame.count,"GHXO multisymbol count");
@@ -422,14 +427,15 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
     return {notes,blocks,size,index_bytes,total,hex(record_hash)};
 }
 GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source,const std::filesystem::path& destination,
-        unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target,unsigned version){
+        unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target,unsigned version,std::size_t max_page_bytes){
     need(version>=3&&version<=5,"GHXO explicit writer version");
-    need(stride_ok(global_stride)&&(local_stride==256||local_stride==1024||local_stride==4096||
-         local_stride==16384||local_stride==65536)&&(raw_target==4u*1024*1024||raw_target==7u*1024*1024),
+    need(stride_ok(global_stride)&&(local_stride==0||local_stride==256||local_stride==1024||local_stride==4096||
+         local_stride==16384||local_stride==65536)&&(raw_target==4u*1024*1024||raw_target==7u*1024*1024)&&
+         max_page_bytes>=1&&max_page_bytes<=98304,
          "GHXO v3 writer options");
     absent(destination);Stage stage(destination);const auto candidate=stage.dir/"explicit";
     const auto size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
-    U notes=0,blocks=0,logical=0;S skeleton,expected;
+    U notes=0,blocks=0,logical=0,max_page_seen=0;std::array<U,5> strides{};S skeleton,expected;
     {
         Reader reader(source,false);
         need(reader.base_revision()==3||reader.base_revision()==4,"GHXO v3 untrained paged source");
@@ -448,14 +454,29 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
             auto flush=[&](){
                 if(!rows)return;
                 auto part=raw.substr(start,pos-start);
-                auto wire=encode_explicit_ids(part,local_stride,version>=4);need(!wire.empty(),"GHXO explicit encoder extent");
-                // GHE6 compactly represents the same selected dictionary
-                // and page bytes, including when GHE4 won a dictionary tie.
-                // Its width is derived from the exact alphabet cardinality.
-                if(version==5)wire=compact_explicit_header(wire,part);
+                const unsigned width=std::max(1u,unsigned(std::bit_width(keys.size()-1)));
+                need(width<=12,"GHXO explicit ID width");
+                S wire;U selected_page=0;unsigned selected_stride=0,selected_id=0;
+                // Exact finite search, same rank as the upstream adaptive
+                // selector: payload size, max packed page, stride, then tag.
+                // At most one trial plus the current winner retained.
+                for(unsigned id=0;id<5;++id){
+                    const unsigned stride=256u<<(2*id);
+                    if(local_stride&&local_stride!=stride)continue;
+                    const U page=ceildiv(mul(std::min<U>(rows,stride),width),8);
+                    if(page>max_page_bytes)continue;
+                    auto candidate=encode_explicit_ids(part,stride,version>=4);
+                    if(candidate.empty())continue;
+                    if(version==5)candidate=compact_explicit_header(candidate,part);
+                    auto rank=std::make_tuple(candidate.size(),page,stride,candidate.at(3));
+                    auto current=std::make_tuple(wire.size(),selected_page,selected_stride,wire.empty()?'0':wire.at(3));
+                    if(wire.empty()||rank<current){
+                        wire=std::move(candidate);selected_page=page;selected_stride=stride;selected_id=id;
+                    }
+                }
+                need(!wire.empty(),"no explicit stride fits page byte budget");
                 Hash h;h.update(part);auto sha=h.finish();
-                const unsigned width=version==5?unsigned(std::max(1u,unsigned(std::bit_width(keys.size()-1)))):static_cast<unsigned char>(wire.at(4));
-                need(width>=1&&width<=12,"GHXO v3 ID width");
+                max_page_seen=std::max(max_page_seen,selected_page);++strides[selected_id];
                 logical=add(logical,mul(rows,width));
                 writer.append_research_frame(wire.at(3)=='6'?56:wire.at(3)=='5'?55:54,rows,part.size(),sha,wire);
                 ++blocks;seen=add(seen,rows);start=pos;rows=0;keys.clear();
@@ -485,7 +506,8 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
     {
         GhxoReader verify(candidate,budget,0);const auto& a=verify.physical_audit();
         need(verify.version()==version&&verify.record_hash()==hex(expected)&&verify.reader_->chart_json()==skeleton&&
-             a.notes==notes&&a.blocks==blocks&&a.explicit_ids==notes&&a.logical_id_bits==logical&&a.total_bytes==total,
+             a.notes==notes&&a.blocks==blocks&&a.explicit_ids==notes&&a.logical_id_bits==logical&&a.total_bytes==total&&
+             a.stride_counts==strides&&a.max_raw_page_bytes==max_page_seen&&max_page_seen<=max_page_bytes,
              "GHXO v3 final verification");
     }
     need(std::filesystem::file_size(source)==size&&std::filesystem::last_write_time(source)==time,"GHXO v3 source changed");
