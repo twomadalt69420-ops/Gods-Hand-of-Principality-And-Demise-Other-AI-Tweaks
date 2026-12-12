@@ -33,7 +33,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libssl-dev rapidjson-dev libbrotli-dev
       - run: cmake -S . -B build/engine -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=OFF -DGH_ENABLE_GHX=ON -DGH_GHX_BINARY_ENTROPY_RESEARCH=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/engine --target ghx-edit ghx-embedded-ordinal-research-test --parallel 2
-      - run: python tests/ghx_strict_scale_density.py --engine build/engine --out build/strict-scale --notes ${{ inputs.notes || '1000000' }} --case ${{ matrix.case }}
+      - run: python tests/ghx_strict_scale_density.py --engine build/engine --out build/strict-scale --notes ${{ inputs.notes || '10000000' }} --case ${{ matrix.case }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:

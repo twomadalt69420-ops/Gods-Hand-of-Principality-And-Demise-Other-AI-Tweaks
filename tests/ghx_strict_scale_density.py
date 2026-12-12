@@ -33,6 +33,7 @@ def main():
     def save():
         (root/"report.json").write_text(json.dumps(report,indent=2)+"\n")
     try:
+        matched={}
         src=root/"source.json";h=hashlib.sha256();raw_bytes=0
         with src.open("wb") as out:
             out.write(b'{"song":{"notes":[{"sectionNotes":[')
@@ -52,45 +53,57 @@ def main():
         ordinals=sorted(set([0,n-1,255,256,16383,16384,65535,65536]+[rng.randrange(n) for _ in range(128)]))
         for target in (4<<20,7<<20):
             for local in (16384,65536):
-                dest=root/"trial.ghxo"
-                start=time.perf_counter()
-                f=call("--embed-v3",source,dest,4096,local,n,target)[0].split()
-                build_seconds=time.perf_counter()-start
-                count,blocks,prefix,index,total=map(int,f[:5])
-                if count!=n or f[5]!=expected or total!=dest.stat().st_size or total!=prefix+index+24:
-                    raise RuntimeError("strict physical identity")
-                start=time.perf_counter()
-                audit=call("--audit-ghxo",dest,n);s=audit[0].split();ex=audit[1].split()
-                if s[0]!="audit" or s[-1]!=expected or ex[0]!="explicit":
-                    raise RuntimeError("strict audit header")
-                an,ab,ar,ap,ah,am,ai,at,az,ix=map(int,s[1:-1])
-                ids,bits,packed,pages,directory,dictionary,header=map(int,ex[1:])
-                widths={int(r.split()[1]):int(r.split()[2]) for r in audit if r.startswith("width ")}
-                codecs=[list(map(int,r.split()[1:])) for r in audit if r.startswith("codec ")]
-                if (an,ab,ar,ai,at,az)!=(n,blocks,raw_bytes,index,24,total) or ap+ah+am!=prefix:
-                    raise RuntimeError("strict physical accounting")
-                if ids!=n or bits<n or sum(widths.values())!=n or sum(w*c for w,c in widths.items())!=bits:
-                    raise RuntimeError("strict ID accounting")
-                if pages+directory+dictionary+header!=ap or packed*8<bits or codecs!=[[54,blocks,n,raw_bytes,ap,ah]]:
-                    raise RuntimeError("strict component accounting")
-                if a.case=="alternating" and bits!=n:raise RuntimeError("binary one-bit IDs")
-                if a.case=="ternary" and bits!=2*n:raise RuntimeError("ternary two-bit IDs")
-                lines=call(dest,n,query=" ".join(map(str,ordinals)))
-                if lines[0]!=f"3 {n} {expected}" or len(lines)!=len(ordinals)+1:
-                    raise RuntimeError("strict native identity")
-                for i,line in zip(ordinals,lines[1:]):
-                    if int(line.split()[-2])!=0 or bytes.fromhex(line.split()[-1])!=note(i):
-                        raise RuntimeError("strict ordinal inverse")
-                if digest(source)!=before:raise RuntimeError("strict source changed")
-                row=dict(raw_target=target,local_stride=local,global_stride=4096,notes=n,blocks=blocks,
-                         explicit_ids=ids,logical_id_bits=bits,logical_bits_per_note=bits/n,packed_id_bytes=packed,
-                         stored_page_bytes=pages,explicit_directory_bytes=directory,explicit_dictionary_bytes=dictionary,
-                         explicit_header_bytes=header,frame_header_bytes=ah,prefix_other_bytes=am,index_bytes=index,
-                         trailer_bytes=24,payload_bytes=ap,total_bytes=total,physical_bits_per_note=8*total/n,
-                         width_counts=widths,build_seconds=build_seconds,verify_seconds=time.perf_counter()-start,
-                         ordinal_samples=len(ordinals),record_sha256=expected,archive_sha256=digest(dest))
-                report["rows"].append(row);print(json.dumps(row),flush=True);save();dest.unlink()
+                for version in (3,4):
+                    dest=root/"trial.ghxo"
+                    start=time.perf_counter()
+                    f=call(f"--embed-v{version}",source,dest,4096,local,n,target)[0].split()
+                    build_seconds=time.perf_counter()-start
+                    count,blocks,prefix,index,total=map(int,f[:5])
+                    if count!=n or f[5]!=expected or total!=dest.stat().st_size or total!=prefix+index+24:
+                        raise RuntimeError("strict physical identity")
+                    start=time.perf_counter()
+                    audit=call("--audit-ghxo",dest,n);s=audit[0].split();ex=audit[1].split()
+                    if s[0]!="audit" or s[-1]!=expected or ex[0]!="explicit":
+                        raise RuntimeError("strict audit header")
+                    an,ab,ar,ap,ah,am,ai,at,az,ix=map(int,s[1:-1])
+                    ids,bits,packed,pages,directory,dictionary,header=map(int,ex[1:])
+                    widths={int(r.split()[1]):int(r.split()[2]) for r in audit if r.startswith("width ")}
+                    codecs=[list(map(int,r.split()[1:])) for r in audit if r.startswith("codec ")]
+                    if (an,ab,ar,ai,at,az)!=(n,blocks,raw_bytes,index,24,total) or ap+ah+am!=prefix:
+                        raise RuntimeError("strict physical accounting")
+                    if ids!=n or bits<n or sum(widths.values())!=n or sum(w*c for w,c in widths.items())!=bits:
+                        raise RuntimeError("strict ID accounting")
+                    allowed={54} if version==3 else {54,55}
+                    if pages+directory+dictionary+header!=ap or packed*8<bits or any(c[0] not in allowed for c in codecs) or [sum(c[j] for c in codecs) for j in range(1,6)]!=[blocks,n,raw_bytes,ap,ah]:
+                        raise RuntimeError("strict component accounting")
+                    if a.case=="alternating" and bits!=n:raise RuntimeError("binary one-bit IDs")
+                    if a.case=="ternary" and bits!=2*n:raise RuntimeError("ternary two-bit IDs")
+                    lines=call(dest,n,query=" ".join(map(str,ordinals)))
+                    if lines[0]!=f"{version} {n} {expected}" or len(lines)!=len(ordinals)+1:
+                        raise RuntimeError("strict native identity")
+                    for i,line in zip(ordinals,lines[1:]):
+                        if int(line.split()[-2])!=0 or bytes.fromhex(line.split()[-1])!=note(i):
+                            raise RuntimeError("strict ordinal inverse")
+                    if digest(source)!=before:raise RuntimeError("strict source changed")
+                    row=dict(version=version,codec_counts={c[0]:c[1] for c in codecs},raw_target=target,local_stride=local,global_stride=4096,notes=n,blocks=blocks,
+                             explicit_ids=ids,logical_id_bits=bits,logical_bits_per_note=bits/n,packed_id_bytes=packed,
+                             stored_page_bytes=pages,explicit_directory_bytes=directory,explicit_dictionary_bytes=dictionary,
+                             explicit_header_bytes=header,frame_header_bytes=ah,prefix_other_bytes=am,index_bytes=index,
+                             trailer_bytes=24,payload_bytes=ap,total_bytes=total,physical_bits_per_note=8*total/n,
+                             width_counts=widths,build_seconds=build_seconds,verify_seconds=time.perf_counter()-start,
+                             ordinal_samples=len(ordinals),record_sha256=expected,archive_sha256=digest(dest))
+                    key=(target,local)
+                    if version==3:matched[key]=row
+                    else:
+                        parent=matched[key]
+                        if (ids,bits,packed,pages,directory,header,blocks)!=(parent["explicit_ids"],parent["logical_id_bits"],parent["packed_id_bytes"],parent["stored_page_bytes"],parent["explicit_directory_bytes"],parent["explicit_header_bytes"],parent["blocks"]) or dictionary>parent["explicit_dictionary_bytes"] or ap>parent["payload_bytes"]:
+                            raise RuntimeError("adaptive dictionary matched component regression")
+                        row["dictionary_saved_bytes"]=parent["explicit_dictionary_bytes"]-dictionary
+                        row["matched_v3_total_bytes"]=parent["total_bytes"]
+                        row["total_saved_bytes"]=parent["total_bytes"]-total
+                    report["rows"].append(row);print(json.dumps(row),flush=True);save();dest.unlink()
         report["best"]=min(report["rows"],key=lambda r:r["total_bytes"])
+        report["best_by_version"]={v:min((r for r in report["rows"] if r["version"]==v),key=lambda r:r["total_bytes"]) for v in (3,4)}
         report["status"]="passed";src.unlink();source.unlink()
     except Exception as exc:
         report["error"]=str(exc);raise
