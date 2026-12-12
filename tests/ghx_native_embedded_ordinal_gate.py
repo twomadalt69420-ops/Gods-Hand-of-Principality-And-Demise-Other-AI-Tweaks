@@ -102,8 +102,8 @@ def main():
                         if force and case=="ternary" and any(t not in (45,46,47,48) for t in tags):raise RuntimeError("tag45 forced coverage")
                         if len(tags)!=len(eligible):raise RuntimeError("partition changed")
                         for tag,(count,k) in zip(tags,eligible):
-                            if (tag in (43,44) and k!=2) or (tag in (45,46,47,48) and not 3<=k<=256) or (tag in (49,50,51) and not 257<=k<=4096):raise RuntimeError("indexed alphabet mismatch")
-                            if force and 2<=k<=4096 and tag not in (43,44,45,46,47,48,49,50,51):raise RuntimeError("eligible forced block missing")
+                            if (tag in (43,44) and k!=2) or (tag in (45,46,47,48) and not 3<=k<=256) or (tag in (49,50,51,52) and not 257<=k<=4096):raise RuntimeError("indexed alphabet mismatch")
+                            if force and 2<=k<=4096 and tag not in (43,44,45,46,47,48,49,50,51,52):raise RuntimeError("eligible forced block missing")
                         for i in [0,n-1,*range(0,n,256)]:
                             if view.record_at(i)!=records[i]:raise RuntimeError("native v2 Python inverse")
                     nq=[0,n-1,*range(0,n,256)]

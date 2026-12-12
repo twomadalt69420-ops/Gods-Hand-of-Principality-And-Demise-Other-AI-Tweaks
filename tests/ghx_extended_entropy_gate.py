@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Measure new research codecs on complete native-source GHXO files.
 
-Native writer supports tags 43..51. Python constructs exact research frames;
-native reader must independently authenticate 46..51.
+Native writer supports tags 43..52. Python constructs exact research frames;
+native reader must independently authenticate 46..53.
 """
 import argparse
 import hashlib
@@ -34,10 +34,12 @@ def main():
     import wide_entropy_research as wide
     import compact_wide_index_research as wide_index
     import wide_context_entropy_research as sparse
+    import compact_context_models_research as compact_context
+    import small_sparse_entropy_research as small_sparse
     from higher_order_entropy_benchmark import debruijn
     root=a.out.resolve();root.mkdir(parents=True)
     editor=a.engine.resolve()/"ghx-edit";binary=a.engine.resolve()/"ghx-embedded-ordinal-research-test"
-    report={"status":"incomplete","upstream":"6cd1055ce323706774515ee8c081c882953bc856","rows":[]}
+    report={"status":"incomplete","upstream":"7a437291d73b2ff84cb0149d7657ef60e1ccca30","rows":[]}
     def cli(*args,query="",ok=True):
         r=subprocess.run([str(binary),*map(str,args)],input=query,text=True,capture_output=True,timeout=300)
         if r.returncode!=(0 if ok else 1):raise RuntimeError(f"native result {r.returncode}: {r.stderr[-1000:]}")
@@ -76,7 +78,7 @@ def main():
             "wide_context":list(range(1024))+[(i*4+(i//64)%4)%1024 for i in range(n-1024)],
             "wide_skewed":list(range(4096))+[0 if rng.randrange(10) else rng.randrange(4096) for _ in range(n-4096)]
         }
-        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['wide_comparisons']=0;report['sparse_comparisons']=0;report['native_writer_rows']=[]
+        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['wide_comparisons']=0;report['sparse_comparisons']=0;report['compact_sparse_comparisons']=0;report['native_writer_rows']=[]
         v2.TAGS[51]=sparse
         def check_wide(raw,folder):
             raw_file=folder/"wide-raw";candidate_file=folder/"wide-candidates"
@@ -103,6 +105,19 @@ def main():
             reference=[w for w,_ in sparse.candidates(raw)]
             if sorted(actual)!=sorted(reference):raise RuntimeError("native sparse candidate byte parity")
             report["sparse_comparisons"]+=len(reference)
+            cli("--compact-sparse-candidates",raw_file,candidate_file)
+            data=candidate_file.read_bytes();pos=0;actual=[]
+            while pos<len(data):
+                if len(data)-pos<4:raise RuntimeError("compact sparse result framing")
+                length=struct.unpack_from("<I",data,pos)[0];pos+=4
+                if not 0<length<=len(data)-pos:raise RuntimeError("compact sparse result extent")
+                actual.append(data[pos:pos+length]);pos+=length
+            compact_reference=[]
+            for w in reference:
+                item=compact_context.compact(w,len(raw))
+                if item is not None:compact_reference.append(item[0])
+            if sorted(actual)!=sorted(compact_reference):raise RuntimeError("native compact sparse byte parity")
+            report["compact_sparse_comparisons"]+=len(compact_reference)
             raw_file.unlink();candidate_file.unlink()
         # Boundary and model-mode coverage independent of the archive fixtures.
         for k in (256,257,4096,4097):
@@ -167,14 +182,18 @@ def main():
                 for w,_ in higher.candidates(raw,(stride,)):offer(48,w)
                 for w,_ in wide.candidates(raw,(stride,)):
                     offer(49,w);offer(50,wide_index.compact(w,len(raw))[0])
-                for w,_ in sparse.candidates(raw,(stride,)):offer(51,w)
+                for w,_ in sparse.candidates(raw,(stride,)):
+                    offer(51,w)
+                    item=compact_context.compact(w,len(raw))
+                    if item is not None:offer(52,item[0])
+                for w,_ in small_sparse.candidates(raw,(stride,)):offer(53,w)
                 if 45 in choices or 49 in choices:
                     forced=folder/"forced.ghxo"
                     result=cli("--embed-v2",archive,forced,stride,stride,n,"force")[0].split()
                     with v2.View(forced,n) as view:
                         tag,count,size,sha,wire=view.reader.block_payload(0)
-                        best=min(len(w) for t,w in choices.items() if 45<=t<=51)
-                        if tag not in (45,46,47,48,49,50,51) or len(wire)!=best or view.record_hash.hex()!=expected:
+                        best=min(len(w) for t,w in choices.items() if 45<=t<=52)
+                        if tag not in (45,46,47,48,49,50,51,52) or len(wire)!=best or view.record_hash.hex()!=expected:
                             raise RuntimeError("native entropy selector minimum")
                         if any(view.record_at(i)!=(0,notes[i]) for i in ordinals):raise RuntimeError("native forced inverse")
                     report["native_writer_rows"].append(dict(case=case,stride=stride,tag=tag,bytes=forced.stat().st_size))
@@ -185,7 +204,7 @@ def main():
                     with v2.View(dest,n) as view:
                         if view.record_hash.hex()!=expected or any(view.record_at(i)!=(0,notes[i]) for i in ordinals):
                             raise RuntimeError("Python exact inverse")
-                    if tag<=51:
+                    if tag<=53:
                         fast=cli(dest,n,query=query)
                         slow=cli(dest,n,0,query=query)
                         if fast!=slow or fast[0]!=f"2 {n} {expected}" or len(fast)!=len(ordinals)+1:
@@ -201,12 +220,12 @@ def main():
                     row=dict(case=case,notes=n,distinct=len(set(ids)),stride=stride,tag=tag,
                              payload_bytes=len(wire),prefix_bytes=prefix,index_bytes=index,total_bytes=dest.stat().st_size,
                              bits_per_note=8*dest.stat().st_size/n,native_baseline_bytes=base_bytes,
-                             saved_bytes=base_bytes-dest.stat().st_size,native_verified=tag<=51,
+                             saved_bytes=base_bytes-dest.stat().st_size,native_verified=tag<=53,
                              record_sha256=expected)
                     report["rows"].append(row);print(json.dumps(row),flush=True);seen.add(tag);dest.unlink()
             if digest(archive)!=before:raise RuntimeError("source changed")
             archive.unlink();src.unlink()
-        if not set(range(45,52))<=seen:raise RuntimeError(f"incomplete tag coverage {seen}")
+        if not set(range(45,54))<=seen:raise RuntimeError(f"incomplete tag coverage {seen}")
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

@@ -228,7 +228,7 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
             records.update(h);records.update(note.json);block_hash.update(h);block_hash.update(note.json);
             ++found;previous=note.section;have=true;
         };
-        if(version_==2&&frame.codec>=45&&frame.codec<=51){
+        if(version_==2&&frame.codec>=45&&frame.codec<=53){
             IndexedEntropyView v(frame.codec,frame.packed,frame.raw_size);
             need(v.rows()==frame.count,"GHXO multisymbol count");
             v.verify(frame.checksum,[&](const IndexedEntropyView::Record& r){visit({r.section,r.note});});
@@ -413,10 +413,12 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             }
             auto sparse=sparse_wide_candidates(raw,local_strides);
             for(std::size_t j=0;j<sparse.size();++j)for(auto& candidate:sparse[j])offer(j,51,std::move(candidate));
+            auto compact_sparse=sparse_wide_candidates(raw,local_strides,true);
+            for(std::size_t j=0;j<compact_sparse.size();++j)for(auto& candidate:compact_sparse[j])offer(j,52,std::move(candidate));
             for(std::size_t j=0;j<outputs.size();++j){
                 auto& output=outputs[j];auto& best=choices[j].payload;const auto tag=choices[j].tag;
             if(!best.empty()&&(force||best.size()<frame.packed.size())){
-                if(tag>=45&&tag<=51){
+                if(tag>=45&&tag<=52){
                     IndexedEntropyView view(tag,best,raw.size());
                     need(view.rows()==block.notes(),"GHXO v2 multisymbol count");view.verify(frame.checksum);
                 }else{
@@ -483,7 +485,7 @@ GhxoReader::V2Report GhxoReader::repage_v2(const std::filesystem::path& source,c
         for(std::size_t i=0;i<reader.blocks();++i){
             auto frame=reader.read_frame(i,budget-seen);
             writer.append_research_frame(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed);
-            if(frame.codec>=43&&frame.codec<=51){++indexed_blocks;indexed_notes=add(indexed_notes,frame.count);}
+            if(frame.codec>=43&&frame.codec<=53){++indexed_blocks;indexed_notes=add(indexed_notes,frame.count);}
             seen=add(seen,frame.count);
         }
         need(seen==notes&&writer.finish(skeleton)==notes,"GHXO repage count");
@@ -670,7 +672,7 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
                  proof.digest==frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed),
                  "GHXO cold frame differs from verified bytes");
         }
-        if(version_==2&&frame.codec>=45&&frame.codec<=51){
+        if(version_==2&&frame.codec>=45&&frame.codec<=53){
             auto view=std::make_unique<IndexedEntropyView>(frame.codec,std::move(frame.packed),frame.raw_size);
             need(view->rows()==loc.count,"GHXO cold multisymbol count");
             if(authenticate_){view->accept_authenticated_frame();++authenticated_loads_;}

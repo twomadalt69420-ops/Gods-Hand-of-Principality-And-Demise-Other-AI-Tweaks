@@ -389,7 +389,56 @@ std::vector<U> normalize_sparse(const std::vector<U>& counts){
     return f;
 }
 }
-std::vector<std::vector<S>> sparse_wide_candidates(V raw,const std::vector<unsigned>& strides){
+namespace {
+std::vector<S> sparse_table_options(const std::vector<std::vector<U>>& models,std::size_t context){
+    const auto& f=models[context];const auto k=f.size();constexpr U scale=U(1)<<16;
+    std::vector<U> ids,values;for(std::size_t j=0;j<k;++j)if(f[j])ids.push_back(j);
+    if(ids.empty())return {S(1,char(4))};
+    const auto n=ids.size();
+    for(std::size_t j=0;j+1<n;++j)values.push_back(f[ids[j]]-1);
+    const unsigned width=values.empty()?0:unsigned(std::bit_width(*std::max_element(values.begin(),values.end())));
+    S residual(1,char(width));residual+=pack_values(values,width);
+    S raw(1,char(0));put(raw,n,2);for(auto id:ids){put(raw,id,2);put(raw,f[id]-1,2);}
+    S bitmap((k+7)/8,'\0');for(auto id:ids)bitmap[id/8]=char(static_cast<unsigned char>(bitmap[id/8])|(1u<<(id%8)));
+    S by_bitmap(1,char(1));by_bitmap+=bitmap;by_bitmap+=residual;
+    S by_ids(1,char(2));put(by_ids,n,2);by_ids+=pack_values(ids,unsigned(std::bit_width(k-1)));by_ids+=residual;
+    std::vector<S> options{std::move(raw),std::move(by_bitmap),std::move(by_ids)};
+    for(std::size_t j=0;j<context;++j){
+        const auto& previous=models[j];
+        if(f==previous){S ref(1,char(3));put(ref,j,1);options.push_back(std::move(ref));}
+        bool same=true;for(std::size_t s=0;s<k;++s)if(bool(f[s])!=bool(previous[s])){same=false;break;}
+        if(same){S support(1,char(6));put(support,j,1);support+=residual;options.push_back(std::move(support));}
+    }
+    bool uniform=true;for(std::size_t j=0;j<n;++j)uniform&=f[ids[j]]==scale/n+U(j<scale%n);
+    if(uniform)options.push_back(S(1,char(5))+bitmap);
+    return options;
+}
+struct StoredModel {unsigned mode=0;S data,raw;};
+StoredModel compact_sparse_models(const std::vector<std::vector<U>>& models){
+    std::vector<std::vector<S>> choices;
+    for(std::size_t j=0;j<models.size();++j)choices.push_back(sparse_table_options(models,j));
+    StoredModel best;bool have=false;
+    for(int preferred:{-1,0,1,2}){
+        S raw;
+        for(const auto& options:choices){
+            const S* chosen=nullptr;
+            if(preferred>=0)for(const auto& option:options)
+                if(static_cast<unsigned char>(option[0])==unsigned(preferred)&&(!chosen||smaller(option,*chosen)))chosen=&option;
+            if(!chosen)for(const auto& option:options)if(!chosen||smaller(option,*chosen))chosen=&option;
+            raw+=*chosen;
+        }
+        auto z=deflate9(raw);unsigned mode=z.size()<raw.size()?1:0;S data=mode?std::move(z):raw;
+        auto lex=[](V a,V b){return std::lexicographical_compare(a.begin(),a.end(),b.begin(),b.end(),
+            [](char x,char y){return static_cast<unsigned char>(x)<static_cast<unsigned char>(y);});};
+        bool better=!have||data.size()<best.data.size()||
+            (data.size()==best.data.size()&&(mode<best.mode||
+             (mode==best.mode&&(lex(data,best.data)||(data==best.data&&lex(raw,best.raw))))));
+        if(better){best={mode,std::move(data),std::move(raw)};have=true;}
+    }
+    return best;
+}
+}
+std::vector<std::vector<S>> sparse_wide_candidates(V raw,const std::vector<unsigned>& strides,bool compact){
     need(!raw.empty()&&raw.size()<=max_block&&!strides.empty()&&strides.size()<=3,"sparse source extent");
     for(std::size_t j=0;j<strides.size();++j)
         need((strides[j]==256||strides[j]==1024||strides[j]==4096)&&(!j||strides[j]>strides[j-1]),"sparse stride");
@@ -423,8 +472,13 @@ std::vector<std::vector<S>> sparse_wide_candidates(V raw,const std::vector<unsig
                 starts[m][j+1]=starts[m][j]+f[j];
             }
         }
-        const auto fr=model.size();auto compressed=deflate9(model);unsigned fm=0;
-        if(compressed.size()<model.size()){model=std::move(compressed);fm=1;}
+        auto fr=model.size();unsigned fm=0;
+        if(compact){
+            auto packed=compact_sparse_models(models);fr=packed.raw.size();fm=packed.mode;model=std::move(packed.data);
+        }else{
+            auto compressed=deflate9(model);
+            if(compressed.size()<model.size()){model=std::move(compressed);fm=1;}
+        }
         U x=L;S tail;
         for(std::size_t i=ids.size();i>0;){
             --i;auto m=histories[i];auto s=ids[i];auto f=models[m][s];
@@ -445,7 +499,8 @@ std::vector<std::vector<S>> sparse_wide_candidates(V raw,const std::vector<unsig
             h=((h<<2)|(s&3u))&mask;
         }
         need(x==L&&bits.pos==stream.size(),"sparse terminal state");
-        const auto offset_bits=std::bit_width(stream.size()-4),width=31+offset_bits+2*order;
+        const unsigned offset_bits=unsigned(std::bit_width(stream.size()-4));
+        const unsigned width=31+offset_bits+2*order;
         for(std::size_t j=0;j<strides.size();++j){
             auto stride=strides[j];const auto n=(ids.size()-1)/stride;
             S wire;put(wire,stride,4);put(wire,ids.size(),4);put(wire,k,2);put(wire,order,1);
@@ -465,7 +520,7 @@ std::vector<std::vector<S>> sparse_wide_candidates(V raw,const std::vector<unsig
                 field(q.state,31);field(q.offset,offset_bits);field(q.history,2*order);
             }
             if(used)put(wire,byte,1);
-            IndexedEntropyView checked(51,wire,raw.size());checked.verify(expected);
+            IndexedEntropyView checked(compact?52:51,wire,raw.size());checked.verify(expected);
             result[j].push_back(std::move(wire));
         }
     }
