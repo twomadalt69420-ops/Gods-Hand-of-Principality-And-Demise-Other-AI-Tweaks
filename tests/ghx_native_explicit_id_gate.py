@@ -18,6 +18,8 @@ def main():
     a=p.parse_args()
     sys.path.insert(0,str(a.upstream.resolve()))
     import explicit_ordinal_research as v3
+    import compact_explicit_header_research as h6
+    import compact_explicit_dictionary_research as d5
     root=a.out.resolve();root.mkdir(parents=True)
     editor=a.engine.resolve()/"ghx-edit";binary=a.engine.resolve()/"ghx-embedded-ordinal-research-test"
     report={"status":"incomplete","rows":[]}
@@ -187,6 +189,32 @@ def main():
         report["adaptive_optimizer"]=dict(notes=n,candidates=len(actual),winner_bytes=smallest,
             raw_target=int(best[1]),global_stride=int(best[2]),local_stride=int(best[3]))
         print(json.dumps(report["adaptive_optimizer"]),flush=True)
+        # Component-only GHE6; no unregistered outer container tag.
+        folder=root/"compact-header";folder.mkdir()
+        report["compact_headers"]=[]
+        for k in (1,2,3,257,4096):
+            notes=[b"[%d,1,0]"%(i%k) for i in range(max(k,4097))]
+            raw=b"".join(struct.pack("<II",i//8192,len(note))+note for i,note in enumerate(notes))
+            sha=hashlib.sha256(raw).digest()
+            raw_path=folder/"raw";raw_path.write_bytes(raw)
+            for parent,meta in d5.candidates(raw,(256,65536)):
+                expected=h6.compact(parent,len(raw));ref=h6.View(expected,len(raw));ref.verify(sha)
+                parent_path=folder/"parent";parent_path.write_bytes(parent)
+                py=folder/"python";py.write_bytes(expected)
+                native=folder/"native"
+                fields=call("--compact-explicit-header",raw_path,parent_path,native,py)[0].split()
+                if native.read_bytes()!=expected or h6.expand(native.read_bytes(),len(raw))!=parent:
+                    raise RuntimeError("compact header byte parity")
+                audit=ref.audit()
+                keys=("explicit_ids","logical_id_bits","packed_id_bytes","stored_page_bytes","directory_bytes","dictionary_bytes","header_bytes")
+                if dict(zip(keys,map(int,fields)))!={key:audit[key] for key in keys}:
+                    raise RuntimeError("compact header audit parity")
+                for damaged in (expected[:5]+bytes([5])+expected[6:],expected[:6]+b"\x80\x00"+expected[7:],expected[:-1],expected+b"\0"):
+                    py.write_bytes(damaged);call("--compact-explicit-header",raw_path,parent_path,native,py,ok=False)
+                row=dict(k=k,notes=len(notes),stride=ref.stride,parent_bytes=len(parent),
+                         compact_bytes=len(expected),header_bytes=audit["header_bytes"],
+                         saved_bytes=len(parent)-len(expected),byte_identical=True)
+                report["compact_headers"].append(row);print(json.dumps(row),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise

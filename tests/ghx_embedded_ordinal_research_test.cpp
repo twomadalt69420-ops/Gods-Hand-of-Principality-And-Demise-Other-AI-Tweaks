@@ -10,6 +10,28 @@
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
+        if(argc==6&&std::string_view(argv[1])=="--compact-explicit-header"){
+            auto read=[](const char* path){
+                std::ifstream in(path,std::ios::binary|std::ios::ate);auto n=in.tellg();
+                if(!in||n<=0||n>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("header input extent");
+                std::string s(static_cast<std::size_t>(n),'\0');in.seekg(0);
+                if(!in.read(s.data(),static_cast<std::streamsize>(s.size())))throw std::runtime_error("header input");
+                return s;
+            };
+            auto raw=read(argv[2]),parent=read(argv[3]);
+            auto result=ghx::research::compact_explicit_header(parent,raw);
+            std::ofstream out(argv[4],std::ios::binary|std::ios::trunc);
+            out.write(result.data(),static_cast<std::streamsize>(result.size()));
+            if(!out)throw std::runtime_error("header output");
+            std::string digest(32,'\0');unsigned len=0;
+            if(EVP_Digest(raw.data(),raw.size(),reinterpret_cast<unsigned char*>(digest.data()),&len,EVP_sha256(),nullptr)!=1||len!=32)
+                throw std::runtime_error("header SHA");
+            ghx::research::ExplicitIdView view(read(argv[5]),raw.size());view.verify(digest);
+            const auto stats=view.audit();
+            std::cout<<stats.explicit_ids<<' '<<stats.logical_id_bits<<' '<<stats.packed_id_bytes<<' '
+                <<stats.stored_page_bytes<<' '<<stats.directory_bytes<<' '<<stats.dictionary_bytes<<' '<<stats.header_bytes<<'\n';
+            return 0;
+        }
         if(argc==4&&(std::string_view(argv[1])=="--sparse-candidates"||std::string_view(argv[1])=="--compact-sparse-candidates"||std::string_view(argv[1])=="--small-sparse-candidates")){
             std::ifstream in(argv[2],std::ios::binary|std::ios::ate);auto n=in.tellg();
             if(!in||n<=0||n>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("sparse file extent");
