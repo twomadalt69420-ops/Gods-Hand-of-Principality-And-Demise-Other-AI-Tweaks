@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure new research codecs on complete native-source GHXO files.
 
-Native writer supports tags 43..52. Python constructs exact research frames;
+Native writer supports tags 43..53. Python constructs exact research frames;
 native reader must independently authenticate 46..53.
 """
 import argparse
@@ -78,7 +78,7 @@ def main():
             "wide_context":list(range(1024))+[(i*4+(i//64)%4)%1024 for i in range(n-1024)],
             "wide_skewed":list(range(4096))+[0 if rng.randrange(10) else rng.randrange(4096) for _ in range(n-4096)]
         }
-        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['wide_comparisons']=0;report['sparse_comparisons']=0;report['compact_sparse_comparisons']=0;report['native_writer_rows']=[]
+        seen=set();report['metadata_comparisons']=0;report['higher_comparisons']=0;report['wide_comparisons']=0;report['sparse_comparisons']=0;report['compact_sparse_comparisons']=0;report['small_sparse_comparisons']=0;report['native_writer_rows']=[]
         v2.TAGS[51]=sparse
         def check_wide(raw,folder):
             raw_file=folder/"wide-raw";candidate_file=folder/"wide-candidates"
@@ -118,9 +118,19 @@ def main():
                 if item is not None:compact_reference.append(item[0])
             if sorted(actual)!=sorted(compact_reference):raise RuntimeError("native compact sparse byte parity")
             report["compact_sparse_comparisons"]+=len(compact_reference)
+            cli("--small-sparse-candidates",raw_file,candidate_file)
+            data=candidate_file.read_bytes();pos=0;actual=[]
+            while pos<len(data):
+                if len(data)-pos<4:raise RuntimeError("small sparse result framing")
+                length=struct.unpack_from("<I",data,pos)[0];pos+=4
+                if not 0<length<=len(data)-pos:raise RuntimeError("small sparse result extent")
+                actual.append(data[pos:pos+length]);pos+=length
+            reference=[w for w,_ in small_sparse.candidates(raw)]
+            if sorted(actual)!=sorted(reference):raise RuntimeError("native small sparse byte parity")
+            report["small_sparse_comparisons"]+=len(reference)
             raw_file.unlink();candidate_file.unlink()
         # Boundary and model-mode coverage independent of the archive fixtures.
-        for k in (256,257,4096,4097):
+        for k in (1,2,3,17,256,257,4096,4097):
             notes=[b"[%d,1,0]"%i for i in range(k)]
             for copies in (1,2):
                 raw=b"".join(struct.pack("<II",0,len(note))+note for _ in range(copies) for note in notes)
@@ -192,8 +202,8 @@ def main():
                     result=cli("--embed-v2",archive,forced,stride,stride,n,"force")[0].split()
                     with v2.View(forced,n) as view:
                         tag,count,size,sha,wire=view.reader.block_payload(0)
-                        best=min(len(w) for t,w in choices.items() if 45<=t<=52)
-                        if tag not in (45,46,47,48,49,50,51,52) or len(wire)!=best or view.record_hash.hex()!=expected:
+                        best=min(len(w) for t,w in choices.items() if 45<=t<=53)
+                        if tag not in (45,46,47,48,49,50,51,52,53) or len(wire)!=best or view.record_hash.hex()!=expected:
                             raise RuntimeError("native entropy selector minimum")
                         if any(view.record_at(i)!=(0,notes[i]) for i in ordinals):raise RuntimeError("native forced inverse")
                     report["native_writer_rows"].append(dict(case=case,stride=stride,tag=tag,bytes=forced.stat().st_size))

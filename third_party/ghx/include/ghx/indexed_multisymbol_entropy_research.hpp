@@ -27,5 +27,9 @@ std::vector<std::pair<std::string,std::string>> wide_entropy_candidates(
 // Tag 51: sparse contextual wide rANS, configurations order 1 and 2.
 std::vector<std::vector<std::string>> sparse_wide_candidates(
     std::string_view raw,const std::vector<unsigned>& strides,bool compact=false);
+// Joint sparse family: wide tags 51/52 share one training and replay;
+ // small alphabets use tag53. Each row corresponds to one requested stride.
+std::vector<std::vector<std::pair<unsigned,std::string>>> sparse_entropy_family(
+    std::string_view raw,const std::vector<unsigned>& strides);
 std::string encode_adaptive_checkpoint_column(const std::vector<std::uint64_t>& values,std::uint64_t limit);
 }

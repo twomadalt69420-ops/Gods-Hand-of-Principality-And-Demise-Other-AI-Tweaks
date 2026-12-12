@@ -10,14 +10,17 @@
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
-        if(argc==4&&(std::string_view(argv[1])=="--sparse-candidates"||std::string_view(argv[1])=="--compact-sparse-candidates")){
+        if(argc==4&&(std::string_view(argv[1])=="--sparse-candidates"||std::string_view(argv[1])=="--compact-sparse-candidates"||std::string_view(argv[1])=="--small-sparse-candidates")){
             std::ifstream in(argv[2],std::ios::binary|std::ios::ate);auto n=in.tellg();
             if(!in||n<=0||n>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("sparse file extent");
             std::string raw(static_cast<std::size_t>(n),'\0');in.seekg(0);
             if(!in.read(raw.data(),static_cast<std::streamsize>(raw.size())))throw std::runtime_error("sparse file read");
-            auto candidates=ghx::research::sparse_wide_candidates(raw,{256,1024,4096},std::string_view(argv[1])=="--compact-sparse-candidates");
+            const auto mode=std::string_view(argv[1]);
+            const unsigned tag=mode=="--small-sparse-candidates"?53u:mode=="--compact-sparse-candidates"?52u:51u;
+            auto candidates=ghx::research::sparse_entropy_family(raw,{256,1024,4096});
             std::ofstream out(argv[3],std::ios::binary|std::ios::trunc);
-            for(const auto& row:candidates)for(const auto& wire:row)if(!wire.empty()){
+            for(const auto& row:candidates)for(const auto& candidate:row)if(candidate.first==tag){
+                const auto& wire=candidate.second;
                 for(unsigned j=0;j<4;++j)out.put(char((wire.size()>>(8*j))&255));
                 out.write(wire.data(),static_cast<std::streamsize>(wire.size()));
             }

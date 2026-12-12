@@ -411,14 +411,13 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             for(std::size_t j=0;j<wide.size();++j){
                 offer(j,49,std::move(wide[j].first));offer(j,50,std::move(wide[j].second));
             }
-            auto sparse=sparse_wide_candidates(raw,local_strides);
-            for(std::size_t j=0;j<sparse.size();++j)for(auto& candidate:sparse[j])offer(j,51,std::move(candidate));
-            auto compact_sparse=sparse_wide_candidates(raw,local_strides,true);
-            for(std::size_t j=0;j<compact_sparse.size();++j)for(auto& candidate:compact_sparse[j])offer(j,52,std::move(candidate));
+            auto sparse=sparse_entropy_family(raw,local_strides);
+            for(std::size_t j=0;j<sparse.size();++j)for(auto& candidate:sparse[j])
+                offer(j,candidate.first,std::move(candidate.second));
             for(std::size_t j=0;j<outputs.size();++j){
                 auto& output=outputs[j];auto& best=choices[j].payload;const auto tag=choices[j].tag;
             if(!best.empty()&&(force||best.size()<frame.packed.size())){
-                if(tag>=45&&tag<=52){
+                if(tag>=45&&tag<=53){
                     IndexedEntropyView view(tag,best,raw.size());
                     need(view.rows()==block.notes(),"GHXO v2 multisymbol count");view.verify(frame.checksum);
                 }else{
