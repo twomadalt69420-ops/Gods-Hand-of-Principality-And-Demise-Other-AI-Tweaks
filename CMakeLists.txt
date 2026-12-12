@@ -257,8 +257,17 @@ if(GH_ENABLE_GHX)
       third_party/ghx/src/multisymbol_entropy_research.cpp
       third_party/ghx/src/indexed_multisymbol_entropy_research.cpp
       third_party/ghx/src/indexed_entropy_research.cpp
-      third_party/ghx/src/mapped_payload_research.cpp)
-    target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ghx_reader OpenSSL::Crypto ZLIB::ZLIB)
+      third_party/ghx/src/mapped_payload_research.cpp
+      third_party/ghx/src/explicit_id_research.cpp)
+    target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ghx_reader OpenSSL::Crypto ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA gh_zstd)
+    # Optional only for research builds; GHE4 mode 6 is rejected if absent.
+    find_path(GHX_BROTLI_INCLUDE_DIR brotli/decode.h)
+    find_library(GHX_BROTLI_DECODER_LIBRARY NAMES brotlidec)
+    if(GHX_BROTLI_INCLUDE_DIR AND GHX_BROTLI_DECODER_LIBRARY)
+      target_include_directories(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_INCLUDE_DIR})
+      target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_DECODER_LIBRARY})
+      target_compile_definitions(ghx-embedded-ordinal-research-test PRIVATE GHX_EXPLICIT_BROTLI=1)
+    endif()
     add_executable(ghx-indexed-multisymbol-research-test
       tests/ghx_indexed_multisymbol_research_test.cpp
       third_party/ghx/src/indexed_multisymbol_entropy_research.cpp

@@ -184,6 +184,12 @@ int main(int argc,char** argv){
             std::cout<<"audit "<<a.notes<<' '<<a.blocks<<' '<<a.raw_bytes<<' '<<a.payload_bytes<<' '<<a.header_bytes<<' '
                 <<a.prefix_other_bytes<<' '<<a.index_bytes<<' '<<a.trailer_bytes<<' '<<a.total_bytes<<' '<<a.indexed_notes<<' '
                 <<reader.record_hash()<<'\n';
+            if(reader.version()==3){
+                std::cout<<"explicit "<<a.explicit_ids<<' '<<a.logical_id_bits<<' '<<a.packed_id_bytes<<' '
+                    <<a.stored_page_bytes<<' '<<a.explicit_directory_bytes<<' '<<a.explicit_dictionary_bytes<<' '<<a.explicit_header_bytes<<'\n';
+                for(unsigned width=1;width<a.width_counts.size();++width)if(a.width_counts[width])
+                    std::cout<<"width "<<width<<' '<<a.width_counts[width]<<'\n';
+            }
             for(unsigned tag=0;tag<a.codecs.size();++tag){
                 const auto& c=a.codecs[tag];if(c.blocks)
                     std::cout<<"codec "<<tag<<' '<<c.blocks<<' '<<c.notes<<' '<<c.raw_bytes<<' '<<c.payload_bytes<<' '<<c.header_bytes<<'\n';

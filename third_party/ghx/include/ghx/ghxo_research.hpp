@@ -2,6 +2,7 @@
 #include "ghx/reader.hpp"
 #include "ghx/compact_entropy_index_research.hpp"
 #include "ghx/indexed_entropy_research.hpp"
+#include "ghx/explicit_id_research.hpp"
 #include <utility>
 namespace ghx::research {
 // Research-only GHXO v1/v2 reader. Immutable local file required.
@@ -14,6 +15,9 @@ public:
         std::array<CodecAudit,256> codecs{};
         U notes=0,blocks=0,raw_bytes=0,payload_bytes=0,header_bytes=0,
           prefix_other_bytes=0,index_bytes=0,trailer_bytes=0,total_bytes=0,indexed_notes=0;
+        U explicit_ids=0,logical_id_bits=0,packed_id_bytes=0,stored_page_bytes=0,
+          explicit_directory_bytes=0,explicit_dictionary_bytes=0,explicit_header_bytes=0;
+        std::array<U,13> width_counts{};
         bool verified=false;
     };
 private:
@@ -39,6 +43,7 @@ private:
     U page_id_=~U(0),cache_first_=0,cache_count_=0;
     std::unique_ptr<CompactEntropyView> entropy_;
     std::unique_ptr<IndexedEntropyView> multisymbol_;
+    std::unique_ptr<ExplicitIdView> explicit_;
     std::string raw_;
     std::vector<std::size_t> offsets_;
     void stable() const;

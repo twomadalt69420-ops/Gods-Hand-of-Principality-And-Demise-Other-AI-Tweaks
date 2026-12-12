@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Verify strict GHXO v3/GHE4 physical archives against independent Python."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import random
+import struct
+import subprocess
+import sys
+from ghx_research_gate import digest,run
+
+def main():
+    p=argparse.ArgumentParser()
+    p.add_argument("--engine",required=True,type=Path)
+    p.add_argument("--upstream",required=True,type=Path)
+    p.add_argument("--out",required=True,type=Path)
+    a=p.parse_args()
+    sys.path.insert(0,str(a.upstream.resolve()))
+    import explicit_ordinal_research as v3
+    root=a.out.resolve();root.mkdir(parents=True)
+    editor=a.engine.resolve()/"ghx-edit";binary=a.engine.resolve()/"ghx-embedded-ordinal-research-test"
+    report={"status":"incomplete","rows":[]}
+    def call(*args,query="",ok=True):
+        r=subprocess.run([str(binary),*map(str,args)],input=query,text=True,capture_output=True,timeout=900)
+        if r.returncode!=(0 if ok else 1):raise RuntimeError(f"native result {r.returncode}: {r.stderr[-2000:]}")
+        return r.stdout.splitlines()
+    try:
+        rng=random.Random(92173)
+        for k,n in ((1,4097),(2,8193),(3,4097),(257,5000),(4097,4097)):
+            folder=root/f"k{k}";folder.mkdir()
+            notes=[b"[%d,1,0]"%(i%k) for i in range(n)]
+            expected=hashlib.sha256(b"".join(struct.pack("<II",0,len(b))+b for b in notes)).hexdigest()
+            src=folder/"source.json";src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+            archive=folder/"source.ghx"
+            run(editor,"--max-notes",n,src,"import-json",archive,"--profile","fast",
+                "--block-size",8388608,"--page-rows",16,"--compact-blocks",timeout=900)
+            before=digest(archive)
+            for stride in (256,65536):
+                dest=folder/f"explicit-{stride}.ghxo"
+                v3.build(archive,dest,4096,stride,n)
+                with v3.View(dest,n) as view:
+                    oracle=view.audit(expected)
+                    if oracle["actual_notes"]!=n or oracle["explicit_ids"]!=n:raise RuntimeError("Python explicit accounting")
+                rows=call("--audit-ghxo",dest,n);f=rows[0].split()
+                if f[0]!="audit" or f[-1]!=expected or int(f[1])!=n or int(f[9])!=dest.stat().st_size:
+                    raise RuntimeError("native physical audit")
+                ex=rows[1].split()
+                keys=("explicit_ids","logical_id_bits","packed_id_bytes","stored_page_bytes","directory_bytes","dictionary_bytes","header_bytes")
+                if ex[0]!="explicit" or dict(zip(keys,map(int,ex[1:])))!={key:oracle[key] for key in keys}:
+                    raise RuntimeError("native explicit accounting differs")
+                widths={int(r.split()[1]):int(r.split()[2]) for r in rows if r.startswith("width ")}
+                if widths!=oracle["width_counts"]:raise RuntimeError("width accounting")
+                if any(r.split()[1]!="54" for r in rows if r.startswith("codec ")):raise RuntimeError("nonexplicit tag")
+                ordinals=list(range(n)) if k<=3 else sorted({0,n-1,*[rng.randrange(n) for _ in range(128)]})
+                query=" ".join(map(str,ordinals))
+                actual=call(dest,n,query=query);fallback=call(dest,n,0,query=query)
+                if actual!=fallback or actual[0]!=f"3 {n} {expected}" or len(actual)!=len(ordinals)+1:
+                    raise RuntimeError("native explicit lookup identity")
+                for i,line in zip(ordinals,actual[1:]):
+                    if int(line.split()[-2])!=0 or bytes.fromhex(line.split()[-1])!=notes[i]:
+                        raise RuntimeError("native explicit ordinal")
+                bad=folder/"bad.ghxo";wire=dest.read_bytes()
+                for damage in (wire[:-1],wire[:-20]+struct.pack("<I",2)+wire[-16:],wire+b"\0"):
+                    bad.write_bytes(damage);call("--audit-ghxo",bad,n,ok=False)
+                bad.unlink();call("--audit-ghxo",dest,n-1,ok=False)
+                row=dict(k=k,notes=n,stride=stride,bytes=dest.stat().st_size,
+                         explicit_ids=oracle["explicit_ids"],logical_id_bits=oracle["logical_id_bits"],
+                         physical_bits_per_note=oracle["physical_bits_per_note"],queries=len(ordinals))
+                report["rows"].append(row);print(json.dumps(row),flush=True)
+                dest.unlink()
+            dest=folder/"wrong-profile.ghxo"
+            call("--embed-v2",archive,dest,4096,4096,n,"minimum")
+            wire=dest.read_bytes();dest.write_bytes(wire[:-20]+struct.pack("<I",3)+wire[-16:])
+            call("--audit-ghxo",dest,n,ok=False);dest.unlink()
+            if digest(archive)!=before:raise RuntimeError("source changed")
+        report["status"]="passed"
+    except Exception as exc:
+        report["error"]=str(exc);raise
+    finally:
+        (root/"report.json").write_text(json.dumps(report,indent=2)+"\n")
+if __name__=="__main__":main()

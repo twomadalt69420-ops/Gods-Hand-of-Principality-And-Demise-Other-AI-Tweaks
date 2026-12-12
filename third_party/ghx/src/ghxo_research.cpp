@@ -217,10 +217,10 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
     std::ifstream trailer(path_,std::ios::binary);trailer.seekg(static_cast<std::streamoff>(physical_-24));
     S tail(24,'\0');need(bool(trailer.read(tail.data(),24))&&V(tail).substr(0,4)=="GHXO","GHXO trailer");
     version_=unsigned(le(tail,4,4));prefix_=le(tail,8,8);index_=le(tail,16,8);
-    need((version_==1||version_==2)&&prefix_>=60&&index_>=136&&add(add(prefix_,index_),24)==physical_,"GHXO trailer extent");
+    need((version_==1||version_==2||version_==3)&&prefix_>=60&&index_>=136&&add(add(prefix_,index_),24)==physical_,"GHXO trailer extent");
     reader_.reset(new Reader(path_,false,prefix_));
     need(bytes(physical_-24,24)==tail,"GHXO trailer changed");
-    if(version_==2)need(reader_->revision()==4&&!reader_->indexed(),"GHXO v2 layout");
+    if(version_>=2)need(reader_->revision()==4&&!reader_->indexed(),"GHXO indexed layout");
     auto header=bytes(prefix_,96);
     need(V(header).substr(0,4)=="GHO2","GHO2 header");stride_=unsigned(le(header,4,4));
     need(stride_ok(stride_)&&le(header,8,8)==notes()&&notes()<=budget&&le(header,16,8)==reader_->blocks()&&le(header,24,8)==prefix_,"GHO2 source counters");
@@ -292,7 +292,22 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
             records.update(h);records.update(note.json);block_hash.update(h);block_hash.update(note.json);
             ++found;previous=note.section;have=true;
         };
-        if(version_==2&&frame.codec>=45&&frame.codec<=53){
+        if(version_==3){
+            need(frame.codec==54&&V(frame.packed).substr(0,4)=="GHE4","GHXO v3 requires GHE4 explicit IDs");
+            ExplicitIdView v(frame.packed,frame.raw_size);
+            need(v.rows()==frame.count,"GHXO explicit ID count");
+            v.verify(frame.checksum,[&](const ExplicitIdView::Record& r){visit({r.section,r.note});});
+            const auto stats=v.audit();
+            need(stats.explicit_ids==found&&stats.logical_id_bits==mul(found,v.width()),"GHXO explicit ID audit");
+            audit_.explicit_ids=add(audit_.explicit_ids,stats.explicit_ids);
+            audit_.logical_id_bits=add(audit_.logical_id_bits,stats.logical_id_bits);
+            audit_.packed_id_bytes=add(audit_.packed_id_bytes,stats.packed_id_bytes);
+            audit_.stored_page_bytes=add(audit_.stored_page_bytes,stats.stored_page_bytes);
+            audit_.explicit_directory_bytes=add(audit_.explicit_directory_bytes,stats.directory_bytes);
+            audit_.explicit_dictionary_bytes=add(audit_.explicit_dictionary_bytes,stats.dictionary_bytes);
+            audit_.explicit_header_bytes=add(audit_.explicit_header_bytes,stats.header_bytes);
+            audit_.width_counts.at(v.width())=add(audit_.width_counts.at(v.width()),found);
+        }else if(version_==2&&frame.codec>=45&&frame.codec<=53){
             IndexedEntropyView v(frame.codec,frame.packed,frame.raw_size);
             need(v.rows()==frame.count,"GHXO multisymbol count");
             v.verify(frame.checksum,[&](const IndexedEntropyView::Record& r){visit({r.section,r.note});});
@@ -330,7 +345,14 @@ GhxoReader::GhxoReader(const std::filesystem::path& path,U budget,U authenticati
     need(audit_.notes==notes()&&audit_.blocks==reader_->blocks()&&frame_bytes<=prefix_&&
          frame_bytes==reader_->note_region_end()-8,"GHXO physical audit extent");
     audit_.prefix_other_bytes=prefix_-frame_bytes;audit_.index_bytes=index_;audit_.trailer_bytes=24;
-    audit_.total_bytes=physical_;audit_.verified=true;
+    audit_.total_bytes=physical_;
+    if(version_==3){
+        need(audit_.explicit_ids==notes()&&audit_.logical_id_bits>=notes()&&
+             add(add(audit_.stored_page_bytes,audit_.explicit_directory_bytes),
+                 add(audit_.explicit_dictionary_bytes,audit_.explicit_header_bytes))==audit_.payload_bytes,
+             "GHXO explicit physical audit");
+    }
+    audit_.verified=true;
 }
 U GhxoReader::append_global_index(Reader& reader,const std::filesystem::path& candidate,
         const std::filesystem::path& spool,U size,V prefix_hash,V record_hash,unsigned stride,U budget,unsigned version){
@@ -945,7 +967,7 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
     stable();if(i>=notes())throw std::out_of_range("GHXO note ordinal");
     if(!cache_count_||i<cache_first_||i-cache_first_>=cache_count_){
         auto loc=locate(i);auto frame=reader_->read_frame(std::size_t(loc.block),loc.count);
-        cache_count_=0;entropy_.reset();multisymbol_.reset();raw_.clear();offsets_.clear();
+        cache_count_=0;entropy_.reset();multisymbol_.reset();explicit_.reset();raw_.clear();offsets_.clear();
         need(frame.count==loc.count,"GHXO cold frame count");
         if(authenticate_){
             const auto& proof=verified_.at(std::size_t(loc.block));
@@ -953,7 +975,14 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
                  proof.digest==frame_digest(frame.codec,frame.count,frame.raw_size,frame.checksum,frame.packed),
                  "GHXO cold frame differs from verified bytes");
         }
-        if(version_==2&&frame.codec>=45&&frame.codec<=53){
+        if(version_==3){
+            need(frame.codec==54&&V(frame.packed).substr(0,4)=="GHE4","GHXO cold explicit profile");
+            auto view=std::make_unique<ExplicitIdView>(std::move(frame.packed),frame.raw_size);
+            need(view->rows()==loc.count,"GHXO cold explicit count");
+            // Retain full verification on every cold explicit block until
+            // an independently tested authenticated view path is added.
+            view->verify(frame.checksum);++replayed_loads_;explicit_=std::move(view);
+        }else if(version_==2&&frame.codec>=45&&frame.codec<=53){
             auto view=std::make_unique<IndexedEntropyView>(frame.codec,std::move(frame.packed),frame.raw_size);
             need(view->rows()==loc.count,"GHXO cold multisymbol count");
             if(authenticate_){view->accept_authenticated_frame();++authenticated_loads_;}
@@ -982,7 +1011,8 @@ std::pair<std::uint32_t,S> GhxoReader::record_at(U i){
         cache_first_=loc.first;cache_count_=loc.count;
     }
     const auto local=std::size_t(i-cache_first_);std::pair<std::uint32_t,S> result;
-    if(multisymbol_){auto r=multisymbol_->record_at(local);result={r.section,S(r.note)};}
+    if(explicit_){auto r=explicit_->record_at(local);result={r.section,S(r.note)};}
+    else if(multisymbol_){auto r=multisymbol_->record_at(local);result={r.section,S(r.note)};}
     else if(entropy_)result=entropy_->record_at(local);
     else{auto p=offsets_.at(local);result={std::uint32_t(le(raw_,p,4)),raw_.substr(p+8,std::size_t(le(raw_,p+4,4)))};}
     stable();return result;
