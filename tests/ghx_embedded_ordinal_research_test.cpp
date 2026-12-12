@@ -123,6 +123,14 @@ int main(int argc,char** argv){
             }
             std::cout<<binary.size()<<' '<<multi.size()<<' '<<count<<'\n';return 0;
         }
+        if(argc==9&&std::string_view(argv[1])=="--repartition-pair"){
+            auto pair=ghx::research::GhxoReader::repartition_pair(argv[2],argv[3],argv[4],std::stoull(argv[5]),
+                static_cast<unsigned>(std::stoul(argv[6])),std::stoull(argv[7]),static_cast<unsigned>(std::stoul(argv[8])));
+            for(const auto* r:{&pair.first,&pair.second})
+                std::cout<<r->notes<<' '<<r->source_blocks<<' '<<r->blocks<<' '<<r->windows<<' '<<r->split_windows<<' '<<r->bytes<<' '<<r->record_sha256<<' '
+                    <<r->exact_edges<<' '<<r->exact_frame_bytes<<' '<<r->coarse_frame_bytes<<' '<<r->edge_cache_hits<<' '<<r->refined_windows<<'\n';
+            return 0;
+        }
         if((argc==7&&std::string_view(argv[1])=="--repartition-source")||
            (argc==8&&(std::string_view(argv[1])=="--repartition-exact"||std::string_view(argv[1])=="--repartition-refined"))){
             auto r=ghx::research::GhxoReader::repartition_source(argv[2],argv[3],std::stoull(argv[4]),

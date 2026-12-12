@@ -84,6 +84,14 @@ public:
     static PartitionReport repartition_source(const std::filesystem::path& source,
         const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget=default_note_budget,
         unsigned exact_local_stride=0,bool refine=false);
+    // Jointly build coarse and refined seeds in one source traversal.
+    static std::pair<PartitionReport,PartitionReport> repartition_pair(const std::filesystem::path& source,
+        const std::filesystem::path& coarse,const std::filesystem::path& refined,std::size_t window_bytes,
+        unsigned tile_rows,U budget,unsigned exact_local_stride);
+private:
+    static PartitionReport repartition_impl(const std::filesystem::path&,const std::filesystem::path&,
+        std::size_t,unsigned,U,unsigned,bool,const std::filesystem::path*,PartitionReport*);
+public:
     struct AdaptiveReport {PartitionReport partition;OptimizationReport optimization;};
     static AdaptiveReport optimize_adaptive_v2(const std::filesystem::path& source,
         const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,

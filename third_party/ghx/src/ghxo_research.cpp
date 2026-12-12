@@ -642,10 +642,35 @@ GhxoReader::OptimizationReport GhxoReader::optimize_v2(const std::vector<std::fi
 }
 GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem::path& source,
         const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget,unsigned exact_stride,bool refine){
+    return repartition_impl(source,destination,window_bytes,tile_rows,budget,exact_stride,refine,nullptr,nullptr);
+}
+std::pair<GhxoReader::PartitionReport,GhxoReader::PartitionReport> GhxoReader::repartition_pair(
+        const std::filesystem::path& source,const std::filesystem::path& coarse,const std::filesystem::path& refined,
+        std::size_t window_bytes,unsigned tile_rows,U budget,unsigned exact_stride){
+    // Both output paths are private until the complete pair is verified.
+    absent(coarse);absent(refined);
+    need(coarse!=refined&&coarse.parent_path()==refined.parent_path(),"partition pair destination");
+    Stage stage(coarse);auto a=stage.dir/"coarse",b=stage.dir/"refined";
+    PartitionReport first{};
+    auto second=repartition_impl(source,b,window_bytes,tile_rows,budget,exact_stride,true,&a,&first);
+    need(first.record_sha256==second.record_sha256&&first.notes==second.notes&&
+         first.exact_frame_bytes==second.coarse_frame_bytes&&second.exact_frame_bytes<=first.exact_frame_bytes,
+         "partition pair proof");
+    std::filesystem::create_hard_link(a,coarse);
+    try{std::filesystem::create_hard_link(b,refined);}
+    catch(...){std::error_code ec;std::filesystem::remove(coarse,ec);throw;}
+    return {first,second};
+}
+GhxoReader::PartitionReport GhxoReader::repartition_impl(const std::filesystem::path& source,
+        const std::filesystem::path& destination,std::size_t window_bytes,unsigned tile_rows,U budget,unsigned exact_stride,bool refine,
+        const std::filesystem::path* coarse_destination,PartitionReport* coarse_report){
+    need(bool(coarse_destination)==bool(coarse_report)&&(!coarse_destination||refine),"partition pair configuration");
     need(window_bytes>0&&window_bytes<=max_block&&tile_rows>0&&tile_rows<=65536&&
          (!exact_stride||stride_ok(exact_stride))&&(!refine||(exact_stride&&tile_rows>=4&&tile_rows%4==0)),
          "adaptive partition options");
     absent(destination);Stage stage(destination);const auto candidate=stage.dir/"partition.ghx";
+    const auto coarse_candidate=stage.dir/"coarse.ghx";
+    if(coarse_destination)absent(*coarse_destination);
     const auto source_size=std::filesystem::file_size(source);const auto source_time=std::filesystem::last_write_time(source);
     PartitionReport report{};S skeleton;
     Hash original;
@@ -657,6 +682,13 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
         std::ofstream out(candidate,std::ios::binary|std::ios::trunc);need(bool(out),"adaptive partition open");
         WriterOptions options;options.page_rows=reader.directory_page_rows();options.compact_blocks=true;options.max_notes=budget;
         Writer writer(out,options);
+        std::unique_ptr<std::ofstream> coarse_out;std::unique_ptr<Writer> coarse_writer;
+        if(coarse_report){
+            coarse_report->source_blocks=report.source_blocks;
+            coarse_out=std::make_unique<std::ofstream>(coarse_candidate,std::ios::binary|std::ios::trunc);
+            need(bool(*coarse_out),"coarse partition open");
+            coarse_writer=std::make_unique<Writer>(*coarse_out,options);
+        }
         S raw;
         // A maximum of sixteen tiles per window bounds the DP search to
         // 136 intervals. The raw record bytes are retained only for this
@@ -673,6 +705,32 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
             std::vector<std::size_t> parent(tiles+1),parts(tiles+1,tiles+1);
             std::vector<U> exact_cost(tiles+1,std::numeric_limits<U>::max());
             cost[0]=0;parts[0]=0;exact_cost[0]=0;
+            // Keep only the selected coarse ordinary frames until refined
+            // emission; total cached payload <= raw window bytes, since
+            // ordinary absolute selection always has the raw fallback.
+            struct Frame {unsigned codec;S packed,sha;};
+            std::map<std::pair<std::size_t,std::size_t>,Frame> chosen_frames;
+            auto emit=[&](Writer& target,PartitionReport& r,bool retain){
+                std::vector<std::pair<std::size_t,std::size_t>> edges;
+                for(std::size_t j=cuts.size()-1;j;){auto i=parent[j];need(i<j,"adaptive partition path");edges.emplace_back(i,j);j=i;}
+                std::reverse(edges.begin(),edges.end());++r.windows;if(edges.size()>1)++r.split_windows;
+                for(auto [i,j]:edges){
+                    auto key=std::make_pair(cuts[i],cuts[j]);auto data=V(raw).substr(key.first,key.second-key.first);
+                    auto count=ordinals[j]-ordinals[i];auto found=chosen_frames.find(key);
+                    if(found!=chosen_frames.end()){
+                        const auto& f=found->second;target.append_research_frame(f.codec,count,data.size(),f.sha,f.packed);
+                    }else{
+                        auto encoded=encode_block(data,CompressionProfile::absolute);
+                        need(encoded.codec!=27&&!encoded.payload.empty()&&encoded.payload.size()<=max_block&&
+                             decode_block(encoded.codec,encoded.payload,data.size())==data,"adaptive conventional inverse");
+                        Hash h;h.update(data);auto digest=h.finish();
+                        target.append_research_frame(encoded.codec,count,data.size(),digest,encoded.payload);
+                        if(retain&&encoded.payload.size()<=data.size())
+                            chosen_frames.emplace(key,Frame{encoded.codec,std::move(encoded.payload),std::move(digest)});
+                    }
+                    r.blocks=add(r.blocks,1);
+                }
+            };
             if(exact_stride){
                 // Cache only integer costs, never the encoded payloads.
                 // Keys are byte boundaries in this immutable raw window.
@@ -707,6 +765,12 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
                     return exact_cost.back();
                 };
                 const auto coarse=solve();report.coarse_frame_bytes=add(report.coarse_frame_bytes,coarse);
+                if(coarse_report){
+                    coarse_report->exact_edges=add(coarse_report->exact_edges,cache.size());
+                    coarse_report->exact_frame_bytes=add(coarse_report->exact_frame_bytes,coarse);
+                    coarse_report->coarse_frame_bytes=coarse_report->exact_frame_bytes;
+                    emit(*coarse_writer,*coarse_report,true);
+                }
                 if(refine){
                     // Retain every coarse cut. Prioritize the neighboring
                     // quarter-tile cuts around chosen interior boundaries,
@@ -766,18 +830,7 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
                 }
             }
             }
-            std::vector<std::pair<std::size_t,std::size_t>> edges;
-            for(std::size_t j=cuts.size()-1;j;){auto i=parent[j];need(i<j,"adaptive partition path");edges.emplace_back(i,j);j=i;}
-            std::reverse(edges.begin(),edges.end());++report.windows;if(edges.size()>1)++report.split_windows;
-            for(auto [i,j]:edges){
-                auto data=V(raw).substr(cuts[i],cuts[j]-cuts[i]);auto count=ordinals[j]-ordinals[i];
-                auto encoded=encode_block(data,CompressionProfile::absolute);
-                need(encoded.codec!=27&&!encoded.payload.empty()&&encoded.payload.size()<=max_block&&
-                     decode_block(encoded.codec,encoded.payload,data.size())==data,"adaptive conventional inverse");
-                Hash h;h.update(data);auto digest=h.finish();
-                writer.append_research_frame(encoded.codec,count,data.size(),digest,encoded.payload);
-                report.blocks=add(report.blocks,1);
-            }
+            emit(writer,report,false);
             raw.clear();cuts.assign(1,0);ordinals.assign(1,0);fine.clear();rows=0;
         };
         report.notes=reader.visit_all([&](const NoteRecord& note){
@@ -793,16 +846,23 @@ GhxoReader::PartitionReport GhxoReader::repartition_source(const std::filesystem
         },budget);
         flush();need(writer.finish(skeleton)==report.notes,"adaptive writer count");
         out.close();need(bool(out),"adaptive partition close");
+        if(coarse_report){
+            coarse_report->notes=report.notes;
+            need(coarse_writer->finish(skeleton)==report.notes,"coarse writer count");
+            coarse_writer.reset();coarse_out->close();need(bool(*coarse_out),"coarse partition close");
+        }
     }
     const auto expected=original.finish();
-    {
-        Reader verify(candidate,false);Hash records;
-        need(verify.chart_json()==skeleton&&verify.blocks()==report.blocks&&verify.declared_notes()==report.notes,"adaptive partition metadata");
-        auto count=verify.visit_all([&](const NoteRecord& r){records.update(record_header(r.section,r.json.size()));records.update(r.json);},budget);
-        need(count==report.notes&&records.finish()==expected,"adaptive partition ordered identity");
-    }
+    auto verify_seed=[&](const std::filesystem::path& path,PartitionReport& r){
+        Reader verify(path,false);Hash records;
+        need(verify.chart_json()==skeleton&&verify.blocks()==r.blocks&&verify.declared_notes()==r.notes,"adaptive partition metadata");
+        auto count=verify.visit_all([&](const NoteRecord& note){records.update(record_header(note.section,note.json.size()));records.update(note.json);},budget);
+        need(count==r.notes&&records.finish()==expected,"adaptive partition ordered identity");
+        r.record_sha256=hex(expected);r.bytes=std::filesystem::file_size(path);
+    };
+    verify_seed(candidate,report);if(coarse_report)verify_seed(coarse_candidate,*coarse_report);
     need(std::filesystem::file_size(source)==source_size&&std::filesystem::last_write_time(source)==source_time,"adaptive source changed");
-    report.record_sha256=hex(expected);report.bytes=std::filesystem::file_size(candidate);
+    if(coarse_destination)std::filesystem::create_hard_link(coarse_candidate,*coarse_destination);
     std::filesystem::create_hard_link(candidate,destination);return report;
 }
 GhxoReader::AdaptiveReport GhxoReader::optimize_adaptive_v2(const std::filesystem::path& source,
@@ -815,15 +875,15 @@ GhxoReader::AdaptiveReport GhxoReader::optimize_adaptive_v2(const std::filesyste
     std::vector<std::filesystem::path> sources{source,partition};
     if(exact_partition){
         auto exact=stage.dir/"exact.ghx";
-        auto proposal=repartition_source(source,exact,window_bytes,tile_rows,budget,max_local);
-        need(proposal.record_sha256==report.partition.record_sha256,"exact partition identity");
-        report.partition=proposal;sources.push_back(exact);
         if(refine_partition){
             auto refined=stage.dir/"refined.ghx";
-            auto fine=repartition_source(source,refined,window_bytes,tile_rows,budget,max_local,true);
-            need(fine.record_sha256==proposal.record_sha256&&fine.exact_frame_bytes<=proposal.exact_frame_bytes&&
-                 fine.coarse_frame_bytes==proposal.exact_frame_bytes,"refined partition proof");
-            report.partition=fine;sources.push_back(refined);
+            auto pair=repartition_pair(source,exact,refined,window_bytes,tile_rows,budget,max_local);
+            need(pair.first.record_sha256==report.partition.record_sha256,"exact partition identity");
+            report.partition=pair.second;sources.push_back(exact);sources.push_back(refined);
+        }else{
+            auto proposal=repartition_source(source,exact,window_bytes,tile_rows,budget,max_local);
+            need(proposal.record_sha256==report.partition.record_sha256,"exact partition identity");
+            report.partition=proposal;sources.push_back(exact);
         }
     }
     const auto winner=stage.dir/"winner.ghxo";

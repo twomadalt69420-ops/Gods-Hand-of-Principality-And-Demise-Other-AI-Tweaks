@@ -175,6 +175,18 @@ def main():
         if not (10<edges<=136 and hits==10 and windows==1 and int(fine_fields[7])==136):
             raise RuntimeError("refinement edge reuse accounting")
         if physical(refined,n)[1]!=expected or fields[6]!=expected:raise RuntimeError("refined exact identity")
+        paired_coarse=folder/"paired-coarse.ghx";paired_refined=folder/"paired-refined.ghx"
+        joint_start=time.perf_counter()
+        paired=call("--repartition-pair",source,paired_coarse,paired_refined,8388608,tile,n,256)
+        joint_seconds=time.perf_counter()-joint_start
+        if paired[0].split()[:9]!=coarse_fields or paired[1].split()!=fields:
+            raise RuntimeError("paired report differs")
+        if digest(paired_coarse)!=digest(coarse) or digest(paired_refined)!=digest(refined):
+            raise RuntimeError("paired seed byte parity")
+        call("--repartition-pair",source,paired_coarse,paired_refined,8388608,tile,n,256,ok=False)
+        rejected_a=folder/"reject-pair-a";rejected_b=folder/"reject-pair-b"
+        call("--repartition-pair",source,rejected_a,rejected_b,8388608,tile,n-1,256,ok=False)
+        if rejected_a.exists() or rejected_b.exists():raise RuntimeError("paired publication failure")
         proxy=folder/"proxy.ghx";call("--repartition-source",source,proxy,8388608,tile,n)
         winner=folder/"winner.ghxo";reference=folder/"reference.ghxo"
         call("--optimize-refined-adaptive-v2",source,winner,8388608,tile,256,256,"minimum",n)
@@ -189,6 +201,7 @@ def main():
         row=dict(case="refined_grid",notes=n,coarse_frame_bytes=coarse_frame,refined_frame_bytes=frame,
                  exhaustive_fine_frame_bytes=int(fine_fields[8]),unique_edge_encodes=edges,
                  reused_edges=hits,exhaustive_fine_edges=136,winner_bytes=winner.stat().st_size,
+                 joint_seconds=joint_seconds,paired_edge_encodes=edges,independent_edge_encodes=edges+int(coarse_fields[7]),
                  record_sha256=expected)
         report["rows"].append(row);print(json.dumps(row),flush=True)
         report["status"]="passed"
