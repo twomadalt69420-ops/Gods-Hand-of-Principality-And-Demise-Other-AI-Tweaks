@@ -419,9 +419,10 @@ GhxoReader::WriteReport GhxoReader::embed_v1(const std::filesystem::path& source
     return {notes,blocks,size,index_bytes,total,hex(record_hash)};
 }
 GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source,const std::filesystem::path& destination,
-        unsigned global_stride,unsigned local_stride,U budget){
+        unsigned global_stride,unsigned local_stride,U budget,std::size_t raw_target){
     need(stride_ok(global_stride)&&(local_stride==256||local_stride==1024||local_stride==4096||
-         local_stride==16384||local_stride==65536),"GHXO v3 writer strides");
+         local_stride==16384||local_stride==65536)&&(raw_target==4u*1024*1024||raw_target==7u*1024*1024),
+         "GHXO v3 writer options");
     absent(destination);Stage stage(destination);const auto candidate=stage.dir/"explicit";
     const auto size=std::filesystem::file_size(source);const auto time=std::filesystem::last_write_time(source);
     U notes=0,blocks=0,logical=0;S skeleton,expected;
@@ -433,7 +434,8 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
         std::ofstream out(candidate,std::ios::binary|std::ios::trunc);need(bool(out),"GHXO v3 prefix open");
         Writer writer(out,options);Hash records;U seen=0;
         // Match upstream reblocking: preserve source block boundaries and
-        // split further at 4 MiB raw or 4096 distinct exact keys.
+        // split further at the selected raw target or 4096 distinct exact keys.
+        // 4 MiB matches upstream; 7 MiB keeps headroom for ID/page metadata.
         for(std::size_t i=0;i<reader.blocks();++i){
             auto block=reader.read_verified_block(i,budget-seen);
             auto raw=block.raw_records();records.update(raw);
@@ -453,7 +455,7 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
             while(pos<raw.size()){
                 auto n=le(raw,pos+4,4);need(n>0&&n<=max_note&&n<=raw.size()-pos-8,"GHXO v3 source record");
                 auto end=pos+8+std::size_t(n);auto key=raw.substr(pos,end-pos);
-                if(rows&&(end-start>(4u<<20)||(!keys.contains(key)&&keys.size()==4096)))flush();
+                if(rows&&(end-start>raw_target||(!keys.contains(key)&&keys.size()==4096)))flush();
                 keys.insert(key);++rows;pos=end;
             }
             flush();
@@ -480,6 +482,63 @@ GhxoReader::WriteReport GhxoReader::embed_v3(const std::filesystem::path& source
     }
     need(std::filesystem::file_size(source)==size&&std::filesystem::last_write_time(source)==time,"GHXO v3 source changed");
     std::filesystem::create_hard_link(candidate,destination);return {notes,blocks,prefix,index_bytes,total,hex(expected)};
+}
+GhxoReader::StrictOptimization GhxoReader::optimize_v3(const std::filesystem::path& source,
+        const std::filesystem::path& destination,unsigned max_global,unsigned max_local,U budget){
+    need(stride_ok(max_global)&&(max_local==256||max_local==1024||max_local==4096||
+         max_local==16384||max_local==65536),"GHXO v3 optimizer options");
+    absent(destination);Stage stage(destination);const auto winner=stage.dir/"winner";
+    const auto source_size=std::filesystem::file_size(source);const auto source_time=std::filesystem::last_write_time(source);
+    StrictOptimization result{};S expected;bool have=false;U notes=0;
+    for(std::size_t target:{4u<<20,7u<<20})for(unsigned local:{256u,1024u,4096u,16384u,65536u}){
+        if(local>max_local)continue;
+        const auto seed=stage.dir/"seed";
+        auto first=embed_v3(source,seed,256,local,budget,target);
+        ++result.prefix_builds;
+        if(!have){expected=first.record_sha256;notes=first.notes;}
+        need(first.record_sha256==expected&&first.notes==notes,"GHXO v3 optimizer source identity");
+        auto offer=[&](unsigned global,const WriteReport& report,const std::filesystem::path& path){
+            need(report.record_sha256==expected&&report.notes==notes&&report.total_bytes==std::filesystem::file_size(path),
+                 "GHXO v3 optimizer candidate identity");
+            StrictCandidate c{target,global,local,report};result.candidates.push_back(c);
+            if(!have||report.total_bytes<result.winner.report.total_bytes){
+                if(have)std::filesystem::remove(winner);
+                std::filesystem::create_hard_link(path,winner);result.winner=c;have=true;
+            }
+        };
+        offer(256,first,seed);
+        for(unsigned global:{1024u,4096u}){
+            if(global>max_global)continue;
+            const auto trial=stage.dir/"trial";
+            const auto sha=copy_prefix(seed,trial,first.prefix_bytes);
+            U index_bytes=0;
+            {
+                Reader reader(trial,false);
+                need(reader.blocks()==first.blocks&&reader.declared_notes()==first.notes,"GHXO v3 reindex metadata");
+                // The seed was fully verified by embed_v3. Obtain the raw
+                // digest from the verified GHO2 header, not a textual parse.
+                std::ifstream in(seed,std::ios::binary);in.seekg(static_cast<std::streamoff>(first.prefix_bytes+64));
+                S digest(32,'\0');need(bool(in.read(digest.data(),32))&&hex(digest)==expected,"GHXO v3 seed digest");
+                index_bytes=append_global_index(reader,trial,stage.dir/"directory",first.prefix_bytes,sha,digest,global,budget,3);
+            }
+            WriteReport report{notes,first.blocks,first.prefix_bytes,index_bytes,add(add(first.prefix_bytes,index_bytes),24),expected};
+            {
+                GhxoReader checked(trial,budget,0);
+                need(checked.version()==3&&checked.physical_audit().explicit_ids==notes&&checked.record_hash()==expected,
+                     "GHXO v3 reindex verification");
+            }
+            ++result.index_reuses;offer(global,report,trial);std::filesystem::remove(trial);
+        }
+        std::filesystem::remove(seed);
+    }
+    need(have&&std::filesystem::file_size(source)==source_size&&std::filesystem::last_write_time(source)==source_time,
+         "GHXO v3 optimizer source changed");
+    {
+        GhxoReader checked(winner,budget,0);
+        need(checked.version()==3&&checked.record_hash()==expected&&checked.physical_audit().explicit_ids==notes,
+             "GHXO v3 optimizer final verification");
+    }
+    std::filesystem::create_hard_link(winner,destination);return result;
 }
 GhxoReader::V2Report GhxoReader::embed_v2(const std::filesystem::path& source,const std::filesystem::path& destination,
                                                  unsigned global_stride,unsigned local_stride,U budget,bool force,std::size_t page_rows){

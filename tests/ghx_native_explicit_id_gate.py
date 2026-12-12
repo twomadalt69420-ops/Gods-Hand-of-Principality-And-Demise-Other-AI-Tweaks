@@ -101,6 +101,40 @@ def main():
             wire=dest.read_bytes();dest.write_bytes(wire[:-20]+struct.pack("<I",3)+wire[-16:])
             call("--audit-ghxo",dest,n,ok=False);dest.unlink()
             if digest(archive)!=before:raise RuntimeError("source changed")
+        # Large raw extent: the 4 and 7 MiB candidates actually differ.
+        folder=root/"optimizer";folder.mkdir()
+        n=400000;notes=[b"[%d,1,0]"%(i%2) for i in range(n)]
+        expected=hashlib.sha256(b"".join(struct.pack("<II",0,len(b))+b for b in notes)).hexdigest()
+        src=folder/"source.json";src.write_bytes(b'{"song":{"notes":[{"sectionNotes":['+b",".join(notes)+b']}]}}')
+        archive=folder/"source.ghx"
+        run(editor,"--max-notes",n,src,"import-json",archive,"--profile","fast",
+            "--block-size",8388608,"--page-rows",16,"--compact-blocks",timeout=900)
+        before=digest(archive);winner=folder/"winner.ghxo"
+        lines=call("--optimize-v3",archive,winner,1024,1024,n)
+        actual=[r.split() for r in lines[:-1]];best=lines[-1].split()
+        if len(actual)!=8 or best[0]!="winner":raise RuntimeError("strict optimizer grid")
+        independent=[];best_hash=None;smallest=None
+        for target in (4<<20,7<<20):
+            for local in (256,1024):
+                for glob in (256,1024):
+                    trial=folder/"trial.ghxo"
+                    f=call("--embed-v3",archive,trial,glob,local,n,target)[0].split()
+                    independent.append(["candidate",str(target),str(glob),str(local),*f])
+                    if smallest is None or int(f[4])<smallest:
+                        smallest=int(f[4]);best_hash=digest(trial)
+                    trial.unlink()
+        if actual!=independent or best[1:]!=min(independent,key=lambda r:int(r[8]))[1:] or digest(winner)!=best_hash:
+            raise RuntimeError("strict optimizer physical parity")
+        with v3.View(winner,n) as view:
+            audit=view.audit(expected)
+            if audit["explicit_ids"]!=n or audit["logical_id_bits"]!=n:raise RuntimeError("strict optimizer coverage")
+            for i in (0,1,n-1,*[rng.randrange(n) for _ in range(128)]):
+                if view.record_at(i)!=(0,notes[i]):raise RuntimeError("strict optimizer ordinal")
+        if digest(archive)!=before:raise RuntimeError("strict optimizer source changed")
+        report["optimizer"]=dict(notes=n,candidates=len(actual),winner_bytes=smallest,
+            raw_target=int(best[1]),global_stride=int(best[2]),local_stride=int(best[3]),
+            physical_bits_per_note=8*smallest/n)
+        print(json.dumps(report["optimizer"]),flush=True)
         report["status"]="passed"
     except Exception as exc:
         report["error"]=str(exc);raise
