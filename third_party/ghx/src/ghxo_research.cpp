@@ -362,15 +362,19 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
             // Retain all models, not only the winning model of the first stride.
             const auto binary_models=binary_entropy_stored_candidates(raw);
             const auto multi_models=multisymbol_entropy_stored_candidates(raw);
-            for(std::size_t j=0;j<outputs.size();++j){
-                auto& output=outputs[j];const auto local_stride=local_strides[j];
-            S best;unsigned tag=0;
-            auto offer=[&](unsigned t,S payload){
+            struct Choice {S payload;unsigned tag=0;};
+            std::vector<Choice> choices(outputs.size());
+            auto offer=[&](std::size_t j,unsigned tag,S payload){
                 if(payload.empty())return;
-                if(best.empty()||payload.size()<best.size()||(payload.size()==best.size()&&t<tag)){
-                    best=std::move(payload);tag=t;
+                auto& best=choices[j];
+                if(best.payload.empty()||payload.size()<best.payload.size()||(payload.size()==best.payload.size()&&tag<best.tag)){
+                    best.payload=std::move(payload);best.tag=tag;
                 }
             };
+            // Single-stride reference retains the original independent
+            // construction; only multi-stride batches share replay states.
+            if(outputs.size()==1){
+                const std::size_t j=0;const auto local_stride=local_strides[j];
             for(const auto& model:binary_models){
                 // Pre-budget the exact tag-43 extent before conversion.
                 // If index expansion cannot fit the block limit, skip this model.
@@ -379,9 +383,25 @@ std::vector<GhxoReader::V2Report> GhxoReader::embed_v2_batch(const std::filesyst
                 try{compact=compact_entropy_index(model,raw.size(),local_stride);}
                 catch(const std::runtime_error& e){if(V(e.what())=="compact payload budget")continue;throw;}
                 auto adaptive=adaptive_entropy_index(compact,raw.size());
-                offer(43,std::move(compact));offer(44,std::move(adaptive));
+                offer(j,43,std::move(compact));offer(j,44,std::move(adaptive));
             }
-            for(auto& candidate:indexed_multisymbol_from_models(raw,local_stride,multi_models))offer(45,std::move(candidate));
+            for(auto& candidate:indexed_multisymbol_from_models(raw,local_stride,multi_models))offer(j,45,std::move(candidate));
+
+            }else{
+                for(const auto& model:binary_models){
+                    if(model.size()>max_block-8)continue;
+                    auto candidates=binary_checkpoint_batch(model,raw.size(),local_strides);
+                    for(std::size_t j=0;j<candidates.size();++j){
+                        offer(j,43,std::move(candidates[j].first));offer(j,44,std::move(candidates[j].second));
+                    }
+                }
+                for(const auto& model:multi_models){
+                    auto candidates=multisymbol_checkpoint_batch(raw,model,local_strides);
+                    for(std::size_t j=0;j<candidates.size();++j)offer(j,45,std::move(candidates[j]));
+                }
+            }
+            for(std::size_t j=0;j<outputs.size();++j){
+                auto& output=outputs[j];auto& best=choices[j].payload;const auto tag=choices[j].tag;
             if(!best.empty()&&(force||best.size()<frame.packed.size())){
                 if(tag==45){
                     IndexedEntropyView view(45,best,raw.size());

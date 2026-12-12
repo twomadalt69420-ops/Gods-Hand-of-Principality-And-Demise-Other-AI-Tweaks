@@ -6,6 +6,7 @@
 #include <memory>
 #include <functional>
 #include <utility>
+#include <vector>
 namespace ghx::research {
 // Tag 43, research only. Owns the payload; construction verifies every
 // record and every checkpoint before any lookup can be performed.
@@ -33,4 +34,8 @@ public:
 std::string compact_entropy_index(std::string_view binary_payload,std::size_t expected,unsigned stride);
 // Converts a verified tag 43 body to tag 44. May be larger; compare sizes.
 std::string adaptive_entropy_index(std::string_view compact,std::size_t expected);
+// One generation replay per model. Empty pair means the tag-43 budget
+// fails; empty second member means the adaptive candidate exceeds its budget.
+std::vector<std::pair<std::string,std::string>> binary_checkpoint_batch(
+    std::string_view binary_payload,std::size_t expected,const std::vector<unsigned>& strides);
 }

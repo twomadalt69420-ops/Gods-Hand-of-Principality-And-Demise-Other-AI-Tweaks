@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import struct
+import random
 from ghx_research_gate import digest,run
 from ghx_integrated_ordinal_gate import fixture
 
@@ -40,6 +42,21 @@ def main():
                     notes=int(n),blocks=int(b),prefix=int(prefix),index=int(index),total=int(total),
                     sha=sha,indexed=int(indexed))
     try:
+        # Exercise all models, including empty/single/multiple checkpoint
+        # tables, all strides and nonconsecutive stride subsets.
+        report["checkpoint_batches"]=[]
+        rng=random.Random(92173)
+        raw_file=root/"checkpoint.raw"
+        for k in (1,2,3,17,256,257):
+            for n in (257,4096,9001):
+                ids=list(range(k))+[rng.randrange(k) for _ in range(n-k)]
+                records=[(i%7,("[0,%d,0]"%i).encode()) for i in ids]
+                raw_file.write_bytes(b"".join(struct.pack("<II",sec,len(note))+note for sec,note in records))
+                binary_count,multi_count,comparisons=map(int,cli("--check-checkpoint-batch",raw_file)[0].split())
+                expected=(4,0,64) if k==2 else (0,4,32) if 3<=k<=256 else (0,0,0)
+                if (binary_count,multi_count,comparisons)!=expected:raise RuntimeError("batch model coverage")
+                report["checkpoint_batches"].append(dict(alphabet=k,notes=n,comparisons=comparisons))
+        raw_file.unlink()
         n=4096
         for case in ("ternary","mixed","unique"):
             folder=root/case;folder.mkdir()

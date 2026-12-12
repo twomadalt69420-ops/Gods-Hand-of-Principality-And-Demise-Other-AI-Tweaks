@@ -258,6 +258,39 @@ S compact_entropy_index(V binary_payload,std::size_t expected,unsigned stride){
     need(wire.size()<=max_block,"compact payload budget");
     CompactEntropyView checked(wire,expected);return wire;
 }
+std::vector<std::pair<S,S>> binary_checkpoint_batch(V payload,std::size_t expected,const std::vector<unsigned>& strides){
+    need(!strides.empty()&&strides.size()<=3&&expected>0&&expected<=max_block,"binary checkpoint batch extent");
+    for(std::size_t j=0;j<strides.size();++j)
+        need(valid_stride(strides[j])&&(!j||strides[j]>strides[j-1]),"binary checkpoint batch strides");
+    S data=unwrapped(payload);auto b=parse(data,expected);
+    const auto minimum=strides.front();
+    std::vector<Point> points;points.reserve(std::size_t((b.rows-1)/minimum));
+    verify_body(b,expected,[&](U i,const Point& q){if(i&&i%minimum==0)points.push_back(q);});
+    std::vector<std::pair<S,S>> result;result.reserve(strides.size());
+    for(unsigned stride:strides){
+        const U count=(b.rows-1)/stride,bits=count*b.width();
+        if(data.size()+8+(bits+7)/8>max_block){result.emplace_back();continue;}
+        S compact;put(compact,stride,4);put(compact,data.size(),4);compact+=data;
+        S adaptive=compact;U acc=0;unsigned used=0;
+        std::array<std::vector<U>,3> cols;
+        for(auto& col:cols)col.reserve(std::size_t(count));
+        for(U j=0;j<count;++j){
+            const auto& q=points.at(std::size_t((j+1)*(stride/minimum)-1));
+            acc|=packed_point(b,q)<<used;used+=b.width();
+            while(used>=8){compact.push_back(char(acc&255));acc>>=8;used-=8;}
+            cols[0].push_back(q.state);cols[1].push_back(q.pos-4);
+            if(b.ctx)cols[2].push_back(q.prev);
+        }
+        if(used)compact.push_back(char(acc));
+        if(count){adaptive+=encode_column(cols[0],L*256-1);adaptive+=encode_column(cols[1],b.stream.size()-4);
+            if(b.ctx)adaptive+=encode_column(cols[2],1);}
+        CompactEntropyView checked(compact,expected);
+        if(adaptive.size()>max_block)adaptive.clear();
+        else {CompactEntropyView verified(adaptive,expected,true);}
+        result.emplace_back(std::move(compact),std::move(adaptive));
+    }
+    return result;
+}
 S adaptive_entropy_index(V compact,std::size_t expected){
     CompactEntropyView checked(compact,expected);
     Cursor c{compact};const auto stride=unsigned(c.le(4));const auto n=c.le(4);

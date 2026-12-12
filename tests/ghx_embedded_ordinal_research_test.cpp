@@ -1,9 +1,43 @@
 #include "ghx/ghxo_research.hpp"
+#include "ghx/binary_entropy_research.hpp"
+#include "ghx/multisymbol_entropy_research.hpp"
+#include "ghx/indexed_multisymbol_entropy_research.hpp"
+#include "ghx/codec.hpp"
+#include <fstream>
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
 int main(int argc,char** argv){
     try{
+        if(argc==3&&std::string_view(argv[1])=="--check-checkpoint-batch"){
+            std::ifstream in(argv[2],std::ios::binary|std::ios::ate);auto size=in.tellg();
+            if(!in||size<=0||size>static_cast<std::streamoff>(ghx::max_block))throw std::runtime_error("raw extent");
+            std::string raw(static_cast<std::size_t>(size),'\0');in.seekg(0);
+            if(!in.read(raw.data(),static_cast<std::streamsize>(raw.size())))throw std::runtime_error("raw read");
+            const auto binary=ghx::research::binary_entropy_stored_candidates(raw);
+            const auto multi=ghx::research::multisymbol_entropy_stored_candidates(raw);
+            std::size_t count=0;
+            for(const auto& strides:std::vector<std::vector<unsigned>>{{256,1024,4096},{1024,4096},{256,4096},{4096}}){
+                for(const auto& model:binary){
+                    auto batch=ghx::research::binary_checkpoint_batch(model,raw.size(),strides);
+                    for(std::size_t j=0;j<strides.size();++j){
+                        auto compact=ghx::research::compact_entropy_index(model,raw.size(),strides[j]);
+                        auto adaptive=ghx::research::adaptive_entropy_index(compact,raw.size());
+                        if(batch[j].first!=compact||batch[j].second!=adaptive)throw std::runtime_error("binary checkpoint byte mismatch");
+                        count+=2;
+                    }
+                }
+                for(const auto& model:multi){
+                    auto batch=ghx::research::multisymbol_checkpoint_batch(raw,model,strides);
+                    for(std::size_t j=0;j<strides.size();++j){
+                        auto ref=ghx::research::indexed_multisymbol_from_models(raw,strides[j],{model});
+                        if(ref.size()!=1||batch[j]!=ref.front())throw std::runtime_error("multisymbol checkpoint byte mismatch");
+                        ++count;
+                    }
+                }
+            }
+            std::cout<<binary.size()<<' '<<multi.size()<<' '<<count<<'\n';return 0;
+        }
         if(argc>=8&&std::string_view(argv[1])=="--optimize-v2"){
             std::string_view mode=argv[5];if(mode!="minimum"&&mode!="force")throw std::runtime_error("invalid mode");
             std::vector<std::filesystem::path> sources;for(int j=7;j<argc;++j)sources.emplace_back(argv[j]);
