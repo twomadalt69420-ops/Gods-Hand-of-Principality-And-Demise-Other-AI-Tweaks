@@ -92,6 +92,7 @@ def main():
                 best=min(candidates,key=lambda c:c["total"])
                 if dict(winner,kind="candidate")!=best:raise RuntimeError("minimum or tie rule")
                 if dest.stat().st_size!=winner["total"]:raise RuntimeError("winner extent")
+                oracle_start=time.perf_counter()
                 for c in candidates:
                     trial=folder/"oracle.ghxo"
                     line=cli("--embed-v2",sources[c["source"]],trial,c["global_stride"],c["local_stride"],n,mode,c["page"])[0].split()
@@ -102,12 +103,13 @@ def main():
                         raise RuntimeError("physical candidate identity")
                     if c==best and trial.read_bytes()!=dest.read_bytes():raise RuntimeError("winner bytes differ")
                     trial.unlink()
+                oracle_seconds=time.perf_counter()-oracle_start
                 with v2.View(dest,n) as view:
                     for i in (0,255,256,n//2,n-1):
                         if view.record_at(i)!=records[i]:raise RuntimeError("winner inverse")
                 before=digest(dest);cli("--optimize-v2",dest,256,256,mode,n,*sources,ok=False)
                 if digest(dest)!=before or [digest(s) for s in sources]!=hashes:raise RuntimeError("source or destination mutated")
-                row=dict(case=case,mode=mode,elapsed_seconds=elapsed,winner=winner,candidates=candidates,reuse=stats)
+                row=dict(case=case,mode=mode,elapsed_seconds=elapsed,independent_seconds=oracle_seconds,winner=winner,candidates=candidates,reuse=stats)
                 report["rows"].append(row);print(json.dumps(row),flush=True);dest.unlink()
             # Same note count and skeleton, differing explicit records.
             changed=folder/"changed.json";data=src.read_bytes()

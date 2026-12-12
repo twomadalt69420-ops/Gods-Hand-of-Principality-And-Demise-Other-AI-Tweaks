@@ -106,9 +106,9 @@ std::vector<S> multisymbol_checkpoint_batch(V raw,V stored,const std::vector<uns
             if(ctx>1)wire+=encode_adaptive_checkpoint_column(selected[2],ctx-1);
         }
         if(wire.size()>max_block){result.emplace_back();continue;}
-        IndexedEntropyView checked(45,wire,raw.size());checked.verify(expected);
         result.push_back(std::move(wire));
     }
+    IndexedEntropyView::verify_multisymbol_family(result,raw.size(),expected);
     return result;
 }
 }

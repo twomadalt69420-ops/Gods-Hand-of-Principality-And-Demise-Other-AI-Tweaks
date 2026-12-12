@@ -4,6 +4,7 @@
 #include "ghx/indexed_multisymbol_entropy_research.hpp"
 #include "ghx/codec.hpp"
 #include <fstream>
+#include <openssl/evp.h>
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
@@ -29,6 +30,26 @@ int main(int argc,char** argv){
                 }
                 for(const auto& model:multi){
                     auto batch=ghx::research::multisymbol_checkpoint_batch(raw,model,strides);
+                    std::string hash(32,'\0');unsigned hash_size=0;
+                    if(EVP_Digest(raw.data(),raw.size(),reinterpret_cast<unsigned char*>(hash.data()),&hash_size,EVP_sha256(),nullptr)!=1||hash_size!=32)
+                        throw std::runtime_error("batch fixture digest");
+                    auto rejected=[&](const std::vector<std::string>& bad){
+                        bool threw=false;
+                        try{ghx::research::IndexedEntropyView::verify_multisymbol_family(bad,raw.size(),hash);}
+                        catch(const std::runtime_error&){threw=true;}
+                        if(!threw)throw std::runtime_error("invalid checkpoint family accepted");
+                    };
+                    if(batch.size()>1){
+                        auto bad=batch;bad.back().push_back('\0');rejected(bad);
+                        bad=batch;bad.back()=bad.front();rejected(bad);
+                        bad=batch;bad.back()[8]^=1;rejected(bad);
+                        // If there are checkpoint bytes, alter the serialized
+                        // table, not the entropy body or record digest.
+                        std::size_t body=0;
+                        for(unsigned x=0;x<4;++x)body|=std::size_t(static_cast<unsigned char>(bad.back()[4+x]))<<(8*x);
+                        bad=batch;
+                        if(bad.back().size()>8+body){bad.back().back()^=1;rejected(bad);}
+                    }
                     for(std::size_t j=0;j<strides.size();++j){
                         auto ref=ghx::research::indexed_multisymbol_from_models(raw,strides[j],{model});
                         if(ref.size()!=1||batch[j]!=ref.front())throw std::runtime_error("multisymbol checkpoint byte mismatch");

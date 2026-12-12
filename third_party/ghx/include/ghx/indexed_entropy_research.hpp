@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <cstdint>
+#include <vector>
 namespace ghx::research {
 class IndexedEntropyView {
 public:
@@ -18,6 +19,11 @@ public:
     struct Record {std::uint32_t section;std::string_view note;};
     using Visitor=std::function<void(const Record&)>;
     void verify(std::string_view sha256,const Visitor& visitor={});
+    // Validates a family of owned tag-45 payloads. The densest index is
+    // fully verified against raw SHA-256; every other body and checkpoint
+    // must match that verified model. Empty entries represent omitted candidates.
+    static void verify_multisymbol_family(const std::vector<std::string>& payloads,
+                                         std::size_t expected,std::string_view sha256);
     Record record_at(std::size_t ordinal) const;
     std::size_t rows() const;
     std::size_t stride() const;

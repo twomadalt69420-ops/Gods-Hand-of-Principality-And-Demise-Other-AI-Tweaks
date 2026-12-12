@@ -16,6 +16,8 @@ class CompactEntropyView {
     struct Impl;
     std::unique_ptr<Impl> p;
     friend class GhxoReader;
+    friend std::vector<std::pair<std::string,std::string>> binary_checkpoint_batch(
+        std::string_view,std::size_t,const std::vector<unsigned>&);
     // Private only: caller has checked the exact frame against the digest
     // retained during full verification of this same archive.
     CompactEntropyView(std::string_view,std::size_t,bool,bool authenticated);

@@ -284,9 +284,26 @@ std::vector<std::pair<S,S>> binary_checkpoint_batch(V payload,std::size_t expect
         if(used)compact.push_back(char(acc));
         if(count){adaptive+=encode_column(cols[0],L*256-1);adaptive+=encode_column(cols[1],b.stream.size()-4);
             if(b.ctx)adaptive+=encode_column(cols[2],1);}
-        CompactEntropyView checked(compact,expected);
+        // The generation replay above already verifies the canonical model,
+        // output extent and terminal state. Parse every emitted index using
+        // the decoder, and compare every serialized checkpoint against that
+        // replay. Do not repeat the same symbol stream for each wire.
+        auto verify_serialized=[&](V wire,bool is_adaptive){
+            CompactEntropyView checked(wire,expected,is_adaptive,true);
+            const auto& v=*checked.p;
+            Cursor header{v.wire};
+            need(header.le(4)==stride&&header.le(4)==data.size()&&
+                 header.take(data.size())==data&&v.body.rows==b.rows,"binary batch body identity");
+            for(U j=0;j<count;++j){
+                const auto actual=v.point(std::size_t(j));
+                const auto& reference=points.at(std::size_t((j+1)*(stride/minimum)-1));
+                need(actual.state==reference.state&&actual.pos==reference.pos&&
+                     actual.prev==(b.ctx?reference.prev:0),"binary batch checkpoint mismatch");
+            }
+        };
+        verify_serialized(compact,false);
         if(adaptive.size()>max_block)adaptive.clear();
-        else {CompactEntropyView verified(adaptive,expected,true);}
+        else verify_serialized(adaptive,true);
         result.emplace_back(std::move(compact),std::move(adaptive));
     }
     return result;

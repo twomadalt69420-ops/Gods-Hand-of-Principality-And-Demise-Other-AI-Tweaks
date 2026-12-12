@@ -232,6 +232,38 @@ IndexedEntropyView::IndexedEntropyView(unsigned tag,const std::filesystem::path&
     :impl_(std::make_unique<Impl>(tag,path,offset,length,expected)){}
 IndexedEntropyView::~IndexedEntropyView()=default;
 void IndexedEntropyView::verify(V digest,const Visitor& visitor){impl_->verify(digest,visitor);}
+void IndexedEntropyView::verify_multisymbol_family(const std::vector<std::string>& payloads,
+        std::size_t expected,V digest){
+    need(!payloads.empty()&&payloads.size()<=3&&expected>0&&expected<=max_block&&digest.size()==32,
+         "multisymbol family extent");
+    std::unique_ptr<IndexedEntropyView> reference;
+    V reference_body;std::size_t previous_stride=0;
+    for(const auto& payload:payloads){
+        if(payload.empty())continue;
+        IndexedEntropyView view(45,payload,expected);
+        auto& v=*view.impl_;
+        need(v.stride>previous_stride,"multisymbol family stride order");
+        previous_stride=v.stride;
+        Cursor c{v.payload};(void)c.get(4);auto size=c.get(4);auto body=c.take(std::size_t(size));
+        if(!reference){
+            view.verify(digest);
+            // Keep a separately owned, fully verified reference. Moving the
+            // implementation preserves the lifetime of every string view.
+            reference=std::unique_ptr<IndexedEntropyView>(new IndexedEntropyView(45,payload,expected));
+            reference->impl_.swap(view.impl_);
+            Cursor r{reference->impl_->payload};(void)r.get(4);auto n=r.get(4);reference_body=r.take(std::size_t(n));
+        }else{
+            const auto& r=*reference->impl_;
+            need(body==reference_body&&v.rows==r.rows&&v.stride%r.stride==0,"multisymbol family model mismatch");
+            for(std::size_t j=0;j<v.count;++j){
+                const auto actual=v.point(j);
+                const auto wanted=r.point((j+1)*(v.stride/r.stride)-1);
+                need(actual.x==wanted.x&&actual.pos==wanted.pos&&actual.prev==wanted.prev,
+                     "multisymbol family checkpoint mismatch");
+            }
+        }
+    }
+}
 void IndexedEntropyView::accept_authenticated_frame(){impl_->verified=true;}
 std::size_t IndexedEntropyView::rows()const{return impl_->rows;}
 std::size_t IndexedEntropyView::stride()const{return impl_->stride;}
