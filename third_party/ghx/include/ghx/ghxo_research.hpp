@@ -72,6 +72,9 @@ public:
     static V2Report embed_v2(const std::filesystem::path&,const std::filesystem::path&,
                             unsigned global_stride,unsigned local_stride,U budget=default_note_budget,
                             bool force_indexed=false,std::size_t page_rows=0);
+    // Strict version 3: every physical block must be tag54/GHE4.
+    static WriteReport embed_v3(const std::filesystem::path&,const std::filesystem::path&,
+                                unsigned global_stride,unsigned local_stride,U budget=default_note_budget);
     struct Candidate {std::size_t source_index,page_rows;unsigned global_stride,local_stride;V2Report report;};
 private:
     static std::vector<V2Report> embed_v2_batch(const std::filesystem::path& source,

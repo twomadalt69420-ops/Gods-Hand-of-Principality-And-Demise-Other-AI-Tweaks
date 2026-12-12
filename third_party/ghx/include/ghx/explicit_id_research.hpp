@@ -8,6 +8,8 @@
 #include <string_view>
 
 namespace ghx::research {
+// Encode one bounded exact record block as GHE4, or return empty if ineligible.
+std::string encode_explicit_ids(std::string_view raw,unsigned stride);
 // Immutable owned or mapped GHE1..4 payload. Record views remain valid
 // until destruction. Verification is linear; queries cache one ID page.
 class ExplicitIdView {

@@ -165,6 +165,12 @@ int main(int argc,char** argv){
             std::cerr<<"OPT "<<r.prefix_builds<<' '<<r.global_index_builds<<' '<<r.reused_prefixes<<' '<<r.avoided_prefix_bytes<<' '<<r.entropy_selection_passes<<' '<<r.repage_passes<<' '<<r.reused_frames<<' '<<r.model_generation_passes<<' '<<r.model_block_generations<<' '<<r.model_block_reuses<<' '<<r.verified_prefix_reuses<<' '<<r.avoided_record_visits<<' '<<r.verified_repage_reuses<<' '<<r.avoided_repage_record_visits<<'\n';
             return 0;
         }
+        if(argc==7&&std::string_view(argv[1])=="--embed-v3"){
+            auto r=ghx::research::GhxoReader::embed_v3(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),
+                static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]));
+            std::cout<<r.notes<<' '<<r.blocks<<' '<<r.prefix_bytes<<' '<<r.index_bytes<<' '<<r.total_bytes<<' '<<r.record_sha256<<'\n';
+            return 0;
+        }
         if((argc==8||argc==9)&&std::string_view(argv[1])=="--embed-v2"){
             auto r=ghx::research::GhxoReader::embed_v2(argv[2],argv[3],static_cast<unsigned>(std::stoul(argv[4])),static_cast<unsigned>(std::stoul(argv[5])),std::stoull(argv[6]),std::string_view(argv[7])=="force",argc==9?std::stoull(argv[8]):0);
             auto& a=r.archive;

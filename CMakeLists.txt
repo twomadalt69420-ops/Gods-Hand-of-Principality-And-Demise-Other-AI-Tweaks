@@ -263,10 +263,15 @@ if(GH_ENABLE_GHX)
     # Optional only for research builds; GHE4 mode 6 is rejected if absent.
     find_path(GHX_BROTLI_INCLUDE_DIR brotli/decode.h)
     find_library(GHX_BROTLI_DECODER_LIBRARY NAMES brotlidec)
+    find_library(GHX_BROTLI_ENCODER_LIBRARY NAMES brotlienc)
     if(GHX_BROTLI_INCLUDE_DIR AND GHX_BROTLI_DECODER_LIBRARY)
       target_include_directories(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_INCLUDE_DIR})
       target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_DECODER_LIBRARY})
       target_compile_definitions(ghx-embedded-ordinal-research-test PRIVATE GHX_EXPLICIT_BROTLI=1)
+      if(GHX_BROTLI_ENCODER_LIBRARY)
+        target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_ENCODER_LIBRARY})
+        target_compile_definitions(ghx-embedded-ordinal-research-test PRIVATE GHX_EXPLICIT_BROTLI_ENCODE=1)
+      endif()
     endif()
     add_executable(ghx-indexed-multisymbol-research-test
       tests/ghx_indexed_multisymbol_research_test.cpp

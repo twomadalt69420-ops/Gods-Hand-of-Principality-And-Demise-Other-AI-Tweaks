@@ -7,6 +7,10 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
+#include <unordered_map>
+#ifdef GHX_EXPLICIT_BROTLI_ENCODE
+#include <brotli/encode.h>
+#endif
 #include <vector>
 #include <zlib.h>
 #include <bzlib.h>
@@ -209,5 +213,126 @@ ExplicitIdView::Audit ExplicitIdView::audit() const {
     const auto& v=*impl_;need(v.verified,"unverified explicit audit");U packed=0;
     for(std::size_t p=0;p<v.pages;++p)packed+=(v.count(p)*v.width+7)/8;
     return {v.rows,U(v.rows)*v.width,packed,v.data.size(),v.directory.size(),le(v.wire.substr(20,4)),28};
+}
+
+namespace {
+using S=std::string;
+void put(S& s,U value,unsigned n){for(unsigned j=0;j<n;++j)s.push_back(char((value>>(8*j))&255));}
+S compress_single(unsigned mode,V raw){
+    need(!raw.empty()&&raw.size()<=max_block,"explicit encode extent");
+    if(mode==1||mode==2){
+        z_stream z{};need(deflateInit2(&z,9,Z_DEFLATED,mode==1?15:-15,8,Z_DEFAULT_STRATEGY)==Z_OK,"explicit deflate init");
+        S out(deflateBound(&z,static_cast<uLong>(raw.size())),'\0');
+        z.next_in=reinterpret_cast<Bytef*>(const_cast<char*>(raw.data()));z.avail_in=static_cast<uInt>(raw.size());
+        z.next_out=reinterpret_cast<Bytef*>(out.data());z.avail_out=static_cast<uInt>(out.size());
+        auto r=deflate(&z,Z_FINISH);auto n=z.total_out;deflateEnd(&z);
+        need(r==Z_STREAM_END,"explicit deflate encode");out.resize(n);return out;
+    }
+    if(mode==3){
+        unsigned n=static_cast<unsigned>(raw.size()+raw.size()/100+601);S out(n,'\0');
+        auto r=BZ2_bzBuffToBuffCompress(out.data(),&n,const_cast<char*>(raw.data()),static_cast<unsigned>(raw.size()),9,0,30);
+        need(r==BZ_OK,"explicit bzip encode");out.resize(n);return out;
+    }
+    if(mode==4){
+        lzma_options_lzma options{};need(!lzma_lzma_preset(&options,6),"explicit LZMA preset");options.dict_size=65536;
+        lzma_filter filters[]={{LZMA_FILTER_LZMA2,&options},{LZMA_VLI_UNKNOWN,nullptr}};
+        S out(lzma_stream_buffer_bound(raw.size()),'\0');std::size_t n=0;
+        auto r=lzma_raw_buffer_encode(filters,nullptr,reinterpret_cast<const uint8_t*>(raw.data()),raw.size(),
+             reinterpret_cast<uint8_t*>(out.data()),&n,out.size());
+        need(r==LZMA_OK,"explicit LZMA encode");out.resize(n);return out;
+    }
+    if(mode==5){
+        S out(ZSTD_compressBound(raw.size()),'\0');auto n=ZSTD_compress(out.data(),out.size(),raw.data(),raw.size(),19);
+        need(!ZSTD_isError(n),"explicit Zstd encode");out.resize(n);return out;
+    }
+#ifdef GHX_EXPLICIT_BROTLI_ENCODE
+    if(mode==6){
+        S out(BrotliEncoderMaxCompressedSize(raw.size()),'\0');auto n=out.size();
+        need(BrotliEncoderCompress(9,16,BROTLI_MODE_GENERIC,raw.size(),
+             reinterpret_cast<const uint8_t*>(raw.data()),&n,reinterpret_cast<uint8_t*>(out.data())),"explicit Brotli encode");
+        out.resize(n);return out;
+    }
+#endif
+    throw std::runtime_error("explicit encoder mode unavailable");
+}
+std::pair<unsigned,S> store_component(V raw){
+#ifdef GHX_EXPLICIT_BROTLI_ENCODE
+    constexpr unsigned limit=6;
+#else
+    constexpr unsigned limit=5;
+#endif
+    std::pair<unsigned,S> best{0,S(raw)};
+    auto offer=[&](unsigned mode,S candidate){
+        if(candidate.size()<best.second.size()||(candidate.size()==best.second.size()&&mode<best.first))
+            best={mode,std::move(candidate)};
+    };
+    for(unsigned inner=1;inner<=limit;++inner){
+        auto first=compress_single(inner,raw);
+        if(first.size()>=raw.size())continue;
+        offer(inner,first);
+        if(first.size()<=5)continue;
+        for(unsigned outer=1;outer<=limit;++outer)if(inner!=outer){
+            S second;put(second,first.size(),4);second+=compress_single(outer,first);
+            if(second.size()<first.size())offer(inner|(outer<<4),std::move(second));
+        }
+    }
+    need(component(4,best.first,best.second,raw.size())==raw,"explicit component inverse");
+    return best;
+}
+struct Packer {
+    S bytes;U acc=0;unsigned used=0;
+    void append(U value,unsigned width){
+        need(width>0&&width<=32&&value<(U(1)<<width),"explicit pack width");
+        acc|=value<<used;used+=width;
+        while(used>=8){bytes.push_back(char(acc&255));acc>>=8;used-=8;}
+    }
+    S finish(){if(used)bytes.push_back(char(acc));return std::move(bytes);}
+};
+}
+std::string encode_explicit_ids(V raw,unsigned stride){
+    need(!raw.empty()&&raw.size()<=max_block&&(stride==256||stride==1024||stride==4096||
+         stride==16384||stride==65536),"explicit source options");
+    Cursor c{raw};std::vector<S> keys;std::unordered_map<S,unsigned> lookup;
+    std::vector<std::uint16_t> ids;
+    while(c.pos<raw.size()){
+        S key(c.take(4));auto n=c.get(4);need(n>0&&n<=max_note,"explicit source note");
+        key.append(c.take(std::size_t(n)));auto it=lookup.find(key);
+        if(it==lookup.end()){
+            if(keys.size()==4096)return {};
+            unsigned id=unsigned(keys.size());keys.push_back(key);it=lookup.emplace(std::move(key),id).first;
+        }
+        ids.push_back(static_cast<std::uint16_t>(it->second));
+    }
+    const unsigned width=std::max(1u,bits(keys.size()-1));
+    S dictionary;for(const auto& key:keys){put(dictionary,key.size(),4);dictionary+=key;}
+    auto dict=store_component(dictionary);
+    S data;std::vector<U> offsets;
+    // Each page begins with a fresh bit accumulator; no run-length or
+    // multiplier operation exists in this record grammar.
+    // Reuse only an exact already encoded packed page within this block.
+    std::unordered_map<S,std::pair<unsigned,S>> cache;
+    std::size_t cache_bytes=0;constexpr std::size_t cache_limit=1u<<20;
+    for(std::size_t start=0;start<ids.size();start+=stride){
+        if(start)offsets.push_back(data.size());
+        Packer p;for(std::size_t j=start;j<std::min(ids.size(),start+stride);++j)p.append(ids[j],width);
+        auto packed=p.finish();auto found=cache.find(packed);
+        if(found!=cache.end()){data.push_back(char(found->second.first));data+=found->second.second;}
+        else{
+            auto stored=store_component(packed);
+            data.push_back(char(stored.first));data+=stored.second;
+            auto size=packed.size()+stored.second.size();
+            if(cache.size()<64&&size<=cache_limit-cache_bytes){cache_bytes+=size;cache.emplace(std::move(packed),std::move(stored));}
+        }
+        if(data.size()>max_block)return {};
+    }
+    Packer index;const auto offset_width=std::max(1u,bits(data.size()-1));
+    for(auto offset:offsets)index.append(offset,offset_width);
+    S wire="GHE4";put(wire,width,1);put(wire,dict.first,1);put(wire,keys.size(),2);
+    put(wire,ids.size(),4);put(wire,stride,4);put(wire,dictionary.size(),4);put(wire,dict.second.size(),4);put(wire,data.size(),4);
+    wire+=dict.second;wire+=index.finish();wire+=data;if(wire.size()>max_block)return {};
+    S digest(32,'\0');unsigned len=0;
+    need(EVP_Digest(raw.data(),raw.size(),reinterpret_cast<unsigned char*>(digest.data()),&len,EVP_sha256(),nullptr)==1&&len==32,"explicit source SHA");
+    ExplicitIdView v(wire,raw.size());v.verify(digest);need(v.rows()==ids.size()&&v.audit().logical_id_bits==ids.size()*U(width),"explicit encode audit");
+    return wire;
 }
 }

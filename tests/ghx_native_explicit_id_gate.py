@@ -68,7 +68,34 @@ def main():
                          explicit_ids=oracle["explicit_ids"],logical_id_bits=oracle["logical_id_bits"],
                          physical_bits_per_note=oracle["physical_bits_per_note"],queries=len(ordinals))
                 report["rows"].append(row);print(json.dumps(row),flush=True)
-                dest.unlink()
+                # Independently build a native physical wrapper. Exact raw
+                # and positive-width accounting must match; generic codec
+                # library versions can choose different compressed bytes.
+                native=folder/f"native-{stride}.ghxo"
+                fields=call("--embed-v3",archive,native,4096,stride,n)[0].split()
+                if int(fields[0])!=n or int(fields[4])!=native.stat().st_size or fields[5]!=expected:
+                    raise RuntimeError("native writer identity")
+                with v3.View(native,n) as view:
+                    actual_report=view.audit(expected)
+                    if actual_report["explicit_ids"]!=n or actual_report["logical_id_bits"]!=oracle["logical_id_bits"]:
+                        raise RuntimeError("native writer explicit coverage")
+                    if actual_report["width_counts"]!=oracle["width_counts"]:
+                        raise RuntimeError("native writer width parity")
+                    for i in ordinals:
+                        if view.record_at(i)!=(0,notes[i]):raise RuntimeError("Python native writer inverse")
+                audit=call("--audit-ghxo",native,n)
+                if int(audit[1].split()[1])!=n or int(audit[1].split()[2])!=oracle["logical_id_bits"]:
+                    raise RuntimeError("native writer audit")
+                before_native=digest(native)
+                call("--embed-v3",archive,native,4096,stride,n,ok=False)
+                if digest(native)!=before_native:raise RuntimeError("native writer overwrite")
+                rejected=folder/"reject-v3.ghxo"
+                call("--embed-v3",archive,rejected,4096,stride,n-1,ok=False)
+                if rejected.exists():raise RuntimeError("native writer failed publication")
+                report["rows"][-1].update(native_bytes=native.stat().st_size,
+                    native_bits_per_note=8*native.stat().st_size/n,byte_identical=digest(native)==digest(dest))
+                print(json.dumps(dict(native_writer=report["rows"][-1])),flush=True)
+                native.unlink();dest.unlink()
             dest=folder/"wrong-profile.ghxo"
             call("--embed-v2",archive,dest,4096,4096,n,"minimum")
             wire=dest.read_bytes();dest.write_bytes(wire[:-20]+struct.pack("<I",3)+wire[-16:])
