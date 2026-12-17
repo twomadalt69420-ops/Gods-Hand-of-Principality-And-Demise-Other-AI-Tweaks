@@ -1,4 +1,4 @@
-# GHX in the fork
+# GHX in Pulseforge Rewrite 2.8.0 (GHX)
 
 Ordinary builds include resident playback using the bundled libraries.
 The scanner accepts ordinary charts with a supported base revision below
@@ -11,7 +11,7 @@ For paging, editing and verified export to a fresh file, select the full
 desktop build. It takes precedence over the portable option.
 
 ```sh
-sudo apt-get install cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev
+sudo apt-get install cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev libbrotli-dev rapidjson-dev
 cmake -S . -B build/ghx -G Ninja -DGH_ENABLE_GHX=ON
 cmake --build build/ghx
 ```
@@ -20,6 +20,33 @@ The existing zstd library is reused. On Windows, equivalent CMake-visible
 ZLIB, BZip2, LibLZMA, OpenSSL and RapidJSON packages are required. The full
 build exports individual records. It rejects implicit multipliers and
 keeps the original source intact.
+
+## Converting physical notes
+
+In a full build, use `godshand --convert song.thr song.ghx` or
+`godshand --convert Chart.bin song.ghx` with a fresh destination.
+The converter hashes the original file, stages each note in source order,
+checks the source hash again and verifies the ordinary GHX against the
+staging file before publication. Keep the original for provenance.
+
+- FNC1 v2 and v3 columns are read in windows of 8,192 cells. V4 checks
+  the three streams and their CRCs. Every cell must represent one note.
+- THR reads one note file at a time, including filtered records and
+  standard exact lengths. Select a bundled chart with `song.thr#2`.
+  Haxe extras, inconsistent counts and unsupported fields fail the export.
+  Keep enough space for the staging JSON and final chart.
+- No implicit title, offset, count or format substitution is performed.
+
+## GHXS v10
+
+A full build opens a strict transport as read-only input. It stages the
+verified projection, restores the records into a temporary GHX file and
+uses the ordinary paged reader. Budget space for the projection and
+cache while validating and two cache copies during delivery. Set
+`GHX_MAX_ARCHIVE_BYTES` and `GHX_MAX_RECORD_BYTES` to tune the independent
+archive and record limits, each 8 GiB by default. Brotli input requires
+the Brotli decoder at build time. Keep the original GHXS as evidence.
+Validation reads all notes once before gameplay begins.
 
 ## Resident playback
 

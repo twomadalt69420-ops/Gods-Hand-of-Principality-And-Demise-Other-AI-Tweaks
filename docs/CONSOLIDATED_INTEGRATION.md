@@ -34,7 +34,7 @@ The following entries record the resolution of the ten overlaps between PRs #3 a
 - [x] Scanner and engine tests passed on `7cd75ad` (14/14 applicable CI jobs). Subsequent source changes require revalidation.
 - [x] Linux and Windows GHX builds, including ARM64, and the GHXO v6 cross-reader passed on `9222991f`. Repeat on the final revision. Apple validation remains manual.
 - [x] Add full-build GHXS v10 playback and read-only input in the editor.
-- [ ] Direct unit-record THR/FNC1 import is tracked separately.
+- [x] Import physical THR and FNC1 records in the full converter before gameplay merges equal notes.
 - [x] Retain the three input histories, including upstream 2.8.0.
 - [ ] Recheck CI before integrating these changes. Original 2.8.0 is a read-only test reference.
 
@@ -60,9 +60,7 @@ Reconciled the production block dispatcher with upstream. Codecs 35 and
 40 now reach the same reader as the existing paged game and editor.
 The fork keeps its explicit occurrence rules and additional encoder
 experiments. There is no grouped-score import or automatic migration.
-The native v6 workflow also checks the fixed GHX reference at `a16892bb`
-against the ordinary editor and botplay. This is separate from loading
-GHXO or GHXS in the game. Keep those items open until tested end to end.
+The native cross-reader workflow checks the pinned GHX reference against the ordinary editor and botplay. GHXO remains a research path. See the separate GHXS v10 playback test below.
 
 ## Export progress and cancellation
 
@@ -164,13 +162,12 @@ test driver. It lowers only the listed-writer threshold, then writes
 The fork must match the JSON arrays and play each tap separately. A short
 admission budget and a damaged second block must fail. This exercises the
 listed path without making a billion-note capacity claim. Keep the upstream grouped-score cache
-and implicit count conversion out of this check. Direct raw THR/FNC1
-import and native GHXS restoration require their own conformance cases.
+and implicit count conversion out of this check. Direct THR/FNC1 imports and native GHXS restoration have separate tests.
 
 ## GHXS v10 admission
 
 The transport, envelope and dictionary inverse come from GHX commit
-`63b9319ec52f5b9206cf0fe6eaacf124cb5ae6cb`. The fork shares its existing
+`c04bd896e88e652560db8dfb20eea2aede579691`. The fork shares its existing
 GHE4/5/6 decoder with the ordinal test. A prepared source owns the cache
 until all page readers and workers have finished. The input stays
 read-only and the editor still checks the original file hash on export.

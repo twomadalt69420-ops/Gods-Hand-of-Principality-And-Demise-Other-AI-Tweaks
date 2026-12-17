@@ -305,6 +305,8 @@ V10ProjectedIds read_ids(View frame, std::size_t pos, U rows, U raw, bool dense,
         require(!(static_cast<unsigned char>(directory.back()) >> (bits % 8)), "GHE6 directory padding");
 
     const bool literal = sn == literal_size;
+    // strict_columns_research.transform applies _rank only to uncompressed
+    // dictionaries with literal slots. One transport can mix both kinds.
     V10ProjectedIds result{static_cast<unsigned>(keys), width, stride, ranked && !mode && literal, {}};
     result.packed.reserve((rows * width + 7) / 8);
     std::array<bool, 4096> used{};
@@ -429,7 +431,7 @@ void walk_frames(ProjectionInput in, V10Projection& header, const V10FrameVisito
     }
     require(!in.left && seen == header.notes, "projected total or trailing bytes");
     const auto digest = ordered.finish();
-    if (visit) require(header.ordered_sha256 == as_bytes(digest), "replay digest mismatch");
+    if (!header.ordered_sha256.empty()) require(header.ordered_sha256 == as_bytes(digest), "replay digest mismatch");
     else header.ordered_sha256.assign(as_bytes(digest));
 }
 }
@@ -449,8 +451,10 @@ V10TransportHeader read_v10_transport(std::istream& source, U max_input_bytes, U
         });
 }
 
+enum class Delivery { verified, private_cache };
 static V10Projection project(std::istream& source, const V10ProjectionLimits& limits,
-                             const V10FrameVisitor& visitor, bool chart) {
+                             const V10FrameVisitor& visitor, bool chart,
+                             Delivery delivery = Delivery::verified) {
     V10Projection result{};
     with_verified_body(source, limits.wire_bytes, limits.body_bytes,
         [&](const V10TransportHeader& fields, std::FILE* file, U bytes) {
@@ -469,6 +473,12 @@ static V10Projection project(std::istream& source, const V10ProjectionLimits& li
             require(result.notes <= limits.max_notes && result.frames <= limits.max_frames &&
                     result.frames <= result.notes && bool(result.notes) == bool(result.frames) &&
                     result.frames <= in.left / 5, "projected counters or limit");
+            if (delivery == Delivery::private_cache) {
+                // This sink is internal and remains inaccessible until the
+                // entire chart, directory and manifest have passed.
+                walk_frames(in, result, visitor, &sections, limits.record_bytes);
+                return;
+            }
             // A bad final frame must not leak callbacks for a valid prefix.
             // Save the position without converting it to a possibly 32-bit long.
             std::fpos_t start{};
@@ -495,13 +505,16 @@ V10Projection read_v10_chart(std::istream& src, const V10ProjectionLimits& limit
 
 V10Projection restore_v10_ghx(std::istream& source, const V10ProjectionLimits& limits,
                               std::ostream& out, U max_output_bytes) {
+    const auto close = [](std::FILE* file) { std::fclose(file); };
+    std::unique_ptr<std::FILE, decltype(close)> cache(std::tmpfile(), close);
+    if (!cache) throw std::ios_base::failure("cannot open GHX cache scratch file");
     // Limit both the directory in memory and the private output on disk.
     U offset = 0;
     std::string directory;
     auto write = [&](View bytes) {
         require(bytes.size() <= max_output_bytes - offset, "GHX output budget");
-        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!out) throw std::ios_base::failure("GHX cache write");
+        if (std::fwrite(bytes.data(), 1, bytes.size(), cache.get()) != bytes.size())
+            throw std::ios_base::failure("GHX cache scratch write");
         offset += bytes.size();
     };
     auto u64 = [&](U v) {
@@ -515,7 +528,7 @@ V10Projection restore_v10_ghx(std::istream& source, const V10ProjectionLimits& l
         return h.finish();
     };
     auto begin = [&] { write(View("GHX1\1\0\0\0",8)); };
-    auto result = read_v10_chart(source, limits, [&](const V10Projection&, const V10ProjectedFrame& f) {
+    auto result = project(source, limits, [&](const V10Projection&, const V10ProjectedFrame& f) {
         if (!offset) begin();
         if (f.index) directory += ',';
         directory += std::to_string(offset);
@@ -533,7 +546,7 @@ V10Projection restore_v10_ghx(std::istream& source, const V10ProjectionLimits& l
         write(block);
         write(as_bytes(digest(f.records)));
         write(data);
-    });
+    }, true, Delivery::private_cache);
     if (!offset) begin();
     const auto manifest_offset = offset;
     const auto manifest = "{\"chart\":" + result.chart_json + ",\"notes\":" +
@@ -544,6 +557,16 @@ V10Projection restore_v10_ghx(std::istream& source, const V10ProjectionLimits& l
     u64(manifest_offset);
     u64(manifest.size());
     write(as_bytes(digest(manifest)));
+    if (std::fflush(cache.get()) != 0 || std::fseek(cache.get(), 0, SEEK_SET) != 0)
+        throw std::ios_base::failure("GHX cache scratch rewind");
+    ProjectionInput verified{cache.get(), offset};
+    std::string buf(chunk, '\0');
+    while (verified.left) {
+        const auto n = static_cast<std::size_t>(std::min<U>(verified.left, buf.size()));
+        verified.read(buf.data(), n);
+        out.write(buf.data(), static_cast<std::streamsize>(n));
+        if (!out) throw std::ios_base::failure("GHX cache write");
+    }
     out.flush();
     if (!out) throw std::ios_base::failure("GHX cache flush");
     return result;

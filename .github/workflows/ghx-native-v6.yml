@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: deatuamae67-crypto/GHX---Gods-Hand-Extreme-Chart
-          ref: 63b9319ec52f5b9206cf0fe6eaacf124cb5ae6cb
+          ref: c04bd896e88e652560db8dfb20eea2aede579691
           path: upstream-ghx
           persist-credentials: false
       - uses: actions/setup-python@v5

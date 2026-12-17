@@ -16,7 +16,9 @@ V10TransportHeader read_v10_transport(
 struct V10ProjectionLimits {
     std::uint64_t wire_bytes, body_bytes, max_notes, max_frames;
     std::size_t metadata_bytes, metadata_nodes;
-    std::uint64_t record_bytes = UINT64_MAX;
+    // Sum of restored records in the chart. Public visitors validate and
+    // replay that same chart. Set this explicitly for larger inputs.
+    std::uint64_t record_bytes = 128ull << 20;
 };
 struct V10Projection {
     V10TransportHeader transport;
@@ -51,7 +53,8 @@ V10Projection read_v10_projection(std::istream&, const V10ProjectionLimits&,
                                   const V10FrameVisitor& visitor = {});
 V10Projection read_v10_chart(std::istream&, const V10ProjectionLimits&,
                              const V10FrameVisitor& visitor = {});
-// A bounded, private revision-1 gameplay cache. Discard output on I/O failure.
+// Build a bounded revision-1 gameplay cache in private scratch space.
+// Output starts only after all checks pass. Discard output on I/O failure.
 V10Projection restore_v10_ghx(std::istream&, const V10ProjectionLimits&,
                               std::ostream&, std::uint64_t max_output_bytes);
 }

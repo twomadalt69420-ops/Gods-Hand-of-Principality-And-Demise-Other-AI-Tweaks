@@ -1627,9 +1627,29 @@ void testIutkCharts() {
                c.bpmAt(0) == 120);
         // Each note listed: the game stacks them, no compressed spam (issue #51).
         SCHECK(!c.compressedSpam && wrModeRefusal(c) == WrRefusal::kWrPlayable);
-        // The resident FNC1 projection groups equal notes. Until a raw
-        // FNC1 v2 importer exists, refuse that projection rather than expand it.
+#ifdef GH_ENABLE_GHX
+        // The physical importer sees both identical records before grouping.
+        SCHECK(convertChartFile(str(base / "v2.bin"), str(base / "v2.ghx")) == 0);
+        std::string skeleton;
+        StreamedNotes raw;
+        SCHECK(readGhxChart(str(base / "v2.ghx"), skeleton, raw, err) && raw.rawCount == 4 && raw.notes.size() == 4);
+        if (raw.notes.size()==4) {
+            SCHECK(raw.notes[0].time==500 && raw.notes[1].time==500 &&
+                   raw.notes[0].noteData()==4 && raw.notes[1].noteData()==4 &&
+                   raw.notes[2].noteData()==1 && raw.notes[3].noteData()==7 && raw.notes[3].time==1000);
+            for (const auto& n : raw.notes) SCHECK(n.stack==1);
+        }
+        SCHECK(convertChartFile(str(base / "v2.bin"), str(base / "v2.ghx")) != 0);
+        put(base / "tail.bin", f + "x");
+        SCHECK(!convertChart(str(base / "tail.bin"),str(base / "tail.ghx"),err) && !fs::exists(base / "tail.ghx"));
+        // A zero balanced by a two has a plausible total, but neither cell is a note.
+        const auto mixed = std::string("FNC1\3",5) + iutk::le32(2) + std::string("\2",1) +
+                           std::string(7+8+2+8,'\0') + std::string("\2",1) + std::string(7,'\0');
+        put(base / "mixed.bin", mixed);
+        SCHECK(!convertChart(str(base / "mixed.bin"),str(base / "mixed.ghx"),err) && !fs::exists(base / "mixed.ghx"));
+#else
         SCHECK(convertChartFile(str(base / "v2.bin"), str(base / "v2.ghx")) != 0 && !fs::exists(base / "v2.ghx"));
+#endif
         SCHECK(convertChartFile(str(base / "v2.bin"), str(base / "v2.ghc")) == 0);
         Chart g;
         SCHECK(loadChartFile(str(base / "v2.ghc"), "Normal", g, err) && g.notes.size() == 3 && g.playerNotes == Count(3) &&
@@ -1704,9 +1724,7 @@ void testIutkCharts() {
         const fs::path out = base / (std::string("spam") + ext);
         SCHECK(convertChartFile(str(base / "Chart.bin"), str(out)) != 0 && !fs::exists(out));
     }
-    // A .ghx lists every note: ten billion too (issue #124), each a record
-    // - each of them a note then. A .ghc asked for keeps them as they are:
-    // compressed spam (issue #118).
+    // A source cell carrying a multiplier cannot become individual GHX notes.
     {
         ChartConvertInfo ci;
         Chart back;
@@ -1770,6 +1788,18 @@ void testIutkCharts() {
     uint64_t total = 0;
     for (const auto& cl : cells) total += cl.count;
     put(base / "v4.bin", iutk::v4(cells, total));
+#ifdef GH_ENABLE_GHX
+    {
+        SCHECK(!convertChart(str(base / "v4.bin"),str(base / "many.ghx"),err) && !fs::exists(base / "many.ghx"));
+        auto unit = iutk::v4({{-100,1,1},{0,4,1},{0,5,1},{10,4,1},{10,5,1}},5);
+        put(base / "unit4.bin",unit);
+        ChartConvertInfo info;
+        SCHECK(convertChart(str(base / "unit4.bin"),str(base / "unit4.ghx"),err,&info) && info.notes==Count(5));
+        unit.back() ^= 1;
+        put(base / "corrupt4.bin",unit);
+        SCHECK(!convertChart(str(base / "corrupt4.bin"),str(base / "corrupt4.ghx"),err) && !fs::exists(base / "corrupt4.ghx"));
+    }
+#endif
     Chart c4;
     SCHECK(loadChartFile(str(base / "v4.bin"), "Normal", c4, err));
     SCHECK(c4.notes.size() == cells.size() && c4.rawNoteCount == Count(total));
@@ -3235,10 +3265,29 @@ void testThrCharts() {
     const SongEntry* e = byTitle(sc, "Thr Song");
     SCHECK(e && !e->autoChart && e->chartPaths.size() == 1 && endsWith(e->chartPaths[0], ".thr"));
     // Read into any other format, and made into a .thr again (2.5.0).
-    // The THR gameplay loader may aggregate identical source occurrences.
-    // Test round-trip through the count-preserving GHC path; a native raw
-    // THR importer is needed to preserve the original individual records.
+#ifdef GH_ENABLE_GHX
+    {
+        ChartConvertInfo info;
+        SCHECK(convertChart(str(base / "a.thr"),str(base / "a.ghx"),err,&info) && info.notes==Count(70003));
+        Chart individual;
+        SCHECK(loadChartFile(str(base / "a.ghx"),"Normal",individual,err) && individual.notes.size()==70003 &&
+               individual.playerNotes==r.playerNotes && individual.opponentNotes==r.opponentNotes &&
+               individual.events.size()==1 && std::fabs(individual.bpmAt(2001)-180)<1e-9);
+        if (individual.notes.size()==70003) {
+            SCHECK(individual.notes[1].length==750 && individual.notes[2].kind==kMine &&
+                   individual.notes.back().time==1500 && individual.countOf(individual.notes.back())==Count(1));
+        }
+        SCHECK(convertChart(str(base / "b.thr"),str(base / "b.ghx"),err,&info) && info.notes==Count(4));
+        Chart legacy;
+        SCHECK(loadChartFile(str(base / "b.ghx"),"Normal",legacy,err) && legacy.notes.size()==4 &&
+               legacy.notes[0].side==1 && legacy.notes[1].side==0 && legacy.notes[2].side==0 && legacy.notes[3].side==1);
+        put(base / "truncated.thr", zip({entry("strand-metadata.json", meta, 0), entry("notes/sections.bin",sections,0),
+                                       entry("notes/notes-00000.bin", notes.substr(0,notes.size()-1),0)}));
+        SCHECK(!convertChart(str(base / "truncated.thr"),str(base / "bad.ghx"),err) && !fs::exists(base / "bad.ghx"));
+    }
+#else
     SCHECK(convertChartFile(str(base / "a.thr"), str(base / "a.ghx")) != 0 && !fs::exists(base / "a.ghx"));
+#endif
     SCHECK(convertChartFile(str(base / "a.thr"), str(base / "a.ghc")) == 0 &&
            convertChartFile(str(base / "a.ghc"), str(base / "back.thr")) == 0);
     Chart back, back2;

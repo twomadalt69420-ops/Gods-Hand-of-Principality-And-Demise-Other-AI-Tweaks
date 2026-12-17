@@ -14,6 +14,8 @@
 #include "ghx/writer.hpp"
 #include "ghx_pages.hpp"
 #include "ghx_editor.hpp"
+#include "ghx_physical.hpp"
+#include "thr_chart.hpp"
 #endif
 #include <charconv>
 #include <locale>
@@ -321,6 +323,20 @@ OwnChartPlan planOwnChart(const std::string&,const StreamedNotes& sn){
     // Strict GHX never silently falls back to GHC or expands counts.
     return plan;
 }
+#ifdef GH_ENABLE_GHX
+bool writePhysicalGhx(const std::string& source,const std::string& path,PhysicalImport stage,std::string& err,GhxWriteStats* stats){
+    try {
+        std::string input=source;
+        int part=0;
+        if(stage==stageThrNotes)thrChartPath(source,input,part);
+        exportPhysicalGhx(ghxPath(input),ghxPath(path),[&](PhysicalGhx& sink){
+            std::string why;
+            if(!stage(source,sink,why))throw std::runtime_error(why);
+        },activeProgress,stats);
+        return true;
+    }catch(const std::exception& e){err=e.what();return false;}
+}
+#endif
 bool writeExplicitJsonGhx(const std::string& source,const std::string& path,std::string& err,GhxWriteStats* stats){
 #ifdef GH_ENABLE_GHX
     try{
