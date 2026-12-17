@@ -24,9 +24,7 @@
 #include "song_icons.hpp"
 #include "video.hpp"
 
-#ifndef GH_VERSION
-#define GH_VERSION "dev"  // set by CMake from project(VERSION)
-#endif
+#include "display_version.hpp"
 
 namespace gh {
 
@@ -153,9 +151,9 @@ private:
         const float blink = leaving_ ? (std::fmod(float(now) * 12.0f, 2.0f) < 1.0f ? 1.0f : 0.25f)
                                      : 0.55f + 0.45f * std::sin(float(now) * 3.5f);
         pf::text(a.touchMode ? "TAP TO BEGIN" : "PRESS ENTER TO BEGIN", 245, 380, 1.6f, gfx::fade(leaving_ ? p.title : p.accent, blink));
-        pf::text("v" GH_VERSION, 245, 412, 1.1f, p.muted);
+        pf::text("v" GH_DISPLAY_VERSION, 245, 412, 1.1f, p.muted);
         if (!a.mixer.audioOk()) pf::statusBar("No audio device found - the game will run silently", pf::kBad);
-        else pf::statusBar("Pulseforge Rewrite v" GH_VERSION "  //  " + std::string(platform::kName), pf::kGood);
+        else pf::statusBar("Pulseforge Rewrite v" GH_DISPLAY_VERSION "  //  " + std::string(platform::kName), pf::kGood);
         if (flash_ > 0) DrawRectangleRec({0, 0, gfx::W, gfx::H}, fade(p.title, flash_ * 0.35f));
         gfx::endCanvas();
     }
@@ -357,7 +355,7 @@ private:
         gfx::beginCanvas();
         pf::background(now);
         pf::title("MAIN MENU");
-        pf::hint("UP/DOWN select   ENTER accept   7 editors   ESC back   v" GH_VERSION);
+        pf::hint("UP/DOWN select   ENTER accept   7 editors   ESC back   v" GH_DISPLAY_VERSION);
         pf::volume();
         std::vector<std::string> rows;
         for (const MainEntry& e : items_) rows.push_back(std::string(i18n::trText(e.label)));
@@ -412,7 +410,7 @@ private:
             const float y = psychItemY(i) - scroll * itemFactor;
             pm::menuItem(e.psych, e.label, {gfx::W * 0.5f, y + sz.y * 0.5f}, on, alpha, now);
         }
-        pm::vcr("Pulseforge Rewrite v" GH_VERSION, 12, gfx::H - 44, 16);
+        pm::vcr("Pulseforge Rewrite v" GH_DISPLAY_VERSION, 12, gfx::H - 44, 16);
         pm::vcr("Friday Night Funkin' v0.2.8", 12, gfx::H - 24, 16);
         drawUpdateLine();
         gfx::endCanvas();
@@ -1322,7 +1320,7 @@ private:
             y += 13;
             if (y > 650) break;
         }
-        pf::statusBar(TextFormat("%d people and projects  //  Pulseforge Rewrite v%s", personCount(), GH_VERSION), pf::kGood);
+        pf::statusBar(TextFormat("%d people and projects  //  Pulseforge Rewrite v%s", personCount(), GH_DISPLAY_VERSION), pf::kGood);
         gfx::endCanvas();
     }
     static int personCount() {

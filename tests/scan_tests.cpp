@@ -3240,7 +3240,13 @@ void testThrCharts() {
         return p;
     };
     std::string sections = le(0x534C4254u, 4) + std::string(4, '\0') + f64(2) + std::string(16, '\0');
-    sections += sectionRec(2, true) + sectionRec(2, false);
+    // The second section begins after two beats despite the stored four.
+    // Its explicit start controls both the camera change and the new tempo.
+    auto first = sectionRec(2, true), second = sectionRec(2, false);
+    first.replace(16, 16, f64(120) + f64(4));
+    second.replace(0, 8, f64(1000));
+    second.replace(16, 16, f64(180) + f64(4));
+    sections += first + second;
     auto noteRec = [](double t, int data) { return f64(t) + f32(0) + le(uint32_t(data), 2) + le(0, 2); };
     std::string notes = le(0x4E4C4254u, 4) + std::string(4, '\0') + f64(4) + std::string(16, '\0');
     notes += noteRec(0, 0) + noteRec(100, 5) + noteRec(2000, 2) + noteRec(2100, 7);
@@ -3281,6 +3287,17 @@ void testThrCharts() {
         Chart legacy;
         SCHECK(loadChartFile(str(base / "b.ghx"),"Normal",legacy,err) && legacy.notes.size()==4 &&
                legacy.notes[0].side==1 && legacy.notes[1].side==0 && legacy.notes[2].side==0 && legacy.notes[3].side==1);
+        SCHECK(legacy.sections.size()==2 && legacy.sections[0].beats==2 && legacy.sections[1].timeMs==1000 &&
+               legacy.focusAt(999)==1 && legacy.focusAt(1000)==0 && legacy.bpmAt(999)==120 && legacy.bpmAt(1000)==180);
+        auto backwards = sections;
+        backwards.replace(32+40,8,f64(-1));
+        put(base / "backwards.thr", zip({entry("strand-metadata.json",meta,0),entry("notes/sections.bin",backwards,0),
+                                        entry("notes/notes-00000.bin", notes,0)}));
+        SCHECK(!convertChart(str(base / "backwards.thr"),str(base / "badtime.ghx"),err) && !fs::exists(base / "badtime.ghx"));
+        auto damaged = entry("notes/notes-00000.bin",notes,93);
+        damaged.crc ^= 1;
+        put(base / "badcrc.thr", zip({entry("strand-metadata.json",meta,0),entry("notes/sections.bin",sections,0),damaged}));
+        SCHECK(!convertChart(str(base / "badcrc.thr"),str(base / "badcrc.ghx"),err) && !fs::exists(base / "badcrc.ghx"));
         put(base / "truncated.thr", zip({entry("strand-metadata.json", meta, 0), entry("notes/sections.bin",sections,0),
                                        entry("notes/notes-00000.bin", notes.substr(0,notes.size()-1),0)}));
         SCHECK(!convertChart(str(base / "truncated.thr"),str(base / "bad.ghx"),err) && !fs::exists(base / "bad.ghx"));

@@ -33,7 +33,8 @@ staging file before publication. Keep the original for provenance.
   the three streams and their CRCs. Every cell must represent one note.
 - THR reads one note file at a time, including filtered records and
   standard exact lengths. Select a bundled chart with `song.thr#2`.
-  Haxe extras, inconsistent counts and unsupported fields fail the export.
+  For legacy timed sections the next section start determines the beat length.
+  Invalid timing, Haxe extras and inconsistent counts fail the export.
   Keep enough space for the staging JSON and final chart.
 - No implicit title, offset, count or format substitution is performed.
 

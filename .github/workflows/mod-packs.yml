@@ -20,7 +20,11 @@ jobs:
   packs:
     name: Build and upload mod packs
     # Integration forks must not publish the upstream mod catalogue on merge.
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise'
+    # Allow code-only integrations to preserve published assets unchanged.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.repository == 'deatuamae67-crypto/Gods-Hand-of-Principality-And-Demise' &&
+       !contains(github.event.head_commit.message, '[skip mod packs]'))
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:

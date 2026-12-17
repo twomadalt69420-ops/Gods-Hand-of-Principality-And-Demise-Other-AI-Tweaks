@@ -93,7 +93,9 @@ void unfilter(const uint8_t* src, uint8_t* dst, size_t records, size_t rec) {
 
 class Zip {
 public:
-    explicit Zip(const std::string& path) { ok_ = mz_zip_reader_init_file(&z_, path.c_str(), 0); }
+    explicit Zip(const std::string& path, bool strict = false) : strict_(strict) {
+        ok_ = mz_zip_reader_init_file(&z_, path.c_str(), 0);
+    }
     ~Zip() {
         if (ok_) mz_zip_reader_end(&z_);
     }
@@ -125,6 +127,12 @@ public:
             }
             return true;
         }
+        // miniz verifies normal entries. These two methods are decoded here.
+        auto verify = [&]() {
+            if (!strict_ || uint32_t(mz_crc32(MZ_CRC32_INIT, out.data(), out.size())) == st.m_crc32) return true;
+            err = std::string(st.m_filename) + ": CRC mismatch";
+            return false;
+        };
         if (st.m_method == kMethodZstd) {
             std::vector<uint8_t> packed(size_t(st.m_comp_size));
             if (!mz_zip_reader_extract_to_mem(&z_, mz_uint(index), packed.data(), packed.size(), MZ_ZIP_FLAG_COMPRESSED_DATA)) {
@@ -136,7 +144,7 @@ public:
                 err = std::string(st.m_filename) + ": damaged Zstandard data";
                 return false;
             }
-            return true;
+            return verify();
         }
         if (st.m_method == kMethodLzma) {  // threadripper's "LZMA" packing
             std::vector<uint8_t> packed(size_t(st.m_comp_size));
@@ -145,7 +153,7 @@ public:
                 err = std::string(st.m_filename) + ": damaged" + (err.empty() ? std::string() : " (" + err + ")");
                 return false;
             }
-            return true;
+            return verify();
         }
         err = std::string(st.m_filename) + " is packed in a way Pulseforge Rewrite does not know (method " + std::to_string(st.m_method) + ")";
         return false;
@@ -154,6 +162,7 @@ public:
 private:
     mz_zip_archive z_{};
     bool ok_ = false;
+    bool strict_ = false;
 };
 
 // Records to byte planes, the first 8 bytes as differences: what unfilter undoes.
@@ -331,7 +340,7 @@ static bool readThr(const std::string& chartPath, Chart& out, std::string& err, 
     std::string path;
     int partIndex = 0;
     thrChartPath(chartPath, path, partIndex);
-    Zip zip(path);
+    Zip zip(path, sink != nullptr);
     if (!zip.ok()) {
         err = path + " is not a .thr archive";
         return false;
@@ -529,8 +538,18 @@ static bool readThr(const std::string& chartPath, Chart& out, std::string& err, 
             const uint8_t* p = sec.data() + kHeader + i * kSecRec;
             const double t0 = rdf64(p), b = rdf64(p + 16), beats = rdf64(p + 24);
             const bool must = (rd32(p + 12) & kSecMustHit) != 0;
+            if (sink && (!std::isfinite(t0) || (i == 0 ? t0 != 0 : t0 <= out.sections.back().timeMs)))
+                return reject("timed sections must start at zero and increase");
             if (std::isfinite(t0)) {
                 const double at = std::max(0.0, t0);
+                if (sink && i) {
+                    // Legacy THR has absolute starts. Psych computes them
+                    // cumulatively, so the next start determines this length.
+                    auto& previous = out.sections.back();
+                    previous.beats = (at - previous.timeMs) * previous.bpm / 60000.0;
+                    if (!(previous.beats > 0) || !std::isfinite(previous.beats))
+                        return reject("unrepresentable timed section");
+                }
                 if (std::isfinite(b) && b > 0 && b != out.tempo.back().bpm) out.tempo.push_back({at, b, 0});
                 out.sections.push_back({at, must, false, false, std::isfinite(beats) && beats > 0 ? beats : 4.0, out.tempo.back().bpm, {}});
                 if (out.focus.empty() || out.focus.back().side != uint8_t(must)) out.focus.push_back({at, uint8_t(must ? 1 : 0)});

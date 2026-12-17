@@ -1,4 +1,4 @@
-name: Experimental GHX integration
+name: GHX integration and desktop packages
 on:
   push:
     paths:
@@ -78,7 +78,7 @@ jobs:
         run: |
           & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install zlib:x64-windows-static bzip2:x64-windows-static liblzma:x64-windows-static openssl:x64-windows-static rapidjson:x64-windows-static brotli:x64-windows-static
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Configure experimental game
+      - name: Configure full GHX game
         shell: pwsh
         run: |
           cmake -S . -B build/ghx -A x64 -DGH_ENABLE_GHX=ON -DGH_BUILD_TESTS=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
@@ -95,15 +95,14 @@ jobs:
       - run: build/ghx/Release/ghx-paged-play.exe build/ghx/fixtures/indexed.ghx --seek-ms 201 --page-records 1
       - run: python tests/ghx_section_gameplay_compare.py --bin build/ghx/Release/ghx-paged-play.exe --fixtures build/ghx/fixtures
       - run: build/ghx/Release/ghx-pages.exe build/ghx/fixtures/large.ghx 1000 1001 --page-records 511
-      - run: cmake --install build/ghx --config Release --prefix dist/GodsHand-GHX --component game
-      - run: Copy-Item build/ghx/Release/ghx-pages.exe dist/GodsHand-GHX/
-      - run: Copy-Item build/ghx/Release/ghx-edit.exe dist/GodsHand-GHX/
-      - run: Copy-Item build/ghx/Release/ghx-paged-play.exe dist/GodsHand-GHX/
-      - run: Copy-Item build/ghx/Release/ghx-graphical-play.exe dist/GodsHand-GHX/
+      - name: Verify installed windows-x64 tools and package the game
+        run: python tests/ghx_package.py windows-x64
       - uses: actions/upload-artifact@v4
         with:
-          name: GodsHand-GHX-windows-x64-experimental
-          path: dist/GodsHand-GHX
+          name: GodsHand-2.8.0-GHX-windows-x64
+          path: packages/
+          if-no-files-found: error
+          compression-level: 0
 
   graphical-linux:
     runs-on: ubuntu-24.04
@@ -111,7 +110,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libbrotli-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
-      - run: cmake --build build/ghx --target ghx-graphical-play godshand ghx-edit gh_tests --parallel 2
+      - run: cmake --build build/ghx --target ghx-graphical-play godshand ghx-edit ghx-pages ghx-paged-play gh_tests --parallel 2
       - run: ctest --test-dir build/ghx --output-on-failure
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
       - run: |
@@ -209,6 +208,14 @@ jobs:
           grep -F 'GHX_LUA_EXTERNAL_EVENT' build/ghx/psych.log
           grep -F '[ghx-paged] complete=1 loaded=5 resident_chart=0 peak_active=5 score=1400 misses=0' build/ghx/psych.log
 
+      - name: Verify installed linux-x64 tools and package the game
+        run: python3 tests/ghx_package.py linux-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GodsHand-2.8.0-GHX-linux-x64
+          path: packages/
+          if-no-files-found: error
+          compression-level: 0
       - name: Preserve graphical diagnostic logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -284,7 +291,7 @@ jobs:
         shell: pwsh
         run: cmake -S . -B build/ghx -A ARM64 -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=arm64-windows-static
       - name: Compile GHX-enabled game and native tests
-        run: cmake --build build/ghx --config Release --target godshand ghx_codec_test ghx_integration_test ghx_editor_test ghx_paged_gameplay_test --parallel 2
+        run: cmake --build build/ghx --config Release --target godshand ghx_codec_test ghx_integration_test ghx_editor_test ghx_paged_gameplay_test ghx-edit ghx-pages ghx-paged-play ghx-graphical-play --parallel 2
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -309,3 +316,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & build/ghx/Release/ghx_paged_gameplay_test.exe build/ghx/fixtures
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify installed linux-arm64 tools and package the game
+        if: matrix.family == 'linux'
+        run: python3 tests/ghx_package.py linux-arm64
+      - uses: actions/upload-artifact@v4
+        if: matrix.family == 'linux'
+        with:
+          name: GodsHand-2.8.0-GHX-linux-arm64
+          path: packages/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Verify installed windows-arm64 tools and package the game
+        if: matrix.family == 'windows'
+        run: python tests/ghx_package.py windows-arm64
+      - uses: actions/upload-artifact@v4
+        if: matrix.family == 'windows'
+        with:
+          name: GodsHand-2.8.0-GHX-windows-arm64
+          path: packages/
+          if-no-files-found: error
+          compression-level: 0

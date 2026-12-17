@@ -28,9 +28,7 @@
 #include "common.hpp"
 #include "rlgl.h"
 
-#ifndef GH_VERSION
-#define GH_VERSION "dev"  // set by CMake from project(VERSION)
-#endif
+#include "display_version.hpp"
 
 namespace gh {
 
@@ -3521,7 +3519,7 @@ void PlayState::drawWatermark() {
     if (!s.watermark || s.hideHud || showcase_ == kShowcaseAmz) return;  // Showcase AMZ: the notes alone (issue #85)
     // As the issue asked: "Gods Hand engine v.(version) (platform) edition", under
     // the engine's new name (issue #114).
-    static const std::string plain = std::string("Pulseforge Rewrite Engine v." GH_VERSION " ") + platform::kName + " Edition";
+    static const std::string plain = std::string("Pulseforge Rewrite Engine v." GH_DISPLAY_VERSION " ") + platform::kName + " Edition";
     const std::string text = s.wrMode ? plain + "  |  WR mode" : plain;
     const PsychUi& ui = psychUi();
     if (psych_ && ui.active() && ui.font()) ui.text(text, 2, gfx::H - 22, 16, fade(WHITE, 0.85f), -1, 1.0f);

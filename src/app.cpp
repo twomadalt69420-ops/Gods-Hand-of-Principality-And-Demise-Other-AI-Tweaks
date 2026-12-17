@@ -45,9 +45,7 @@ extern "C" {
 extern unsigned int GhAudioPeriodMs, GhAudioPeriods;
 }
 
-#ifndef GH_VERSION
-#define GH_VERSION "dev"  // set by CMake from project(VERSION)
-#endif
+#include "display_version.hpp"
 
 namespace gh {
 
@@ -872,7 +870,7 @@ void App::frame() {
         if (!id.empty()) {
             discord::Activity act;
             act.details = "In the menus";
-            act.largeText = "Pulseforge Rewrite v" GH_VERSION;
+            act.largeText = "Pulseforge Rewrite v" GH_DISPLAY_VERSION;
             state_->presence(act);
             discord::set(act);
         }
