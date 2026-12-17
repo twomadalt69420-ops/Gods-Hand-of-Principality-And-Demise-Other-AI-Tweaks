@@ -165,6 +165,17 @@ std::string dictionary_component(unsigned version,unsigned mode,V data,std::size
 }
 }
 
+std::string decode_explicit_bytes(unsigned mode, std::string_view data, std::size_t size) {
+    return single(mode, data, size);
+}
+
+std::string decode_ghe6_id_page(std::string_view page, std::size_t bits) {
+    need(page.size() >= 2 && bits > 0 && bits <= 65536u * 12u, "GHE6 page extent");
+    auto raw = component(6, static_cast<unsigned char>(page.front()), page.substr(1), (bits + 7) / 8);
+    padding(raw, bits);
+    return raw;
+}
+
 struct ExplicitIdView::Impl {
     std::string owned, dictionary, cached;
     std::unique_ptr<MappedPayload> mapped;
@@ -231,13 +242,14 @@ struct ExplicitIdView::Impl {
     V key(V bytes,std::size_t i) const {
         auto id=extract(bytes,i,width);need(id<keys.size(),"ID range");return keys[std::size_t(id)];
     }
-    void verify(V digest,const ExplicitIdView::Visitor& visitor){
+    void verify(V digest,const ExplicitIdView::Visitor& visitor, std::string* restored=nullptr,
+                const std::function<void(V)>& validate={}){
         verified=false;cached_page=std::numeric_limits<std::size_t>::max();
         verified_ids=verified_bits=verified_packed_bytes=verified_pages=0;
-        need(digest.size()==32,"digest extent");
+        need(restored || digest.size()==32,"digest extent");
         std::unique_ptr<EVP_MD_CTX,decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(),EVP_MD_CTX_free);
         need(bool(md) && EVP_DigestInit_ex(md.get(),EVP_sha256(),nullptr)==1,"SHA init");
-        auto hash=[&](V bytes){need(EVP_DigestUpdate(md.get(),bytes.data(),bytes.size())==1,"SHA update");};
+        auto hash=[&](V bytes){if(restored)restored->append(bytes);need(EVP_DigestUpdate(md.get(),bytes.data(),bytes.size())==1,"SHA update");};
         std::vector<bool> seen(keys.size(),false);std::size_t distinct=0,size=0;
         for(std::size_t p=0;p<pages;++p){auto bytes=page(p);
             verified_packed_bytes+=bytes.size();++verified_pages;
@@ -245,7 +257,7 @@ struct ExplicitIdView::Impl {
                 // Count a successfully extracted positive-width ID, not a
                 // header-derived note count or a dictionary occurrence count.
                 ++verified_ids;verified_bits+=width;
-                if(!seen[std::size_t(id)]){need(id==distinct,"first-use order");seen[std::size_t(id)]=true;++distinct;}
+                if(!seen[std::size_t(id)]){need(id==distinct,"first-use order");if(validate)validate(keys[std::size_t(id)].substr(4));seen[std::size_t(id)]=true;++distinct;}
                 auto k=keys[std::size_t(id)];auto note=k.substr(4);need(8+note.size()<=expected-size,"record budget");size+=8+note.size();
                 std::array<char,4> length{};for(unsigned j=0;j<4;++j)length[j]=char((note.size()>>(8*j))&255);
                 hash(k.substr(0,4));hash(V(length.data(),length.size()));hash(note);
@@ -256,13 +268,23 @@ struct ExplicitIdView::Impl {
              verified_bits==U(rows)*width && verified_pages==pages,"record extent");
         std::array<unsigned char,EVP_MAX_MD_SIZE> result{};unsigned len=0;
         need(EVP_DigestFinal_ex(md.get(),result.data(),&len)==1 && len==32,"SHA final");
-        need(V(reinterpret_cast<const char*>(result.data()),len)==digest,"record digest");verified=true;
+        if(!restored){
+            need(V(reinterpret_cast<const char*>(result.data()),len)==digest,"record digest");
+            verified=true;
+        }
     }
 };
 ExplicitIdView::ExplicitIdView(std::string payload,std::size_t expected):impl_(std::make_unique<Impl>(std::move(payload),expected)){}
 ExplicitIdView::ExplicitIdView(const std::filesystem::path& path,U offset,std::size_t length,std::size_t expected):impl_(std::make_unique<Impl>(path,offset,length,expected)){}
 ExplicitIdView::~ExplicitIdView()=default;
 void ExplicitIdView::verify(V digest,const Visitor& visitor){impl_->verify(digest,visitor);}
+std::string ExplicitIdView::restore_records(const std::function<void(V)>& validate) {
+    need(bool(validate), "missing note validator");
+    std::string result;
+    result.reserve(impl_->expected);
+    impl_->verify({}, {}, &result, validate);
+    return result;
+}
 ExplicitIdView::Record ExplicitIdView::record_at(std::size_t ordinal){
     auto& v=*impl_;need(v.verified && ordinal<v.rows,"unverified or invalid ordinal");
     auto k=v.key(v.page(ordinal/v.stride),ordinal%v.stride);return {std::uint32_t(le(k.substr(0,4))),k.substr(4)};

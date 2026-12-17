@@ -33,7 +33,8 @@ The following entries record the resolution of the ten overlaps between PRs #3 a
 - [x] Share the strict export transaction across the ordinary editor, SNIFF and converter. Validate progress, cancellation, space and no-overwrite behavior.
 - [x] Scanner and engine tests passed on `7cd75ad` (14/14 applicable CI jobs). Subsequent source changes require revalidation.
 - [x] Linux and Windows GHX builds, including ARM64, and the GHXO v6 cross-reader passed on `9222991f`. Repeat on the final revision. Apple validation remains manual.
-- [ ] Native GHXS v10 playback and raw individual THR/FNC1 import remain unfinished.
+- [x] Add full-build GHXS v10 playback and read-only input in the editor.
+- [ ] Direct unit-record THR/FNC1 import is tracked separately.
 - [x] Retain the three input histories, including upstream 2.8.0.
 - [ ] Recheck CI before integrating these changes. Original 2.8.0 is a read-only test reference.
 
@@ -121,7 +122,7 @@ paging, writer, and export controls. Both options can also be disabled.
 The core workflow exercises Unicode, decimal and codec checks and plays
 plain and indexed fixtures with duplicate notes. It also checks refusal of
 unsupported or damaged inputs and writing in the portable build. Native
-GHXS restoration and direct THR/FNC1 imports remain open.
+GHXS restoration is available in full builds. Direct THR/FNC1 imports are separate.
 
 ## Comparison with original 2.8.0 after the portable reader
 
@@ -165,3 +166,19 @@ admission budget and a damaged second block must fail. This exercises the
 listed path without making a billion-note capacity claim. Keep the upstream grouped-score cache
 and implicit count conversion out of this check. Direct raw THR/FNC1
 import and native GHXS restoration require their own conformance cases.
+
+## GHXS v10 admission
+
+The transport, envelope and dictionary inverse come from GHX commit
+`63b9319ec52f5b9206cf0fe6eaacf124cb5ae6cb`. The fork shares its existing
+GHE4/5/6 decoder with the ordinal test. A prepared source owns the cache
+until all page readers and workers have finished. The input stays
+read-only and the editor still checks the original file hash on export.
+Full builds accept `.ghxs` case-insensitively. A same-stem ordinary
+`.ghx` retains priority. The portable reader does not claim GHXS support.
+
+The cross-reader job compares twelve transports against the same source
+and ordinary GHX event digest. It checks every tap, export and temporary
+directory cleanup. A wrong body checksum and input, output or occurrence
+limits must prevent playback. The working archive is revision 1 and uses
+the ordinary temporal reader. The strict input remains the evidence.

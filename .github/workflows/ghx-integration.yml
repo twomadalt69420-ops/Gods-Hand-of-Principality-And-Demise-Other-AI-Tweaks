@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libbrotli-dev libssl-dev rapidjson-dev
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=OFF -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/ghx --target ghx-scale-generate ghx_codec_test ghx_integration_test ghx_editor_test ghx-edit ghx_page_test ghx-pages ghx-paged-play ghx_paged_gameplay_test gh_tests --parallel 2
       - run: python3 tests/ghx_fixtures.py build/ghx/fixtures
@@ -76,7 +76,7 @@ jobs:
       - name: Install GHX dependencies (static MSVC)
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install zlib:x64-windows-static bzip2:x64-windows-static liblzma:x64-windows-static openssl:x64-windows-static rapidjson:x64-windows-static
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install zlib:x64-windows-static bzip2:x64-windows-static liblzma:x64-windows-static openssl:x64-windows-static rapidjson:x64-windows-static brotli:x64-windows-static
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Configure experimental game
         shell: pwsh
@@ -109,7 +109,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
+      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libbrotli-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev xvfb xauth
       - run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build/ghx --target ghx-graphical-play godshand ghx-edit gh_tests --parallel 2
       - run: ctest --test-dir build/ghx --output-on-failure
@@ -230,7 +230,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Linux ARM64 dependencies
         if: matrix.family == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build zlib1g-dev libbz2-dev liblzma-dev libbrotli-dev libssl-dev rapidjson-dev libasound2-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libglu1-mesa-dev
       - name: Configure Linux ARM64
         if: matrix.family == 'linux'
         run: cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release
@@ -244,7 +244,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for formula in cmake ninja zlib bzip2 xz openssl@3 rapidjson; do
+          for formula in cmake ninja zlib bzip2 xz openssl@3 rapidjson brotli; do
             case "$formula" in
               cmake|ninja)
                 if command -v "$formula" >/dev/null 2>&1; then
@@ -272,12 +272,12 @@ jobs:
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
-          cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_QUIET=OFF "-DCMAKE_PREFIX_PATH=$(brew --prefix zlib);$(brew --prefix bzip2);$(brew --prefix xz);$(brew --prefix openssl@3);$(brew --prefix rapidjson)"
+          cmake -S . -B build/ghx -G Ninja -DGH_BUILD_GAME=ON -DGH_BUILD_TESTS=ON -DGH_ENABLE_GHX=ON -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_QUIET=OFF "-DCMAKE_PREFIX_PATH=$(brew --prefix zlib);$(brew --prefix bzip2);$(brew --prefix xz);$(brew --prefix openssl@3);$(brew --prefix rapidjson);$(brew --prefix brotli)"
       - name: Install Windows ARM64 dependencies
         if: matrix.family == 'windows'
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install zlib:arm64-windows-static bzip2:arm64-windows-static liblzma:arm64-windows-static openssl:arm64-windows-static rapidjson:arm64-windows-static
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install zlib:arm64-windows-static bzip2:arm64-windows-static liblzma:arm64-windows-static openssl:arm64-windows-static rapidjson:arm64-windows-static brotli:arm64-windows-static
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Configure Windows ARM64
         if: matrix.family == 'windows'

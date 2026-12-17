@@ -1,3 +1,4 @@
+#include "ghxs_source.hpp"
 #include "ghx_chart.hpp"
 #include <algorithm>
 #include <cctype>
@@ -28,6 +29,9 @@
 
 namespace gh {
 bool hasGhxExtension(const std::string& path) {
+#ifdef GH_ENABLE_GHX
+    if(isGhxsExtension(path))return true;
+#endif
     if(path.size()<4)return false;
     auto ext=path.substr(path.size()-4);
     for(char& c:ext)c=char(std::tolower(static_cast<unsigned char>(c)));
@@ -36,6 +40,13 @@ bool hasGhxExtension(const std::string& path) {
 #if defined(GH_ENABLE_GHX) || defined(GH_GHX_PORTABLE_READER)
 namespace {
 constexpr uint64_t residentBudget=10000000;
+uint64_t scanLimit() {
+#ifdef GH_ENABLE_GHX
+    return ghxDesktopAdmission().maxNotes;
+#else
+    return residentBudget;
+#endif
+}
 void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 std::filesystem::path utf8path(const std::string& path) {
     return std::filesystem::path(std::u8string(path.begin(),path.end()));
@@ -55,7 +66,8 @@ void member(std::string& out,std::string_view name,bool& first) {
 bool isGhxChart(const std::string& path) {
     if(!hasGhxExtension(path))return false;
     try{
-        ghx::Reader reader(utf8path(path));
+        PreparedGhxSource source(utf8path(path),isGhxsExtension(path)?scanLimit():residentBudget);
+        ghx::Reader reader(source.path());
 #ifdef GH_GHX_PORTABLE_READER
         // Do not hide a playable fallback chart with a file that needs paging.
         return reader.base_revision()<6 && reader.declared_notes()<=residentBudget;
@@ -67,7 +79,8 @@ bool isGhxChart(const std::string& path) {
 bool isResidentGhxAutoChart(const std::string& path) {
     if(!hasGhxExtension(path))return false;
     try {
-        ghx::Reader reader(utf8path(path));
+        PreparedGhxSource source(utf8path(path),residentBudget);
+        ghx::Reader reader(source.path());
         if(reader.base_revision()>=6 || reader.declared_notes()>residentBudget)return false;
         json::Document doc;
         if(!doc.parse(reader.manifest_json()))return false;
@@ -77,7 +90,8 @@ bool isResidentGhxAutoChart(const std::string& path) {
 ChartPeek peekGhxChart(const std::string& path) {
     ChartPeek pk;
     try {
-        ghx::Reader reader(utf8path(path));json::Document doc;
+        PreparedGhxSource source(utf8path(path),isGhxsExtension(path)?scanLimit():residentBudget);
+        ghx::Reader reader(source.path());json::Document doc;
         require(doc.parse(reader.manifest_json()),"invalid GHX manifest");
         const auto& song=songOf(doc);
         pk.song=doc.strOr(doc.get(song,"song"),doc.strOr(doc.get(song,"songName"),""));
@@ -88,7 +102,8 @@ ChartPeek peekGhxChart(const std::string& path) {
 }
 bool readGhxChart(const std::string& path,std::string& skeleton,StreamedNotes& sn,std::string& err,bool* autoChart) {
     try {
-        ghx::Reader reader(utf8path(path));
+        PreparedGhxSource source(utf8path(path),residentBudget);
+        ghx::Reader reader(source.path());
         require(reader.base_revision()<6,"section-paged GHX resident import not yet supported");
         // This import path holds the playable chart in memory.
         require(reader.declared_notes()<=residentBudget,"GHX exceeds resident gameplay limit (10 million notes)");
@@ -162,7 +177,8 @@ bool readGhxChart(const std::string& path,std::string& skeleton,StreamedNotes& s
     } catch(const std::exception& e){err=std::string("GHX: ")+e.what();return false;}
 }
 bool readGhxChartJson(const std::string& path,std::string& out){
-    try{ghx::Reader reader(utf8path(path));out=reader.chart_json();return true;}catch(...){return false;}
+    try{PreparedGhxSource source(utf8path(path),isGhxsExtension(path)?scanLimit():residentBudget);
+        ghx::Reader reader(source.path());out=reader.chart_json();return true;}catch(...){return false;}
 }
 bool loadGhxChart(const std::string& path,const std::string& difficulty,Chart& out,std::string& err,bool extraKeys){
     std::string skeleton;StreamedNotes sn;bool autoChart=false;

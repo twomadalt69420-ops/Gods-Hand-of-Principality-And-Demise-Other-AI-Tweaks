@@ -248,6 +248,27 @@ if(GH_ENABLE_GHX)
   add_library(ghx_reader STATIC third_party/ghx/src/codec.cpp third_party/ghx/src/binary_entropy_research.cpp third_party/ghx/src/reader.cpp third_party/ghx/src/temporal.cpp third_party/ghx/src/encoder.cpp third_party/ghx/src/writer.cpp third_party/ghx/src/import.cpp)
   target_include_directories(ghx_reader PUBLIC third_party/ghx/include PRIVATE ${GH_RAPIDJSON_INCLUDE_DIR})
   target_link_libraries(ghx_reader PRIVATE Threads::Threads ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA OpenSSL::Crypto gh_zstd)
+  # Both paged gameplay and the ordinal tests use this one explicit reader.
+  target_sources(ghx_reader PRIVATE
+    third_party/ghx/src/strict_transport.cpp third_party/ghx/src/strict_envelope.cpp
+    third_party/ghx/src/mapped_payload_research.cpp third_party/ghx/src/explicit_id_research.cpp)
+  find_path(GHX_BROTLI_INCLUDE_DIR brotli/decode.h)
+  find_library(GHX_BROTLI_DECODER_LIBRARY NAMES brotlidec brotlidec-static brotlidec_static libbrotlidec)
+  find_library(GHX_BROTLI_COMMON_LIBRARY NAMES brotlicommon brotlicommon-static brotlicommon_static libbrotlicommon)
+  if(GHX_BROTLI_INCLUDE_DIR AND GHX_BROTLI_DECODER_LIBRARY AND GHX_BROTLI_COMMON_LIBRARY)
+    target_include_directories(ghx_reader PRIVATE ${GHX_BROTLI_INCLUDE_DIR})
+    target_link_libraries(ghx_reader PRIVATE ${GHX_BROTLI_DECODER_LIBRARY} ${GHX_BROTLI_COMMON_LIBRARY})
+    target_compile_definitions(ghx_reader PRIVATE GHX_EXPLICIT_BROTLI=1)
+    if(GH_GHX_BINARY_ENTROPY_RESEARCH)
+      find_library(GHX_BROTLI_ENCODER_LIBRARY NAMES brotlienc brotlienc-static brotlienc_static libbrotlienc)
+      if(GHX_BROTLI_ENCODER_LIBRARY)
+        target_link_libraries(ghx_reader PRIVATE ${GHX_BROTLI_ENCODER_LIBRARY} ${GHX_BROTLI_COMMON_LIBRARY})
+        target_compile_definitions(ghx_reader PRIVATE GHX_EXPLICIT_BROTLI_ENCODE=1)
+      endif()
+    endif()
+  else()
+    message(STATUS "Brotli unavailable. GHXS files using Brotli will be refused.")
+  endif()
   if(GH_GHX_BINARY_ENTROPY_RESEARCH)
     # Share the tag 40 implementation with the ordinary game reader.
     add_executable(ghx-binary-entropy-research-test
@@ -266,23 +287,8 @@ if(GH_ENABLE_GHX)
       third_party/ghx/src/compact_entropy_index_research.cpp
       third_party/ghx/src/multisymbol_entropy_research.cpp
       third_party/ghx/src/indexed_multisymbol_entropy_research.cpp
-      third_party/ghx/src/indexed_entropy_research.cpp
-      third_party/ghx/src/mapped_payload_research.cpp
-      third_party/ghx/src/explicit_id_research.cpp)
+      third_party/ghx/src/indexed_entropy_research.cpp)
     target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ghx_reader OpenSSL::Crypto ZLIB::ZLIB BZip2::BZip2 LibLZMA::LibLZMA gh_zstd)
-    # Optional only for research builds; GHE4 mode 6 is rejected if absent.
-    find_path(GHX_BROTLI_INCLUDE_DIR brotli/decode.h)
-    find_library(GHX_BROTLI_DECODER_LIBRARY NAMES brotlidec)
-    find_library(GHX_BROTLI_ENCODER_LIBRARY NAMES brotlienc)
-    if(GHX_BROTLI_INCLUDE_DIR AND GHX_BROTLI_DECODER_LIBRARY)
-      target_include_directories(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_INCLUDE_DIR})
-      target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_DECODER_LIBRARY})
-      target_compile_definitions(ghx-embedded-ordinal-research-test PRIVATE GHX_EXPLICIT_BROTLI=1)
-      if(GHX_BROTLI_ENCODER_LIBRARY)
-        target_link_libraries(ghx-embedded-ordinal-research-test PRIVATE ${GHX_BROTLI_ENCODER_LIBRARY})
-        target_compile_definitions(ghx-embedded-ordinal-research-test PRIVATE GHX_EXPLICIT_BROTLI_ENCODE=1)
-      endif()
-    endif()
     add_executable(ghx-indexed-multisymbol-research-test
       tests/ghx_indexed_multisymbol_research_test.cpp
       third_party/ghx/src/indexed_multisymbol_entropy_research.cpp

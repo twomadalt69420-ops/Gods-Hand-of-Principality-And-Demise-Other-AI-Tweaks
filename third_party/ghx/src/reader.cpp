@@ -376,6 +376,25 @@ void note_shape(V data,NoteScratch& scratch) {
 }
 }
 void validate_note_json(V data) { NoteScratch scratch;note_shape(data,scratch); }
+std::vector<bool> chart_section_layout(V data, std::size_t max_nodes) {
+    auto root = parse(data, max_nodes);
+    const auto& sections = root.at("song").at("notes");
+    check(sections.type == Node::Array, "invalid projected sections");
+    std::vector<bool> result;
+    result.reserve(sections.array.size());
+    for (const auto& section : sections.array) {
+        check(section.type == Node::Object, "invalid projected section");
+        const auto it = section.object.find("sectionNotes");
+        const bool present = it != section.object.end();
+        check(!present || (it->second.type == Node::Array && it->second.array.empty()),
+              "nonempty projected notes");
+        result.push_back(present);
+    }
+    return result;
+}
+void validate_json_object(V data,std::size_t max_nodes) {
+    check(max_nodes && parse(data,max_nodes).type==Node::Object,"expected bounded JSON object");
+}
 void validate_json_value(V data) { (void)parse(data); }
 namespace {
 void event_shape(const Node& n) {

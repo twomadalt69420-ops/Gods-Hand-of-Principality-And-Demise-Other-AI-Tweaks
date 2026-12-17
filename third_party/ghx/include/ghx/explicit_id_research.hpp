@@ -35,6 +35,8 @@ std::string encode_explicit_ids(std::string_view raw,unsigned stride,bool adapti
 std::string compact_explicit_header(std::string_view parent,std::string_view raw);
 // Immutable owned or mapped GHE1..6 payload. Record views remain valid
 // until destruction. Verification is linear; queries cache one ID page.
+std::string decode_explicit_bytes(unsigned mode, std::string_view data, std::size_t size);
+std::string decode_ghe6_id_page(std::string_view page, std::size_t bits);
 class ExplicitIdView {
 public:
     struct Record { std::uint32_t section; std::string_view note; };
@@ -46,6 +48,7 @@ public:
     ExplicitIdView& operator=(const ExplicitIdView&) = delete;
     using Visitor = std::function<void(const Record&)>;
     void verify(std::string_view digest, const Visitor& visitor = {});
+    std::string restore_records(const std::function<void(std::string_view)>& validate);
     Record record_at(std::size_t ordinal);
     std::size_t rows() const noexcept;
     std::size_t stride() const noexcept;

@@ -3,19 +3,22 @@
 #include <utility>
 #ifdef GH_ENABLE_GHX
 #include "ghx/temporal.hpp"
+#include "ghxs_source.hpp"
 #include <filesystem>
 #endif
 
 namespace gh {
 #ifdef GH_ENABLE_GHX
 struct GhxPageSource::Impl {
+    PreparedGhxSource prepared;
     ghx::TemporalReader reader;
     ghx::PagePosition position;
     std::string begin,end;
     ghx::QueryMode mode=ghx::QueryMode::starts;
     bool ready=false;
     Impl(const std::string& path,GhxPageOptions o,const GhxAdmissionVisitor& admission,const GhxMetadataVisitor& metadata,const GhxSectionPageVisitor& sections):
-        reader(std::filesystem::path(std::u8string(path.begin(),path.end())),
+        prepared(std::filesystem::path(std::u8string(path.begin(),path.end())),o.maxNotes),
+        reader(prepared.path(),
                ghx::StreamingOptions{o.maxNotes,o.cacheBytes,o.indexBytes,false,o.workers,true,o.validationWorkers,o.validationBufferBytes},{},
                admission?ghx::AddressedVisitor([&](size_t block,uint64_t row,size_t offset,const ghx::NoteRecord& n){admission({block,row,false,offset},n.section,n.json);}):ghx::AddressedVisitor{},metadata,sections) {
         if(!reader.fully_verified())throw std::runtime_error("GHX page index not verified");

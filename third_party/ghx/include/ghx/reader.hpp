@@ -20,6 +20,8 @@ struct NoteRecord {
 };
 // Validate a single JSON note array without numeric rounding.
 void validate_note_json(std::string_view);
+std::vector<bool> chart_section_layout(std::string_view, std::size_t);
+void validate_json_object(std::string_view, std::size_t);
 void validate_json_value(std::string_view);
 void validate_event_json(std::string_view);
 void validate_events_json(std::string_view);

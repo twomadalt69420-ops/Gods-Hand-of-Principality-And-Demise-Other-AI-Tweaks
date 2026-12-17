@@ -1,3 +1,4 @@
+#include "ghxs_source.hpp"
 #include "ghx_editor.hpp"
 #include "ghx_chart.hpp"
 #include "ghx/reader.hpp"
@@ -217,6 +218,7 @@ struct GhxEditor::Impl {
     fs::path path;
     GhxEditOptions opts;
     std::array<uint8_t,32> sourceHash;
+    PreparedGhxSource prepared;
     ghx::Reader reader;
     GhxPageSource pages;
     std::string chart;
@@ -265,7 +267,7 @@ struct GhxEditor::Impl {
     std::list<Transaction> undos,redos;
     size_t historyUsed=0;
     Impl(const fs::path& p,GhxEditOptions o)
-      :path(p),opts(o),sourceHash(fileHash(p)),reader(p),pages(utf8(p),o.reader),chart(skeleton(reader.manifest_json())) {
+      :path(p),opts(o),sourceHash(fileHash(p)),prepared(p,o.reader.maxNotes),reader(prepared.path()),pages(utf8(prepared.path()),o.reader),chart(skeleton(reader.manifest_json())) {
         require(o.maxEdits>0&&o.editBytes>0,"invalid edit budget");
         require(reader.declared_notes()==pages.notes()&&sourceHash==fileHash(path),"source changed during admission");
         json::Document doc;require(doc.parse(chart),"unsupported chart metadata");
@@ -652,6 +654,7 @@ GhxEditReport GhxEditor::save(const fs::path& dest,ghx::WriterOptions options,bo
     auto& p=*impl_;
     require(!fs::exists(fs::symlink_status(dest)),"destination already exists");
     savePhase(control,GhxSavePhase::preparing);saveSpace(dest,control);
+    require(!isGhxsExtension(utf8(dest)), "GHXS is read-only. Save a separate .ghx file");
     require(fileHash(p.path,control)==p.sourceHash,"source changed before save");
     GhxEditReport report;report.original=count();
     uint64_t expectedCount=report.original;
