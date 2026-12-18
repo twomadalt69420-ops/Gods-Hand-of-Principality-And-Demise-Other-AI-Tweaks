@@ -10,6 +10,7 @@
 #include "count_charts.hpp"
 #if defined(GH_ENABLE_GHX) || defined(GH_GHX_PORTABLE_READER)
 #include "ghx/reader.hpp"
+#include "ghx_gameplay_note.hpp"
 #ifdef GH_ENABLE_GHX
 #include "ghx/writer.hpp"
 #include "ghx_pages.hpp"
@@ -150,27 +151,12 @@ bool readGhxChart(const std::string& path,std::string& skeleton,StreamedNotes& s
             }
         };
         sn.notes.reserve(static_cast<size_t>(reader.declared_notes()));
+        json::Document noteDoc;
         auto count=reader.visit_all([&](const ghx::NoteRecord& record) {
             advance(size_t(record.section)+1);
-            json::Document note;
-            require(note.parse(record.json),"invalid GHX note JSON");
-            const auto& n=note.root();
-            require(n.type==json::Type::Array && note.size(n)>=3 && note.size(n)<=4,
-                    "unsupported GHX note fields (gameplay supports three or four)");
-            double time=note.at(n,0).num,lane=note.at(n,1).num,length=note.at(n,2).num;
-            require(std::isfinite(time) && std::isfinite(lane) && lane>=0 && lane<kNoteDataValues &&
-                    std::floor(lane)==lane && std::isfinite(length) && length>=0 &&
-                    length<=std::numeric_limits<float>::max(),"GHX note outside engine gameplay numeric range");
-            require(length==0 || float(length)>0,"GHX sustain below gameplay float range");
-            std::string type;bool alt=false;
-            if(note.size(n)==4) {
-                const auto& t=note.at(n,3);
-                if(t.type==json::Type::String)type=note.str(t);
-                else if(t.type==json::Type::Bool)alt=t.b;
-                else require(t.type==json::Type::Null,"unsupported GHX note type");
-            }
-            if(!type.empty())require(sn.typeIndex(type)!=0,"too many GHX note types");
-            builder.addCount(time,int(lane),length,type,Count(1),alt);
+            const auto note=ghx_detail::parseRecord(record.json,noteDoc);
+            if(!note.type.empty())require(sn.typeIndex(note.type)!=0,"too many GHX note types");
+            builder.addCount(note.time,note.lane,note.length,note.type,Count(1),note.alt);
         },residentBudget);
         advance(doc.size(*sections));builder.finish();
         require(sn.notes.size()==count && sn.rawCount==count,"GHX record count changed during import");

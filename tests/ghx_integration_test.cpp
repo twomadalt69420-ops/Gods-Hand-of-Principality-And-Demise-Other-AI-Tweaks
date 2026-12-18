@@ -1,4 +1,5 @@
 #include "ghx_chart.hpp"
+#include "ghx_gameplay_note.hpp"
 #include "count_charts.hpp"
 #include "session.hpp"
 #include "song_scan.hpp"
@@ -9,8 +10,34 @@
 
 using namespace gh;
 static void check(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
+static void checkGameplayNotes() {
+    using namespace gh::ghx_detail;
+    GameplayNote note;
+    check(integerTriplet("[999999999999999,2047,42]", note) &&
+          note.time == 999999999999999.0 && note.lane == 2047 && note.length == 42,
+          "large integer triplet changed");
+    for (const char* value : {"[1000000000000000,0,0]", "[01,0,0]", "[1,2.0,0]",
+                              "[1,2,]", "[1,2,0]x]", "[1,2,0,true]", "[1,2048,0]"})
+        check(!integerTriplet(value,note), "unexpected compact gameplay path");
+    json::Document scratch;
+    const auto typed = parseRecord(R"([1.25,7,3e-1,"Hurt Note"])", scratch);
+    const auto alt = parseRecord("[12,2,0,true]", scratch);
+    const auto plain = parseRecord("[12,2,0]", scratch);
+    const auto escaped = parseRecord(R"([12,2,0,"A\u0042"])", scratch);
+    check(typed.type == "Hurt Note" && typed.time == 1.25 && typed.length == 0.3 &&
+          alt.alt && alt.type.empty() && !plain.alt && plain.type.empty() && escaped.type == "AB",
+          "typed notes or scratch lifetime changed");
+    for (const char* value : {"[1,2048,0]", "[1,-1,0]", "[1,1,-1]", "[1,1,1e-60]",
+                              "[1,1,1e50]", "[1,1,0,{}]", "[1,1,0,true,null]"}) {
+        bool refused=false;
+        try { (void)parseRecord(value, scratch); }
+        catch (const std::runtime_error&) { refused=true; }
+        check(refused, "invalid gameplay record admitted");
+    }
+}
 int main(int argc,char** argv) {
     try {
+        checkGameplayNotes();
         check(argc==5,"expected valid plain, indexed compact, corrupt and unsupported fixtures");
         for(int i=1;i<=2;++i) {
             Chart c;std::string err;

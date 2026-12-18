@@ -123,9 +123,10 @@ S xz(V input,std::uint32_t preset) {
         reinterpret_cast<std::uint8_t*>(out.data()),&n,out.size());
     check(r==LZMA_OK,"XZ compression failed");out.resize(n);return out;
 }
-S raw_lzma(V input,std::uint32_t preset) {
+S raw_lzma(V input,std::uint32_t preset,int lc=-1) {
     lzma_options_lzma opts{};check(!lzma_lzma_preset(&opts,preset),"invalid raw LZMA2 preset");
     opts.dict_size=detail::raw_dictionary(input.size());
+    if(lc>=0){opts.lc=static_cast<unsigned>(lc);opts.lp=0;opts.pb=0;}
     lzma_filter filters[]={{LZMA_FILTER_LZMA2,&opts},{LZMA_VLI_UNKNOWN,nullptr}};
     S out(lzma_stream_buffer_bound(input.size()),'\0');std::size_t n=0;
     auto r=lzma_raw_buffer_encode(filters,nullptr,
@@ -918,6 +919,7 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
     const bool higher=profile==CompressionProfile::absolute;
     if(profile==CompressionProfile::v38_absolute)profile=CompressionProfile::absolute;
     auto best=choose(raw,profile,true);
+    const bool filtered_deflate=(profile==CompressionProfile::balanced || profile==CompressionProfile::maximum);
     auto offer=[&](unsigned id,S payload) {
         if(!payload.empty() && (payload.size()<best.payload.size() ||
            (payload.size()==best.payload.size() && id<best.codec))) best={id,std::move(payload)};
@@ -935,10 +937,29 @@ EncodedBlock encode_block(V raw,CompressionProfile profile) {
             }catch(const std::runtime_error&){}
         }
     };
+    if(filtered_deflate)offer(1,deflate_bytes(raw,9,Z_FILTERED));
     if(profile!=CompressionProfile::fast) {
         auto filtered=filter(raw);
         if(!filtered.empty() && filtered.size()<=max_block) {
             auto f=choose(filtered,profile,false,false);
+            if(filtered_deflate){
+                S payload;
+                le(payload,filtered.size());
+                payload+=deflate_bytes(filtered,9,Z_FILTERED);
+                offer(4,std::move(payload));
+            }
+            // Short predictive columns often have few distinct literals.
+            // Compare complete codec 21 payloads, including the mode and size.
+            if((profile==CompressionProfile::maximum || higher) && filtered.size()<=(256u<<10)){
+                for(int lc:{1,0}){
+                    auto packed=raw_lzma(filtered,6u|LZMA_PRESET_EXTREME,lc);
+                    if(packed.empty())continue;
+                    S payload(1,'\1');
+                    le(payload,filtered.size());
+                    payload+=packed;
+                    offer(21,std::move(payload));
+                }
+            }
             if(f.codec==1 || f.codec==2 || f.codec==3 || f.codec==7 || f.codec==9 || f.codec==13) {
                 S prefix;le(prefix,filtered.size());prefix+=f.payload;
                 offer(f.codec<=3?f.codec+3:f.codec+1,std::move(prefix));

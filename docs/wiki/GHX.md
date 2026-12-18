@@ -50,6 +50,10 @@ Full builds use the max profile on small charts and balanced on larger
 ones. Set `GHX_COMPRESSION` to `fast`, `balanced`, `max` or `absolute` before
 launching the game to override the compression search for new charts
 and conversions. The absolute search can make saving substantially slower.
+For predictive columns up to 256 KiB, max and absolute compare two extra
+raw LZMA2 settings. Each candidate uses the existing codec 21 framing.
+Both resident and paged playback read compact integer triples directly.
+Decimal times, exponents and note types use the game's JSON parser.
 All saves do a full verification pass. For automated
 testing use `godshand --editor SONG Normal --editor-save-ghx` on a
 chart without a same-stem GHX.

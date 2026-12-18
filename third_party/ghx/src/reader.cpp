@@ -333,9 +333,9 @@ bool simple_note(V data,rapidjson::Reader& reader){
 }
 #endif
 // Adapt the original engine's allocation-free plain-note check.
-// Restrict this shortcut to exactly three numeric fields; the existing
-// SAX/DOM paths remain authoritative for strings and nested extras.
-bool numeric_note(V d){
+// Accept an optional unescaped ASCII type after the three numbers.
+// Escape sequences, Unicode and nested metadata use the JSON parsers.
+bool compact_note(V d){
     std::size_t p=0;
     auto ws=[&]{while(p<d.size() && (d[p]==' ' || d[p]=='\t' || d[p]=='\r' || d[p]=='\n'))++p;};
     auto digit=[&]{return p<d.size() && d[p]>='0' && d[p]<='9';};
@@ -349,7 +349,9 @@ bool numeric_note(V d){
         if(d[p]=='0')++p;else while(digit())++p;
         if(p<d.size() && d[p]=='.'){
             if(field==1)return false;
-            ++p;if(!digit())return false;while(digit())++p;
+            ++p;
+            if(!digit())return false;
+            while(digit())++p;
         }
         // Only bypass the full parser for bounded ordinary numbers. Large
         // significands and exponents keep the existing parser's semantics.
@@ -358,16 +360,27 @@ bool numeric_note(V d){
             if(field==1)return false;
             ++p;if(p<d.size() && (d[p]=='+'||d[p]=='-'))++p;
             const auto exponent=p;
-            if(!digit())return false;while(digit())++p;
+            if(!digit())return false;
+            while(digit())++p;
             if(p-exponent>2)return false;
         }
         ws();
+        if(field==2 && p<d.size() && d[p]==',' && d.size()<=128){
+            ++p;ws();
+            if(p==d.size() || d[p++]!='"')return false;
+            while(p<d.size() && d[p]!='"'){
+                const auto c=static_cast<unsigned char>(d[p++]);
+                if(c<0x20 || c>0x7e || c=='\\')return false;
+            }
+            if(p==d.size())return false;
+            ++p;ws();
+        }
         if(p==d.size() || d[p++]!=(field==2?']':','))return false;
     }
     ws();return p==d.size();
 }
 void note_shape(V data,NoteScratch& scratch) {
-    if(numeric_note(data)||simple_note(data,scratch))return;
+    if(compact_note(data)||simple_note(data,scratch))return;
     auto n=parse(data);
     check(n.type==Node::Array && n.array.size()>=3 &&
           n.array[0].type==Node::Number && n.array[1].type==Node::Number &&

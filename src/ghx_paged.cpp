@@ -1,6 +1,7 @@
 #include "ghx_paged.hpp"
 #ifdef GH_ENABLE_GHX
 #include "ghx/reader.hpp"
+#include "ghx_gameplay_note.hpp"
 #include "ghx_page_index.hpp"
 #include "ghx_psych_policy.hpp"
 #include <mutex>
@@ -89,25 +90,7 @@ public:
         return locate(tempo_,beatLookup_,beat,[](const TempoPoint& x){return x.beat;}).value;
     }
 };
-struct RawNote {double time,length;int lane;std::string type;bool alt=false;};
-RawNote parseRecord(std::string_view raw,json::Document& doc) {
-    require(doc.parse(raw),"invalid GHX note");
-    const auto& n=doc.root();
-    require(n.type==json::Type::Array && doc.size(n)>=3 && doc.size(n)<=4,"unsupported GHX note fields");
-    for(size_t i=0;i<3;++i)require(doc.at(n,i).type==json::Type::Number,"GHX numeric field expected");
-    double t=doc.at(n,0).num,d=doc.at(n,1).num,l=doc.at(n,2).num;
-    require(std::isfinite(t)&&std::isfinite(d)&&d>=0&&d<kNoteDataValues&&std::floor(d)==d&&
-            std::isfinite(l)&&l>=0&&l<=std::numeric_limits<float>::max()&&
-            (l==0||float(l)>0)&&std::isfinite(t+double(float(l))),"GHX note outside engine numeric range");
-    RawNote out{t,l,int(d),{},false};
-    if(doc.size(n)==4) {
-        const auto& v=doc.at(n,3);
-        if(v.type==json::Type::String)out.type=doc.str(v);
-        else if(v.type==json::Type::Bool)out.alt=v.b;
-        else require(v.type==json::Type::Null,"unsupported GHX note type");
-    }
-    return out;
-}
+using ghx_detail::parseRecord;
 void fingerprint(Sha256& hash,size_t block,uint64_t row,uint32_t section,std::string_view raw) {
     unsigned char bytes[8];uint32_t n=uint32_t(raw.size());
     for(unsigned i=0;i<4;++i){bytes[i]=uint8_t(section>>(8*i));bytes[i+4]=uint8_t(n>>(8*i));}
@@ -275,7 +258,7 @@ struct GhxGameplaySource::Impl {
         if(chart.sideKeys[0])return lane<chart.sideKeys[must?1:0]?must:!must;
         return v1?lane<chart.keys:(lane<chart.keys?must:!must);
     }
-    Note map(const RawNote& r,uint32_t section) {
+    Note map(const ghx_detail::GameplayNote& r,uint32_t section) {
         require(section<chart.sectionCount(),"invalid GHX section");
         // Avoid copying resident section extras on every note.
         SectionInfo disk;
