@@ -16,6 +16,7 @@
 #include "common.hpp"
 #include "json.hpp"
 #include "mod_install.hpp"
+#include "sha256.hpp"
 
 namespace gh {
 
@@ -245,8 +246,14 @@ Prepared Library::prepare(const SongEntry& e, const std::string& diff, bool mirr
         // Psych keeps events in a separate events.json next to the charts.
         for (const fs::path& f : given ? std::vector<fs::path>{} : listDir(toPath(e.dataDir), false)) {
             if (!equalsI(pathStr(f.filename()), "events.json")) continue;
+            if (!p.eventsPath.empty()) p.ambiguousEvents = true;
+            p.eventsPath = pathStr(f);
+            p.eventsHash.clear();
             std::string evText;
-            if (readTextFile(pathStr(f), evText)) {
+            if (readTextFile(p.eventsPath, evText)) {
+                Sha256 hash;
+                hash.update(evText.data(), evText.size());
+                p.eventsHash = hash.finishHex();
 #ifdef GH_ENABLE_GHX
                 if(p.paged) {
                     json::Document events;

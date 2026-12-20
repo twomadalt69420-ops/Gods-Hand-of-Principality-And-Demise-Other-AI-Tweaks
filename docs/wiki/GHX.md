@@ -30,7 +30,19 @@ at 120 BPM. Set the tempo and place individual notes on the grid. In **Song → 
 or **Save and play**. The song list rescans the new file before a playtest.
 A built-in song gets a copy in the songs folder. A custom chart keeps its
 JSON. Higher-priority legacy binaries move to numbered backups. A separate
-events file participates in the same save.
+events file participates in the same save. Leave **Events in events.json**
+enabled when an external events file was loaded. The editor checks the
+loaded contents before replacing that file and checks for external events
+in the chart and audio folders. Loose audio and built-in tracks are staged
+before the GHX is published.
+
+Each replaced file keeps its own numbered backup. If a save is interrupted,
+close all editors and make a copy of the affected song folders. Inspect
+`.gh-save-lock/recovery.txt` in each folder, compare the destination,
+backup and staged files, and restore one consistent set before removing
+the lock directory. A missing map can indicate an interruption before the
+first rename or during cleanup. Never execute instructions from a mod.
+Recovery is manual. A filesystem error during a live save triggers rollback.
 
 Each note is sent directly to the writer in editor order. Its section,
 length and complete JSON token contribute to an ordered SHA-256 digest.
@@ -57,6 +69,16 @@ Decimal times, exponents and note types use the game's JSON parser.
 All saves do a full verification pass. For automated
 testing use `godshand --editor SONG Normal --editor-save-ghx` on a
 chart without a same-stem GHX.
+
+## Dense GHX lanes
+
+Adaptive detail can draw identical coincident heads and matching hold
+trails once per lane. Their IDs, input judgements and hold completions
+remain separate. Full detail keeps individual sustain draws. Per-note
+visual overrides disable the GHX sharing path. The Skipped display tracks
+hits whose heads were never represented on screen. It does not report
+records lost in decoding or missed judgements. Near neighbours at
+different times can still be culled by the pixel gap.
 
 ## Converting physical notes
 

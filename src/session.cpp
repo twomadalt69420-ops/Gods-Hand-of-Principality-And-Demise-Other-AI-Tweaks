@@ -478,6 +478,9 @@ std::string Session::clearLabel() const {
 }
 
 Count Session::countsIn(int side, int lane, size_t from, size_t to) const {
+    // appendPaged validates each stored record as a unit. The HUD can
+    // use the span of untouched slots without walking every future note.
+    if (paged_ && !endpointIndexInvalid_[side][lane]) return Count(uint64_t(to - from));
     const std::vector<LaneNote>& v = lanes_[side][lane];
     const std::vector<Count>& sums = sums_[side][lane];
     Count out;

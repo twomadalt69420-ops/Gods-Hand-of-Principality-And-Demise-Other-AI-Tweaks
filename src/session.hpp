@@ -113,6 +113,8 @@ public:
     // Accessors used for rendering.
     int keys() const { return keys_; }
     const std::vector<LaneNote>& lane(int side, int lane) const { return lanes_[side][lane]; }
+    // Visibility alone cannot invalidate the per-group sustain endpoints.
+    void markRendered(int side, int lane, size_t index) { lanes_[side][lane][index].seen = 1; }
     std::vector<LaneNote>& laneMut(int side, int lane) {
         // A mutable reference could change timestamps/lengths. Conservatively
         // disable endpoint skipping for this lane until a new session.

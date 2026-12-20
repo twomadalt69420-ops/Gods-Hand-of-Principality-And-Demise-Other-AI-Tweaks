@@ -1,6 +1,7 @@
 #include "ghx_paged_session.hpp"
 #include "ghx_page_index.hpp"
 #include "ghx_view.hpp"
+#include "ghx_lane_batch.hpp"
 #include "ghx_script_window.hpp"
 #include "ghx_psych_policy.hpp"
 #include "chart_stream.hpp"
@@ -411,6 +412,77 @@ int main(int argc,char** argv) {
              a.events.clear();reference.events.clear();a.compactPaged(time+0.5);
          }
          check(a.allResolved()&&a.pagedResidentNotes()==0&&a.maxSustain(1,0)==0,"sparse compaction final state");}
+        // A single on-screen head can represent identical GHX records.
+        // Every ID still gets its own hit, sustain and visibility state.
+        {
+            Chart meta;
+            meta.preserveIndividualNotes = true;
+            SessionConfig cfg;
+            cfg.botplay = true;
+            Session session;
+            session.initPaged(meta, cfg, Count(2048), Count());
+            Note note;
+            note.side = 1;
+            note.time = 100;
+            note.length = 250;
+            for (unsigned i = 0; i < 2048; ++i) session.appendPaged(note, i);
+            session.finishPagedInput();
+            GhxLaneBatch batch(true, true, false);
+            const auto& lane = session.lane(1, 0);
+            unsigned heads = 0, trails = 0;
+            for (size_t i = lane.size(); i-- > 0;) {
+                if (!batch.shareTrail(lane[i])) ++trails;
+                if (!batch.sharesHead(lane[i])) {
+                    batch.submitted(lane[i]);
+                    ++heads;
+                }
+                session.markRendered(1, 0, i);
+            }
+            check(heads == 1 && trails == 1, "identical GHX draw calls");
+            check(session.pendingUntil(1, 150).sat64() == lane.size(), "pending unit range");
+            check(session.nextOverlapCandidate(1, 0, 0, 351) == lane.size(), "marking a head disabled endpoints");
+            LaneNote other = lane.front();
+            other.len += 1;
+            check(!batch.shareTrail(other), "distinct tails collapsed");
+            other.type++;
+            check(!batch.sharesHead(other) && !batch.shareTrail(other), "distinct skin collapsed");
+            for (GhxLaneBatch separate : {GhxLaneBatch(false,true,false), GhxLaneBatch(true,true,true),
+                                          GhxLaneBatch(true,false,false)}) {
+                separate.submitted(lane[0]);
+                check(!separate.sharesHead(lane[1]) && !separate.shareTrail(lane[0]) &&
+                      !separate.shareTrail(lane[1]), "unsafe hold batch");
+            }
+            session.update(100);
+            check(session.takeSkipped().isZero() && session.events.size() == lane.size(), "shared heads marked skipped");
+            for (size_t i = 0; i < lane.size(); ++i)
+                check(session.events[i].id == i && session.events[i].stack == 1, "shared head identity");
+            session.events.clear();
+            session.update(350);
+            check(session.events.size() == lane.size() && session.allResolved(), "shared sustain completion");
+        }
+        {
+            Chart meta;
+            meta.preserveIndividualNotes = true;
+            Session session;
+            session.initPaged(meta, SessionConfig{}, Count(), Count(3));
+            Note note;
+            note.side = 0;
+            note.time = 100;
+            session.appendPaged(note, 0);
+            session.appendPaged(note, 1);
+            note.time = 101;
+            session.appendPaged(note, 2);
+            session.finishPagedInput();
+            const auto& lane = session.lane(0, 0);
+            GhxLaneBatch batch(true, false, false);
+            batch.submitted(lane[1]);
+            session.markRendered(0, 0, 1);
+            if (batch.sharesHead(lane[0])) session.markRendered(0, 0, 0);
+            check(!batch.sharesHead(lane[2]), "nearby tap counted as identical");
+            session.update(101);
+            check(session.opponentHits.sat64() == 3 && session.takeSkipped().sat64() == 1,
+                  "only the truly unseen opponent head should be skipped");
+        }
         // A single long hold should not force scanning every intervening
         // short note in the visible-window queries.
         {Chart meta;meta.preserveIndividualNotes=true;SessionConfig cfg;cfg.botplay=true;cfg.practice=true;

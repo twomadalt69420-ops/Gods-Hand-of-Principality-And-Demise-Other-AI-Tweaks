@@ -32,6 +32,9 @@ struct Prepared {
 #ifdef GH_ENABLE_GHX
     std::unique_ptr<GhxGameplaySource> paged;
 #endif
+    // Snapshot the bytes actually parsed, before an editor can change them.
+    std::string eventsPath, eventsHash;
+    bool ambiguousEvents = false;
 };
 
 class Library {

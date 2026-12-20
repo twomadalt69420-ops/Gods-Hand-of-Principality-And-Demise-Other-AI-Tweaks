@@ -35,6 +35,7 @@
 #include "flp_import.hpp"
 #include "common.hpp"
 #include "editor_save.hpp"
+#include "sha256.hpp"
 #include "editor_ui.hpp"
 #include "keys.hpp"
 #include "gfx.hpp"
@@ -630,11 +631,9 @@ private:
         adoptChart(c, inst_ ? double(inst_->frames()) * 1000.0 / Mixer::kRate : 0.0);
         // A new grid loaded only audio. It must not replace an events file it never opened.
         const bool blank = entry_->autoChart && c.notes.empty() && !c.autoCharted;
-        if (!blank && !entry_->dataDir.empty()) {
-            std::error_code ec;
-            for (const auto& f : fs::directory_iterator(toPath(entry_->dataDir), ec))
-                if (equalsI(pathStr(f.path().filename()), "events.json")) eventsFile_ = pathStr(f.path());
-        }
+        eventsFile_ = p.eventsPath;
+        eventsHash_ = p.eventsHash;
+        ambiguousEvents_ = p.ambiguousEvents;
         // Saved as it was found: a .ghc alone stays a .ghc (a chart of a
         // billion notes is not written out as JSON), a .ghc with its JSON
         // keeps both.
@@ -1584,13 +1583,19 @@ private:
 
 #if defined(GH_ENABLE_GHX) || defined(GH_GHX_PORTABLE_READER)
     void validateGhxEvents(const fs::path& directory) const {
+        if (!eventsFile_.empty() && eventsInChart())
+            throw std::runtime_error("Enable Events in events.json to avoid playing external events twice");
         Chart metadata;
         metadata.events = events_;
         // Gameplay reads every events.json beside the selected file. A new
         // audio-only grid has not opened that file, so leave it untouched
         // and validate its events together with those about to be written.
+        bool found = false;
         for (const auto& sibling : fs::directory_iterator(directory)) {
-            if (!equalsI(pathStr(sibling.path().filename()), "events.json") || !sibling.is_regular_file()) continue;
+            if (!equalsI(pathStr(sibling.path().filename()), "events.json")) continue;
+            if (found || !sibling.is_regular_file())
+                throw std::runtime_error("ambiguous external events.json");
+            found = true;
             std::string text;
             json::Document document;
             if (!readTextFile(pathStr(sibling.path()), text) || !document.parse(text))
@@ -1601,6 +1606,60 @@ private:
         ghxMinScrollMultiplier(metadata);
     }
 #endif
+
+    static auto unchanged(std::string expected, const char* message) {
+        return [expected = std::move(expected), message](const fs::path& path) {
+            if (expected.empty() && path.empty()) return;
+            std::string actual;
+            if (expected.empty() || path.empty() || !sha256File(pathStr(path), actual) || actual != expected)
+                throw std::runtime_error(message);
+        };
+    }
+
+    std::string stageEvents(editor_files::Save& pending, const fs::path& events) {
+        if (ambiguousEvents_ || (!eventsFile_.empty() && eventsHash_.empty()))
+            throw std::runtime_error("unreadable or ambiguous events.json");
+        auto staged = pending.stage(events, unchanged(eventsHash_, "events.json changed outside this editor"));
+        const auto text = eventDocument();
+        if (!writeText(staged, text)) throw std::runtime_error("could not write events.json");
+        Sha256 hash;
+        hash.update(text.data(), text.size());
+        return hash.finishHex();
+    }
+
+    void stageGhxAudio(editor_files::Save& pending, const fs::path& dir) const {
+        if (entry_->builtin) {
+            if (!inst_) throw std::runtime_error("missing built-in instrumental");
+            auto track = [&](const char* name, const PcmPtr& pcm) {
+                if (pcm && !writeWav(pathStr(pending.stage(dir / name)), *pcm))
+                    throw std::runtime_error("could not write built-in audio");
+            };
+            track("Inst.wav", inst_);
+            track("Voices-Player.wav", voiceP_);
+            track("Voices-Opponent.wav", voiceO_);
+        } else if (entry_->autoChart) {
+            const auto audio = toPath(entry_->inst);
+            if (audio.empty() || !fs::is_regular_file(audio))
+                throw std::runtime_error("missing song audio");
+            const auto stem = toLower(pathStr(audio.stem()));
+            if (fs::equivalent(audio.parent_path(), dir) &&
+                (stem.rfind("inst", 0) == 0 || stem.rfind("voices", 0) == 0)) return;
+            const auto dest = dir / toPath("Inst" + pathStr(audio.extension()));
+            if (fs::exists(dest)) {
+                if (!fs::is_regular_file(dest)) throw std::runtime_error("invalid instrumental destination");
+                if (!fs::equivalent(audio, dest)) {
+                    std::string digest;
+                    if (!sha256File(entry_->inst, digest)) throw std::runtime_error("cannot read song audio");
+                    unchanged(digest, "a different instrumental already exists")(dest);
+                }
+                return;
+            }
+            const auto staged = pending.stage(dest, unchanged({}, "instrumental destination changed"));
+            std::error_code ec;
+            fs::create_hard_link(audio, staged, ec);
+            if (ec) fs::copy_file(audio, staged);
+        }
+    }
 
     std::string eventsJson() const {
         std::string o = "[";
@@ -1820,11 +1879,11 @@ private:
             editor_files::Save pending;
             if (!chartForCount(c, err, eventsInChart()) || !writeFnc1(pathStr(pending.stage(bp)), c, err))
                 throw std::runtime_error(err);
-            if (saveEvents && !writeText(pending.stage(events), eventDocument()))
-                throw std::runtime_error("could not write events.json");
+            auto nextEvents = saveEvents ? stageEvents(pending, events) : std::string();
             if (!src.empty() && src != bin && src.find('#') == std::string::npos && fs::exists(toPath(src), ec))
                 pending.displace(toPath(src));
             pending.commit();
+            if (saveEvents) eventsHash_ = std::move(nextEvents);
         } catch (const std::exception& ex) {
             flash(std::string("Could not save iutk .bin: ") + ex.what());
             return false;
@@ -1947,6 +2006,9 @@ private:
 #if defined(GH_ENABLE_GHX) || defined(GH_GHX_PORTABLE_READER)
             try {
                 validateGhxEvents(hp.parent_path());
+                const auto data = toPath(entry_->dataDir);
+                if (!data.empty() && fs::is_directory(data) && !fs::equivalent(data, hp.parent_path()))
+                    validateGhxEvents(data);
             } catch (const std::exception& ex) {
                 flash(std::string("Could not save chart: ") + ex.what());
                 return false;
@@ -2015,7 +2077,9 @@ private:
 #if defined(GH_ENABLE_GHX) || defined(GH_GHX_PORTABLE_READER)
             std::string nextHash;
             if (wantGhx) {
-                const auto staged = pending.stage(hp);
+                stageGhxAudio(pending, hp.parent_path());
+                const auto expected = hp == authoredPath_ ? authoredHash_ : std::string();
+                const auto staged = pending.stage(hp, unchanged(expected, "GHX destination changed outside this editor"));
                 authored::save(staged, notes_.size(), [&](const AuthoredNoteSink& emit) {
                     return minifyJson(buildJson(eventsInChart(), nullptr, emit));
                 });
@@ -2042,19 +2106,10 @@ private:
                 std::string err;
                 if (!writeBinaryChart(pathStr(pending.stage(gp)), skeleton, sn, 3, err)) throw std::runtime_error(err);
             }
-            if (!eventsInChart() && !writeText(pending.stage(toPath(eventsFile_)), eventDocument()))
-                throw std::runtime_error("could not write events.json");
+            auto nextEvents = eventsInChart() ? std::string() : stageEvents(pending, toPath(eventsFile_));
             for (const auto& old : displaced) pending.displace(old);
-#if defined(GH_ENABLE_GHX) || defined(GH_GHX_PORTABLE_READER)
-            // Subsequent F2 saves may replace only this session's own unchanged file.
-            if (wantGhx && fs::exists(fs::symlink_status(hp))) {
-                std::string current;
-                if (authoredPath_.empty() || !fs::equivalent(hp, authoredPath_) ||
-                    !sha256File(pathStr(hp), current) || current != authoredHash_)
-                    throw std::runtime_error("GHX destination changed outside this editor");
-            }
-#endif
             pending.commit();
+            if (!nextEvents.empty()) eventsHash_ = std::move(nextEvents);
 #if defined(GH_ENABLE_GHX) || defined(GH_GHX_PORTABLE_READER)
             if (wantGhx) {
                 authoredPath_ = hp;
@@ -2068,12 +2123,12 @@ private:
         std::string note;
         if ((wantGhc || wantGhx) && !wantJson && hadJson) note = "; the .json beside it was left as it was";
         if (!displaced.empty()) note += "; earlier charts kept as backups";
-        // Audio for charts that had none on disk.
-        if (entry_->builtin) {
+        // GHX audio was already staged in the same save as the chart.
+        if (!wantGhx && entry_->builtin) {
             if (inst_) writeWav(pathStr(p.parent_path() / "Inst.wav"), *inst_);
             if (voiceP_) writeWav(pathStr(p.parent_path() / "Voices-Player.wav"), *voiceP_);
             if (voiceO_) writeWav(pathStr(p.parent_path() / "Voices-Opponent.wav"), *voiceO_);
-        } else if (entry_->autoChart && !entry_->inst.empty()) {
+        } else if (!wantGhx && entry_->autoChart && !entry_->inst.empty()) {
             keepSongAudio(entry_->inst, pathStr(p.parent_path()));  // where the song list finds a charted song's audio
         }
         dirty_ = false;
@@ -6332,7 +6387,8 @@ private:
     std::vector<psych::ChartEvent> events_;
     std::vector<std::string> noteTypes_, eventNames_;
     std::map<std::string, std::string> eventHelp_;
-    std::string eventV1_, eventV2_, eventsFile_;
+    std::string eventV1_, eventV2_, eventsFile_, eventsHash_;
+    bool ambiguousEvents_ = false;
     std::vector<UndoStep> undo_, redo_;
     struct VisNote {  // a note on screen this frame
         double t = 0;  // its time

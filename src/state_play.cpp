@@ -5,6 +5,7 @@
 // Psych-mode scene and scripting live in play_psych.cpp.
 #include "state_play.hpp"
 #include "ghx_psych_policy.hpp"
+#include "ghx_lane_batch.hpp"
 
 #include "autochart.hpp"
 #include "chart_tools.hpp"
@@ -2032,7 +2033,7 @@ void PlayState::drawLanes() {
                 // JS Engine does, so a script turning the direction and setting
                 // downScroll together (Change Scrolltype) does not turn them twice.
                 const float dirSign = (rotated ? s.downscroll : st.downScroll) ? -1.0f : 1.0f;
-                std::vector<LaneNote>& v = session_.laneMut(side, lane);  // notes drawn are seen (Rendered/Skipped)
+                const auto& v = session_.lane(side, lane);
                 if (pass != 0 && !v.empty()) {
                     cur = LaneSh::Lane;  // this lane's colours (Psych colour-template skins)
                     curDir = dir;
@@ -2042,6 +2043,7 @@ void PlayState::drawLanes() {
                     auto lo = std::lower_bound(v.begin(), v.end(), tStart, [](const LaneNote& n, double t) { return n.t < t; });
                     auto hi = std::upper_bound(lo, v.end(), tEnd, [](double t, const LaneNote& n) { return t < n.t; });
                     const bool anyVis = !noteVis_.empty();
+                    GhxLaneBatch batch(chart_.preserveIndividualNotes, s.noteDetail == 0, anyVis);
                     auto visOf = [&](const LaneNote& n) -> const NoteVis* {
                         if (!anyVis) return nullptr;
                         auto it = noteVis_.find(n.id);
@@ -2080,6 +2082,7 @@ void PlayState::drawLanes() {
                         const float y1 = c.y + dirSign * float((endT - songMs_) * pxPerMs * mult);
                         if ((dirSign > 0 && y1 < c.y - offY) || (dirSign < 0 && y1 > c.y + offY)) continue;
                         const float al = (n.state == kMissed || n.state == kDropped ? 0.35f : 1.0f) * alphaStrum * (nv ? nv->alpha : 1.0f);
+                        if (batch.shareTrail(n)) continue;
                         const float hx = c.x + (nv ? nv->offsetX : 0.0f);
                         keepOrder({hx - size * 0.3f, std::min(y0, y1) - size * 0.2f, size * 0.6f, std::fabs(y1 - y0) + size * 0.4f});
                         const NoteLook* look = lookFor(side, n);
@@ -2126,6 +2129,15 @@ void PlayState::drawLanes() {
                     // drawn there), so notes over and under them keep their order.
                     bool laneCpu = cpuNotes && !rotated && st.angle == 0.0f;
                     if (pass == -1) hi = lo;  // the trails alone this time
+                    // A long sustain extends the trail search into the past.
+                    // Heads need only the viewport. Keep a conservative
+                    // margin and leave the exact screen test below in place.
+                    if (chart_.preserveIndividualNotes && !rotated && !anyVis && lo != hi &&
+                        pxPerMs > 0 && std::isfinite(pxPerMs)) {
+                        const double from = songMs_ - 2.0 * (gfx::H + size + std::fabs(c.y)) / pxPerMs;
+                        if (lo->t < from)
+                            lo = std::lower_bound(lo, hi, from, [](const LaneNote& n, double t) { return n.t < t; });
+                    }
                     for (auto it = lo; laneCpu && it != hi; ++it)
                         if (it->kind == kMine && (it->state == kPending || it->state == kMissed)) laneCpu = false;
                     // One note in each minGap pixels of the chart - its own pixels,
@@ -2137,7 +2149,7 @@ void PlayState::drawLanes() {
                     float lastY1 = 1e9f;
                     for (auto it = hi; it != lo;) {
                         --it;
-                        LaneNote& n = *it;
+                        const LaneNote& n = *it;
                         if (n.state != kPending && n.state != kMissed) continue;
                         const NoteVis* nv = visOf(n);
                         if (nv && !nv->visible) continue;
@@ -2147,6 +2159,10 @@ void PlayState::drawLanes() {
                         if (y < -size || y > gfx::H + size) {
                             if (!rotated) continue;
                         }
+                        if (batch.sharesHead(n)) {
+                            session_.markRendered(side, lane, size_t(it - v.begin()));
+                            continue;
+                        }
                         if (std::fabs(y - lastY1) >= 1.0f || n.len > 0) {
                             ++candidateNotes_;  // what every pixel would draw
                             lastY1 = y;
@@ -2155,9 +2171,11 @@ void PlayState::drawLanes() {
                         if (gap == lastGap && n.len <= 0) continue;
                         lastGap = gap;
                         ++drawnNotes_;
-                        n.seen = 1;
                         const float al = (n.state == kMissed ? 0.35f : 1.0f) * alphaStrum * (nv ? nv->alpha : 1.0f);
+                        if (al > 0.002f || !chart_.preserveIndividualNotes)
+                            session_.markRendered(side, lane, size_t(it - v.begin()));
                         if (al <= 0.002f) continue;
+                        batch.submitted(n);
                         const Vector2 p{c.x + (nv ? nv->offsetX : 0.0f), y + (nv ? nv->offsetY : 0.0f)};
                         const NoteLook* look = lookFor(side, n);
                         if (look && !ui.hasPiece(look->skin, dir, 0)) look = nullptr;
